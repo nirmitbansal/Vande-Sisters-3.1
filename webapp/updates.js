@@ -13,7 +13,7 @@
     ],
 
     manifestUrl: 'https://raw.githubusercontent.com/nirmitbansal/Vande-Sisters-3.1/main/extension/manifest.json',
-    extensionDownloadUrl: '/vande-sister-extension.zip',
+    extensionDownloadUrl: 'https://github.com/nirmitbansal/Vande-Sisters-3.1/releases/download/latest-extension/vande-sister-extension.zip',
     extensionNotes: 'A newer version of the Vande Sister extension is ready.'
   };
   // =========================================================================

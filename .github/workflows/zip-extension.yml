@@ -1,0 +1,36 @@
+name: Auto-Zip Chrome Extension
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'extension/**'
+      - '.github/workflows/zip-extension.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Zip extension folder
+        run: |
+          cd extension
+          zip -r ../vande-sister-extension.zip .
+
+      - name: Publish zip to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest-extension >/dev/null 2>&1; then
+            gh release upload latest-extension vande-sister-extension.zip --clobber
+          else
+            gh release create latest-extension vande-sister-extension.zip \
+              --title "Latest Chrome Extension" \
+              --notes "Automatically updated whenever extension/ changes."
+          fi
