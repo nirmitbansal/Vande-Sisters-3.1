@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "Vande Sister 3.1",
+  "version": "3.1.1",
+  "permissions": ["storage", "debugger", "tabs"],
+  "host_permissions": [
+    "https://timeapi.io/*",
+    "https://worldtimeapi.org/*",
+    "https://www.irctc.co.in/*",
+    "https://raw.githubusercontent.com/*",
+    "https://formspree.io/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "16": "icon.png",
+    "32": "icon.png",
+    "48": "icon.png",
+    "128": "icon.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon.png",
+      "32": "icon.png",
+      "48": "icon.png",
+      "128": "icon.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.irctc.co.in/*",
+        "https://*.irctcpayments.com/*",
+        "https://*.paytm.in/*",
+        "https://*.paytm.com/*",
+        "https://*.paytmpayments.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

@@ -1,0 +1,1793 @@
+const toggleKeyBtn = document.getElementById('toggleKeyBtn');
+const resetChatBtn = document.getElementById('resetChatBtn');
+const activeModelBadge = document.getElementById('activeModelBadge');
+const railQuotaBadge = document.getElementById('railQuotaBadge');
+const apiKeyPanel = document.getElementById('apiKeyPanel');
+const geminiKeyInput = document.getElementById('geminiKeyInput');
+const railRadarKeyInput = document.getElementById('railRadarKeyInput');
+const saveKeyBtn = document.getElementById('saveKeyBtn');
+const clearKeyBtn = document.getElementById('clearKeyBtn');
+
+const aiChatLog = document.getElementById('aiChatLog');
+const aiImageAttachBar = document.getElementById('aiImageAttachBar');
+const aiImageName = document.getElementById('aiImageName');
+const aiRemoveImgBtn = document.getElementById('aiRemoveImgBtn');
+const aiImageInput = document.getElementById('aiImageInput');
+const aiPhotoBtn = document.getElementById('aiPhotoBtn');
+const aiMicBtn = document.getElementById('aiMicBtn');
+const aiPromptInput = document.getElementById('aiPromptInput');
+const aiSendBtn = document.getElementById('aiSendBtn');
+
+const IS_LOCAL_DEV =
+  window.location.protocol === 'file:' ||
+  ['localhost', '127.0.0.1', ''].includes(window.location.hostname);
+
+const GEMINI_KEY_STORAGE = 'vande_gemini_api_key_v31';
+const RAILRADAR_KEY_STORAGE = 'vande_railradar_api_key_v31';
+const RAILRADAR_QUOTA_STORAGE = 'vande_railradar_quota_v31';
+const FAMILY_PASSCODE_STORAGE = 'vande_family_passcode_v31';
+const CHAT_SESSION_STORAGE = 'vande_chat_session_v31';
+const ROUTE_CACHE_STORAGE = 'vande_railradar_route_cache_v4';
+const ROUTE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // Silent 24-hour cache
+
+const RAILRADAR_BASE = 'https://api.railradar.in/v1';
+
+const FREE_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite'
+];
+
+const VALID_MODES = new Set(['NORMAL', 'ARP']);
+const VALID_QUOTAS = new Set(['GENERAL', 'TATKAL', 'PREMIUM TATKAL', 'LADIES', 'LOWER BERTH/SR.CITIZEN']);
+const VALID_CLASSES = new Set(['SL', '3E', '3A', '2A', '1A', 'CC', 'EC', '2S']);
+const VALID_PAYMENTS = new Set(['QR_SCAN', 'CREDIT_CARD', 'NETBANKING', 'E_WALLET']);
+const VALID_FOOD = new Set(['WANT_FOOD', 'NO_FOOD']);
+const VALID_BANKS = new Set([
+  'City Union Bank',
+  'Punjab National Bank',
+  'IDFC First Bank',
+  'Canara Bank',
+  'Indian Bank',
+  'Kotak Mahindra Bank',
+  'Karur Vysya Bank',
+  'State Bank of India'
+]);
+
+const WELCOME_MSG =
+  'Namaste! Type or speak your trip (e.g., "from dhaulpur to mumbai for 26 jan 3ac nirmit bansal") to see all available trains across every station in that city sorted by departure.';
+
+(function injectCardStyles() {
+  if (document.getElementById('vandeCardStyles')) return;
+  const style = document.createElement('style');
+  style.id = 'vandeCardStyles';
+  style.textContent = `
+    .train-card {
+      flex-direction: column !important;
+      align-items: stretch !important;
+      gap: 7px !important;
+    }
+    .train-card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .train-card-actions {
+      display: flex;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .train-title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .train-special-tag {
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: #fffbeb;
+      color: #b45309;
+      border: 1px solid #fde68a;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    .stop-chips-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      margin-top: 4px;
+    }
+    .stop-chips-label {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #5f6368;
+    }
+    .stop-chip {
+      height: 20px;
+      padding: 0 6px;
+      font-size: 10.5px;
+      font-weight: 700;
+      border-radius: 4px;
+      background: #fff;
+      color: #174ea6;
+      border: 1px solid #c6dafc;
+    }
+    .stop-chip.active {
+      background: #174ea6;
+      color: #fff;
+      border-color: #174ea6;
+    }
+  `;
+  document.head.appendChild(style);
+})();
+
+(function injectPasscodeGateStyles() {
+  if (document.getElementById('vandeGateStyles')) return;
+  const style = document.createElement('style');
+  style.id = 'vandeGateStyles';
+  style.textContent = `
+    .vande-gate-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(4, 10, 24, 0.84);
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+    }
+    .vande-gate-overlay.hidden { display: none !important; }
+    .vande-gate-card {
+      position: relative;
+      width: 100%;
+      max-width: 410px;
+      padding: 28px 26px 24px;
+      border-radius: 22px;
+      background: linear-gradient(165deg, rgba(11, 24, 50, 0.94) 0%, rgba(6, 14, 30, 0.98) 100%);
+      border: 1px solid rgba(147, 197, 253, 0.28);
+      box-shadow: 0 30px 70px -16px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      color: #f8fafc;
+      text-align: center;
+      overflow: hidden;
+    }
+    .vande-gate-card::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 3.5px;
+      background: linear-gradient(90deg, #f97316, #fbbf24, #3b82f6, #10b981);
+    }
+    .vande-gate-badge {
+      width: 52px;
+      height: 52px;
+      margin: 0 auto 14px;
+      border-radius: 15px;
+      background: linear-gradient(135deg, #f97316 0%, #ea580c 42%, #2563eb 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-size: 22px;
+      box-shadow: 0 8px 22px rgba(249, 115, 22, 0.4);
+    }
+    .vande-gate-card h2 {
+      margin: 0 0 6px;
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+    .vande-gate-card p {
+      margin: 0 0 18px;
+      font-size: 13px;
+      color: #cbd5e1;
+      line-height: 1.5;
+    }
+    .vande-gate-input {
+      width: 100%;
+      height: 44px;
+      padding: 0 14px;
+      border-radius: 11px;
+      border: 1.5px solid rgba(148, 163, 184, 0.34);
+      background: rgba(4, 11, 26, 0.85);
+      color: #ffffff;
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-align: center;
+      margin-bottom: 12px;
+    }
+    .vande-gate-input:focus {
+      outline: none;
+      border-color: #fb923c;
+      box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.24);
+    }
+    .vande-gate-btn {
+      width: 100%;
+      height: 44px;
+      border-radius: 11px;
+      border: 1px solid rgba(253, 186, 116, 0.4);
+      background: linear-gradient(135deg, #f97316 0%, #ea580c 100%);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+      box-shadow: 0 6px 20px rgba(234, 88, 12, 0.4);
+    }
+    .vande-gate-btn:hover:not(:disabled) {
+      background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
+    }
+    .vande-gate-err {
+      margin-top: 11px;
+      min-height: 18px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #fca5a5;
+    }
+  `;
+  document.head.appendChild(style);
+})();
+
+let chatHistory = [];
+let sessionMessages = [];
+let promptHistory = [];
+let promptNavIndex = -1;
+let lastUserBubbleEl = null;
+let pendingImage = null;
+let speechRec = null;
+let micListening = false;
+let lastFromCodes = [];
+let lastToCodes = [];
+
+let gateOverlayEl = null;
+let gateInputEl = null;
+let gateBtnEl = null;
+let gateErrEl = null;
+
+function getGeminiKey() {
+  return (localStorage.getItem(GEMINI_KEY_STORAGE) || '').trim();
+}
+
+function getRailRadarKey() {
+  return (localStorage.getItem(RAILRADAR_KEY_STORAGE) || '').trim();
+}
+
+function getFamilyPasscode() {
+  return (localStorage.getItem(FAMILY_PASSCODE_STORAGE) || '').trim();
+}
+
+function clearFamilyPasscode() {
+  localStorage.removeItem(FAMILY_PASSCODE_STORAGE);
+}
+
+// --- Dark-Glass Family Passcode Gate (Active on Vercel / Hosted Deployments) ---
+function ensurePasscodeGateDom() {
+  if (gateOverlayEl) return;
+
+  gateOverlayEl = document.createElement('div');
+  gateOverlayEl.id = 'vandePasscodeGate';
+  gateOverlayEl.className = 'vande-gate-overlay hidden';
+  gateOverlayEl.innerHTML = `
+    <div class="vande-gate-card" role="dialog" aria-modal="true" aria-labelledby="vandeGateTitle">
+      <div class="vande-gate-badge" aria-hidden="true">🔒</div>
+      <h2 id="vandeGateTitle">Vande Sister 3.1</h2>
+      <p>Private Family Rail Portal. Enter your family passcode to unlock the AI concierge.</p>
+      <input
+        id="vandeGateInput"
+        class="vande-gate-input"
+        type="password"
+        placeholder="ENTER PASSCODE"
+        autocomplete="current-password"
+      />
+      <button id="vandeGateUnlockBtn" class="vande-gate-btn" type="button">Unlock Portal</button>
+      <div id="vandeGateError" class="vande-gate-err"></div>
+    </div>
+  `;
+  document.body.appendChild(gateOverlayEl);
+
+  gateInputEl = document.getElementById('vandeGateInput');
+  gateBtnEl = document.getElementById('vandeGateUnlockBtn');
+  gateErrEl = document.getElementById('vandeGateError');
+
+  const submitPasscode = async () => {
+    const code = (gateInputEl.value || '').trim();
+    if (!code) {
+      gateErrEl.textContent = 'Please enter your family passcode.';
+      gateInputEl.focus();
+      return;
+    }
+
+    gateBtnEl.disabled = true;
+    gateBtnEl.textContent = 'Verifying...';
+    gateErrEl.textContent = '';
+
+    try {
+      const resp = await fetch('/api/auth', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-family-passcode': code
+        },
+        body: JSON.stringify({ passcode: code })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        gateErrEl.textContent = data.error || 'Incorrect family passcode.';
+        gateInputEl.select();
+        return;
+      }
+
+      localStorage.setItem(FAMILY_PASSCODE_STORAGE, code);
+      gateInputEl.value = '';
+      gateOverlayEl.classList.add('hidden');
+      renderRailRadarQuotaBadge();
+      showToast('Family portal unlocked!');
+    } catch (err) {
+      gateErrEl.textContent = `Connection failed: ${err.message}`;
+    } finally {
+      gateBtnEl.disabled = false;
+      gateBtnEl.textContent = 'Unlock Portal';
+    }
+  };
+
+  gateBtnEl.addEventListener('click', submitPasscode);
+  gateInputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitPasscode();
+    }
+  });
+}
+
+function showPasscodeGate(errorMessage = '') {
+  if (IS_LOCAL_DEV) return;
+  ensurePasscodeGateDom();
+  gateErrEl.textContent = errorMessage;
+  gateOverlayEl.classList.remove('hidden');
+  setTimeout(() => gateInputEl && gateInputEl.focus(), 50);
+}
+
+async function initHostedAuth() {
+  if (IS_LOCAL_DEV) return;
+
+  if (apiKeyPanel) apiKeyPanel.classList.add('hidden');
+  if (toggleKeyBtn) {
+    toggleKeyBtn.textContent = '🔒 Lock';
+    toggleKeyBtn.title = 'Lock portal & clear saved passcode on this device';
+  }
+
+  ensurePasscodeGateDom();
+  const savedCode = getFamilyPasscode();
+
+  if (!savedCode) {
+    showPasscodeGate('');
+    return;
+  }
+
+  // Verify saved passcode silently against /api/auth before exposing dashboard
+  gateOverlayEl.classList.remove('hidden');
+  gateBtnEl.disabled = true;
+  gateBtnEl.textContent = 'Checking saved access...';
+
+  try {
+    const resp = await fetch('/api/auth', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-family-passcode': savedCode
+      },
+      body: JSON.stringify({ passcode: savedCode })
+    });
+    if (resp.ok) {
+      gateOverlayEl.classList.add('hidden');
+      renderRailRadarQuotaBadge();
+    } else {
+      clearFamilyPasscode();
+      showPasscodeGate('Passcode expired or changed. Please re-enter.');
+    }
+  } catch (_) {
+    // Allow retry if offline blip
+    showPasscodeGate('Could not verify access right now. Try unlocking again.');
+  } finally {
+    gateBtnEl.disabled = false;
+    gateBtnEl.textContent = 'Unlock Portal';
+  }
+}
+
+// --- Session Persistence (Retains all prompts & replies until tab/website is closed) ---
+function saveChatSession() {
+  try {
+    const payload = {
+      messages: sessionMessages.slice(-60),
+      chatHistory: chatHistory.slice(-24),
+      promptHistory: promptHistory.slice(-40),
+      lastFromCodes,
+      lastToCodes
+    };
+    sessionStorage.setItem(CHAT_SESSION_STORAGE, JSON.stringify(payload));
+  } catch (_) {}
+}
+
+function restoreChatSession() {
+  try {
+    const raw = sessionStorage.getItem(CHAT_SESSION_STORAGE);
+    if (!raw) return false;
+    const saved = JSON.parse(raw);
+    if (!saved || !Array.isArray(saved.messages) || saved.messages.length === 0) return false;
+
+    chatHistory = Array.isArray(saved.chatHistory) ? saved.chatHistory : [];
+    promptHistory = Array.isArray(saved.promptHistory) ? saved.promptHistory : [];
+    promptNavIndex = promptHistory.length;
+    lastFromCodes = Array.isArray(saved.lastFromCodes) ? saved.lastFromCodes : [];
+    lastToCodes = Array.isArray(saved.lastToCodes) ? saved.lastToCodes : [];
+    sessionMessages = [];
+    aiChatLog.replaceChildren();
+
+    for (const msg of saved.messages) {
+      addChatBubble(msg.role || 'bot', msg.text || '', msg.trainPayload || null, {
+        persist: false,
+        scroll: false
+      });
+      sessionMessages.push({
+        role: msg.role || 'bot',
+        text: msg.text || '',
+        trainPayload: msg.trainPayload || null
+      });
+    }
+
+    if (lastUserBubbleEl) {
+      scrollBubbleToTop(lastUserBubbleEl);
+    } else {
+      aiChatLog.scrollTop = aiChatLog.scrollHeight;
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function scrollBubbleToTop(el) {
+  if (!el || !aiChatLog) return;
+  const targetTop =
+    el.getBoundingClientRect().top - aiChatLog.getBoundingClientRect().top + aiChatLog.scrollTop - 8;
+  aiChatLog.scrollTop = Math.max(0, targetTop);
+}
+
+function renderRailRadarQuotaBadge(remainingOverride = null) {
+  if (!railQuotaBadge) return;
+  if (IS_LOCAL_DEV && !getRailRadarKey()) {
+    railQuotaBadge.classList.add('hidden');
+    return;
+  }
+
+  if (remainingOverride !== null && remainingOverride !== undefined && String(remainingOverride).trim() !== '') {
+    const val = String(remainingOverride).trim();
+    localStorage.setItem(RAILRADAR_QUOTA_STORAGE, val);
+    railQuotaBadge.textContent = `RailRadar: ${val} left`;
+    railQuotaBadge.classList.remove('hidden');
+    return;
+  }
+
+  const saved = (localStorage.getItem(RAILRADAR_QUOTA_STORAGE) || '').trim();
+  railQuotaBadge.textContent = saved ? `RailRadar: ${saved} left` : 'RailRadar: Ready';
+  railQuotaBadge.classList.remove('hidden');
+}
+
+function sanitizeCodeList(arr, fallbackSingle = '') {
+  const raw = Array.isArray(arr) ? arr : [];
+  const cleaned = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const code = String(item || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    if (code && code.length <= 10 && !seen.has(code)) {
+      seen.add(code);
+      cleaned.push(code);
+    }
+  }
+  if (cleaned.length === 0 && fallbackSingle) {
+    const single = String(fallbackSingle)
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    if (single) cleaned.push(single);
+  }
+  return cleaned;
+}
+
+function getIstDatesContext() {
+  const fmt = (offsetDays) => {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(now);
+    const y = parseInt(parts.find((p) => p.type === 'year').value, 10);
+    const m = parseInt(parts.find((p) => p.type === 'month').value, 10);
+    const d = parseInt(parts.find((p) => p.type === 'day').value, 10);
+
+    const target = new Date(Date.UTC(y, m - 1, d + offsetDays));
+    const dd = String(target.getUTCDate()).padStart(2, '0');
+    const mm = String(target.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = target.getUTCFullYear();
+    const weekday = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][
+      target.getUTCDay()
+    ];
+    return `${dd}/${mm}/${yyyy} (${weekday})`;
+  };
+
+  return {
+    todayIst: fmt(0),
+    tomorrowIst: fmt(1),
+    arp60DayIst: fmt(60)
+  };
+}
+
+// Builds a free, zero-login ConfirmTkt seat availability link for the selected terminal & date
+function buildFreeSeatAvailabilityUrl(trainNumber, fromCode, toCode, travelDateStr) {
+  const iso = anyDateToIso(travelDateStr || '');
+  const src = String(fromCode || '').trim().toUpperCase();
+  const dst = String(toCode || '').trim().toUpperCase();
+  const trNo = String(trainNumber || '').trim();
+
+  if (src && dst && iso) {
+    const [yyyy, mm, dd] = iso.split('-');
+    return `https://www.confirmtkt.com/rbooking/trains/from/${encodeURIComponent(src)}/to/${encodeURIComponent(dst)}/${dd}-${mm}-${yyyy}`;
+  }
+  return `https://www.confirmtkt.com/train-seat-availability/${encodeURIComponent(trNo)}`;
+}
+
+// --- Time & Schedule Normalization Helpers ---
+function minutesToHHMM(mins) {
+  if (typeof mins !== 'number' || Number.isNaN(mins) || mins < 0) return '';
+  const wrapped = Math.floor(mins) % 1440;
+  const hh = String(Math.floor(wrapped / 60)).padStart(2, '0');
+  const mm = String(wrapped % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function hhmmToMinutes(str) {
+  const m = String(str || '').trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return 9999;
+  const hh = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  if (hh > 23 || mm > 59) return 9999;
+  return hh * 60 + mm;
+}
+
+function parseDurationMinutes(minsOrStr) {
+  if (typeof minsOrStr === 'number' && minsOrStr > 0) return Math.round(minsOrStr);
+  if (typeof minsOrStr === 'string' && minsOrStr.trim()) {
+    const hm = minsOrStr.match(/(\d+)\s*h\s*(\d+)?\s*m?/i);
+    if (hm) return parseInt(hm[1], 10) * 60 + (hm[2] ? parseInt(hm[2], 10) : 0);
+    const colon = minsOrStr.match(/^(\d{1,2}):(\d{2})/);
+    if (colon) return parseInt(colon[1], 10) * 60 + parseInt(colon[2], 10);
+    const num = parseInt(minsOrStr, 10);
+    if (!Number.isNaN(num) && num > 0) return num;
+  }
+  return 0;
+}
+
+function formatDuration(minsOrStr) {
+  const mins = parseDurationMinutes(minsOrStr);
+  if (mins > 0) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return `${h}h ${String(m).padStart(2, '0')}m`;
+  }
+  return typeof minsOrStr === 'string' ? minsOrStr.trim() : '';
+}
+
+function extractTimeValue(val) {
+  if (typeof val === 'number' && val >= 0) {
+    return { hhmm: minutesToHHMM(val), mins: Math.floor(val) % 1440 };
+  }
+  if (typeof val === 'string' && val.trim()) {
+    const s = val.trim();
+    const isoTime = s.match(/T(\d{2}:\d{2})/);
+    const hhmm = isoTime ? isoTime[1] : s.slice(0, 5);
+    const mins = hhmmToMinutes(hhmm);
+    if (mins < 9999) return { hhmm, mins };
+  }
+  return { hhmm: '', mins: 9999 };
+}
+
+function extractTrainArrayFromPayload(payload) {
+  const inner = payload && payload.data !== undefined ? payload.data : payload;
+  if (Array.isArray(inner)) return inner;
+  if (!inner || typeof inner !== 'object') return [];
+
+  const knownArrays = [
+    inner.trains,
+    inner.directTrains,
+    inner.trainsBetween,
+    inner.results,
+    inner.items,
+    inner.list
+  ];
+  const matched = knownArrays.find((arr) => Array.isArray(arr));
+  if (matched) return matched;
+
+  const fallbackArr = Object.values(inner).find(
+    (v) => Array.isArray(v) && v.length > 0 && typeof v[0] === 'object'
+  );
+  return fallbackArr || [];
+}
+
+function normalizeRailRadarTrain(rawItem, fallbackFrom, fallbackTo) {
+  if (!rawItem || typeof rawItem !== 'object') return null;
+
+  const nestedTrain = rawItem.train && typeof rawItem.train === 'object' ? rawItem.train : {};
+  const item = { ...rawItem, ...nestedTrain };
+
+  const trainNumber = String(
+    item.trainNumber ||
+      item.train_number ||
+      item.number ||
+      item.trainNo ||
+      item.train_no ||
+      rawItem.trainNumber ||
+      rawItem.number ||
+      ''
+  ).trim();
+  if (!trainNumber) return null;
+
+  const trainName = String(
+    item.trainName || item.train_name || item.name || rawItem.trainName || rawItem.name || 'Express'
+  )
+    .trim()
+    .toUpperCase();
+
+  const fromSched =
+    rawItem.fromStationSchedule ||
+    rawItem.from_station_schedule ||
+    (typeof rawItem.fromStation === 'object' ? rawItem.fromStation : null) ||
+    (typeof rawItem.from === 'object' ? rawItem.from : null) ||
+    (typeof rawItem.source === 'object' ? rawItem.source : null) ||
+    (typeof rawItem.boarding === 'object' ? rawItem.boarding : null) ||
+    {};
+
+  const toSched =
+    rawItem.toStationSchedule ||
+    rawItem.to_station_schedule ||
+    (typeof rawItem.toStation === 'object' ? rawItem.toStation : null) ||
+    (typeof rawItem.to === 'object' ? rawItem.to : null) ||
+    (typeof rawItem.destination === 'object' ? rawItem.destination : null) ||
+    (typeof rawItem.alighting === 'object' ? rawItem.alighting : null) ||
+    {};
+
+  const fromCode = String(
+    fromSched.stationCode ||
+      fromSched.station_code ||
+      fromSched.code ||
+      rawItem.fromStationCode ||
+      rawItem.from_station_code ||
+      rawItem.boardingStationCode ||
+      rawItem.sourceCode ||
+      (typeof rawItem.fromStation === 'string' ? rawItem.fromStation : '') ||
+      (typeof rawItem.from === 'string' ? rawItem.from : '') ||
+      fallbackFrom
+  )
+    .trim()
+    .toUpperCase();
+
+  const toCode = String(
+    toSched.stationCode ||
+      toSched.station_code ||
+      toSched.code ||
+      rawItem.toStationCode ||
+      rawItem.to_station_code ||
+      rawItem.alightingStationCode ||
+      rawItem.destinationCode ||
+      (typeof rawItem.toStation === 'string' ? rawItem.toStation : '') ||
+      (typeof rawItem.to === 'string' ? rawItem.to : '') ||
+      fallbackTo
+  )
+    .trim()
+    .toUpperCase();
+
+  const depCandidates = [
+    fromSched.departureMinutes,
+    fromSched.departure_minutes,
+    fromSched.departureTime,
+    fromSched.departure_time,
+    fromSched.scheduledDeparture,
+    fromSched.departure,
+    fromSched.depTime,
+    fromSched.std,
+    rawItem.departureMinutes,
+    rawItem.departure_minutes,
+    rawItem.departureTime,
+    rawItem.departure_time,
+    rawItem.fromDepartureTime,
+    rawItem.departure,
+    rawItem.depTime,
+    rawItem.std
+  ];
+  let dep = { hhmm: '', mins: 9999 };
+  for (const c of depCandidates) {
+    const parsed = extractTimeValue(c);
+    if (parsed.mins < 9999) {
+      dep = parsed;
+      break;
+    }
+  }
+
+  const arrCandidates = [
+    toSched.arrivalMinutes,
+    toSched.arrival_minutes,
+    toSched.arrivalTime,
+    toSched.arrival_time,
+    toSched.scheduledArrival,
+    toSched.arrival,
+    toSched.arrTime,
+    toSched.sta,
+    rawItem.arrivalMinutes,
+    rawItem.arrival_minutes,
+    rawItem.arrivalTime,
+    rawItem.arrival_time,
+    rawItem.toArrivalTime,
+    rawItem.arrival,
+    rawItem.arrTime,
+    rawItem.sta
+  ];
+  let arr = { hhmm: '', mins: 9999 };
+  for (const c of arrCandidates) {
+    const parsed = extractTimeValue(c);
+    if (parsed.mins < 9999) {
+      arr = parsed;
+      break;
+    }
+  }
+
+  const rawDuration =
+    rawItem.travelTimeMinutes ||
+    rawItem.durationMinutes ||
+    rawItem.travel_time_minutes ||
+    rawItem.duration ||
+    rawItem.travelTime ||
+    item.durationMinutes ||
+    '';
+
+  const durationMins = parseDurationMinutes(rawDuration);
+  const duration = formatDuration(rawDuration);
+
+  const rawCategory = String(
+    item.category || item.trainCategory || item.type || item.trainType || rawItem.category || ''
+  ).trim();
+
+  const isSpecial =
+    /^0/.test(trainNumber) ||
+    /\b(special|spl|festival|suvidha|clone|holiday)\b/i.test(`${rawCategory} ${trainName}`);
+
+  let classes = [];
+  const rawClasses =
+    rawItem.classes ||
+    rawItem.availableClasses ||
+    rawItem.coachClasses ||
+    item.classes ||
+    item.availableClasses;
+  if (Array.isArray(rawClasses)) {
+    classes = rawClasses
+      .map((c) => (typeof c === 'string' ? c : c && (c.code || c.classCode || c.name)))
+      .filter(Boolean)
+      .map((c) => String(c).trim().toUpperCase())
+      .filter((c) => VALID_CLASSES.has(c));
+  }
+
+  return {
+    trainNumber,
+    trainName,
+    fromStation: fromCode || fallbackFrom,
+    toStation: toCode || fallbackTo,
+    depTime: dep.hhmm || '--:--',
+    depMins: dep.mins,
+    arrTime: arr.hhmm || '--:--',
+    duration,
+    durationMins,
+    category: rawCategory,
+    isSpecial,
+    classes
+  };
+}
+
+// Merge duplicate rows when one train halts at multiple stations inside the same city (e.g., CSMT, DR, KYN)
+function mergeTrainsAcrossCityStops(rawTrains) {
+  const byTrain = new Map();
+
+  for (const tr of rawTrains) {
+    const key = tr.trainNumber;
+    const variant = {
+      fromStation: tr.fromStation,
+      toStation: tr.toStation,
+      depTime: tr.depTime,
+      depMins: tr.depMins,
+      arrTime: tr.arrTime,
+      duration: tr.duration,
+      durationMins: tr.durationMins
+    };
+
+    if (!byTrain.has(key)) {
+      byTrain.set(key, {
+        trainNumber: tr.trainNumber,
+        trainName: tr.trainName,
+        category: tr.category,
+        isSpecial: tr.isSpecial,
+        classes: [...(tr.classes || [])],
+        variants: [variant]
+      });
+    } else {
+      const existing = byTrain.get(key);
+      for (const c of tr.classes || []) {
+        if (!existing.classes.includes(c)) existing.classes.push(c);
+      }
+      const dup = existing.variants.some(
+        (v) => v.fromStation === variant.fromStation && v.toStation === variant.toStation
+      );
+      if (!dup) existing.variants.push(variant);
+    }
+  }
+
+  const merged = [];
+  for (const entry of byTrain.values()) {
+    entry.variants.sort((a, b) => {
+      if (b.durationMins !== a.durationMins) return b.durationMins - a.durationMins;
+      if (a.depMins !== b.depMins) return a.depMins - b.depMins;
+      return a.toStation.localeCompare(b.toStation);
+    });
+    const primary = entry.variants[0];
+    merged.push({
+      ...entry,
+      fromStation: primary.fromStation,
+      toStation: primary.toStation,
+      depTime: primary.depTime,
+      depMins: primary.depMins,
+      arrTime: primary.arrTime,
+      duration: primary.duration
+    });
+  }
+
+  // Strict chronological departure sort (00:00 -> 23:59) across all regular, express & special trains
+  merged.sort((a, b) => {
+    if (a.depMins !== b.depMins) return a.depMins - b.depMins;
+    return a.trainNumber.localeCompare(b.trainNumber);
+  });
+
+  return merged;
+}
+
+// --- Silent Local Browser Cache (Protects Free Monthly Quota Without Exposing Cache State) ---
+function readCache(storageKey, cacheKey, ttlMs) {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const map = JSON.parse(raw);
+    const entry = map && map[cacheKey];
+    if (!entry || Date.now() - entry.savedAt > ttlMs) return null;
+    return entry.value;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeCache(storageKey, cacheKey, value, maxEntries = 40) {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    const map = raw ? JSON.parse(raw) : {};
+    map[cacheKey] = { savedAt: Date.now(), value };
+    const keys = Object.keys(map);
+    if (keys.length > maxEntries) {
+      keys.sort((a, b) => (map[a].savedAt || 0) - (map[b].savedAt || 0));
+      for (const oldKey of keys.slice(0, keys.length - maxEntries)) delete map[oldKey];
+    }
+    localStorage.setItem(storageKey, JSON.stringify(map));
+  } catch (_) {}
+}
+
+async function queryBetweenPair(src, dst, isoDate, byCity, apiKey) {
+  let resp;
+
+  if (IS_LOCAL_DEV) {
+    const params = new URLSearchParams();
+    if (isoDate) params.set('date', isoDate);
+    if (byCity) params.set('byCity', 'true');
+    const url = `${RAILRADAR_BASE}/trains/between/${encodeURIComponent(src)}/${encodeURIComponent(dst)}?${params.toString()}`;
+    resp = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json'
+      }
+    });
+  } else {
+    const params = new URLSearchParams({ src, dst });
+    if (isoDate) params.set('date', isoDate);
+    if (byCity) params.set('byCity', 'true');
+    resp = await fetch(`/api/railradar?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        'x-family-passcode': getFamilyPasscode(),
+        Accept: 'application/json'
+      }
+    });
+  }
+
+  const remMonth = resp.headers.get('X-RateLimit-Remaining-Month');
+  if (remMonth !== null) {
+    renderRailRadarQuotaBadge(remMonth);
+  }
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    if (!IS_LOCAL_DEV && resp.status === 401) {
+      clearFamilyPasscode();
+      showPasscodeGate('Session locked. Please enter your family passcode.');
+    }
+    const errMsg =
+      (data && data.error && (data.error.message || data.error.code)) ||
+      data.message ||
+      `RailRadar HTTP ${resp.status}`;
+    const err = new Error(errMsg);
+    err.status = resp.status;
+    throw err;
+  }
+
+  const rawList = extractTrainArrayFromPayload(data);
+  return rawList.map((item) => normalizeRailRadarTrain(item, src, dst)).filter(Boolean);
+}
+
+// Returns ALL available trains (regular, express, special & festival) sorted chronologically by departure
+async function fetchSortedTrains(fromCodesInput, toCodesInput, isoDate) {
+  const apiKey = IS_LOCAL_DEV ? getRailRadarKey() : '';
+  if (IS_LOCAL_DEV && !apiKey) {
+    return {
+      ok: false,
+      missingKey: true,
+      error: 'Add your free RailRadar API key in 🔑 API Keys to fetch live train lists.'
+    };
+  }
+  if (!IS_LOCAL_DEV && !getFamilyPasscode()) {
+    showPasscodeGate('Enter your family passcode to search live trains.');
+    return { ok: false, error: 'Family passcode required.' };
+  }
+
+  const fromCodes = sanitizeCodeList(fromCodesInput);
+  const toCodes = sanitizeCodeList(toCodesInput);
+  if (fromCodes.length === 0 || toCodes.length === 0) {
+    return { ok: false, error: 'Missing origin or destination station codes.' };
+  }
+
+  const cacheKey = `${[...fromCodes].sort().join(',')}|${[...toCodes].sort().join(',')}|${isoDate || 'ANY'}`;
+  let mergedTrains = readCache(ROUTE_CACHE_STORAGE, cacheKey, ROUTE_CACHE_TTL_MS);
+
+  if (!mergedTrains) {
+    const collected = [];
+    const allPairs = [];
+    for (const s of fromCodes) {
+      for (const d of toCodes) {
+        if (s !== d) allPairs.push([s, d]);
+      }
+    }
+
+    const directPairs = allPairs.slice(0, 12);
+    if (allPairs.length > 12) {
+      try {
+        const sweep = await queryBetweenPair(fromCodes[0], toCodes[0], isoDate, true, apiKey);
+        collected.push(...sweep);
+      } catch (err) {
+        if (err.status === 401 || err.status === 403 || err.status === 429) throw err;
+      }
+    }
+
+    for (let i = 0; i < directPairs.length; i += 3) {
+      const batch = directPairs.slice(i, i + 3);
+      aiSendBtn.textContent = `Checking stations (${Math.min(i + batch.length, directPairs.length)}/${directPairs.length})...`;
+
+      const settled = await Promise.allSettled(
+        batch.map(([s, d]) => queryBetweenPair(s, d, isoDate, false, apiKey))
+      );
+
+      for (const res of settled) {
+        if (res.status === 'fulfilled') {
+          collected.push(...res.value);
+        } else if (res.reason && [401, 403, 429].includes(res.reason.status)) {
+          throw res.reason;
+        }
+      }
+    }
+
+    mergedTrains = mergeTrainsAcrossCityStops(collected);
+
+    if (mergedTrains.length > 0) {
+      writeCache(ROUTE_CACHE_STORAGE, cacheKey, mergedTrains);
+    }
+  }
+
+  return {
+    ok: true,
+    trains: mergedTrains,
+    checkedFromCodes: fromCodes,
+    checkedToCodes: toCodes
+  };
+}
+
+// --- Chat Rendering with Session Retention, Anchor Scrolling & 1-Click Free Seat Link ---
+function addChatBubble(role, text, trainPayload = null, options = {}) {
+  const { persist = true, scroll = true } = options;
+
+  const div = document.createElement('div');
+  div.className = `chat-msg ${role}`;
+
+  const textNode = document.createElement('div');
+  textNode.textContent = text;
+  div.appendChild(textNode);
+
+  if (trainPayload && Array.isArray(trainPayload.trains) && trainPayload.trains.length > 0) {
+    const hdr = document.createElement('div');
+    hdr.className = 'train-list-header';
+    hdr.textContent = `${trainPayload.trains.length} Train(s) — Ascending by Departure`;
+    div.appendChild(hdr);
+
+    const listWrap = document.createElement('div');
+    listWrap.className = 'train-cards';
+
+    const requestedClass = (trainPayload.requestedClass || '').toUpperCase();
+
+    for (const tr of trainPayload.trains) {
+      const card = document.createElement('div');
+      card.className = 'train-card';
+
+      const variants =
+        Array.isArray(tr.variants) && tr.variants.length > 0
+          ? tr.variants
+          : [
+              {
+                fromStation: tr.fromStation,
+                toStation: tr.toStation,
+                depTime: tr.depTime,
+                arrTime: tr.arrTime,
+                duration: tr.duration
+              }
+            ];
+      let activeVariant = variants[0];
+
+      const topRow = document.createElement('div');
+      topRow.className = 'train-card-top';
+
+      const timeCol = document.createElement('div');
+      timeCol.className = 'train-time-col';
+      const depDiv = document.createElement('div');
+      depDiv.className = 'train-dep';
+      const arrDiv = document.createElement('div');
+      arrDiv.className = 'train-arr';
+      timeCol.append(depDiv, arrDiv);
+
+      const infoCol = document.createElement('div');
+      infoCol.className = 'train-info-col';
+
+      const titleRow = document.createElement('div');
+      titleRow.className = 'train-title-row';
+
+      const titleDiv = document.createElement('div');
+      titleDiv.className = 'train-title';
+      titleDiv.textContent = `${tr.trainNumber} · ${tr.trainName}`;
+      titleDiv.title = `${tr.trainNumber} ${tr.trainName}`;
+      titleRow.appendChild(titleDiv);
+
+      if (tr.isSpecial) {
+        const splTag = document.createElement('span');
+        splTag.className = 'train-special-tag';
+        splTag.textContent = 'Special';
+        titleRow.appendChild(splTag);
+      }
+
+      const metaDiv = document.createElement('div');
+      metaDiv.className = 'train-meta';
+      infoCol.append(titleRow, metaDiv);
+
+      const seatsBtn = document.createElement('button');
+      seatsBtn.type = 'button';
+      seatsBtn.className = 'btn-light train-select-btn';
+      seatsBtn.textContent = 'Seats ↗';
+
+      const refreshCardMeta = () => {
+        depDiv.textContent = activeVariant.depTime || '--:--';
+        arrDiv.textContent = `→ ${activeVariant.arrTime || '--:--'}`;
+        const metaParts = [`${activeVariant.fromStation} → ${activeVariant.toStation}`];
+        if (activeVariant.duration) metaParts.push(activeVariant.duration);
+        if (tr.classes && tr.classes.length > 0) metaParts.push(tr.classes.join(', '));
+        metaDiv.textContent = metaParts.join(' · ');
+        seatsBtn.title = `Open free live seat availability on ConfirmTkt (${activeVariant.fromStation} → ${activeVariant.toStation})`;
+      };
+      refreshCardMeta();
+
+      if (variants.length > 1) {
+        const stopsRow = document.createElement('div');
+        stopsRow.className = 'stop-chips-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'stop-chips-label';
+        lbl.textContent = 'Terminals:';
+        stopsRow.appendChild(lbl);
+
+        const sameOrigin = variants.every((v) => v.fromStation === variants[0].fromStation);
+
+        variants.forEach((v, idx) => {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = `stop-chip ${idx === 0 ? 'active' : ''}`.trim();
+          chip.textContent = sameOrigin ? v.toStation : `${v.fromStation}→${v.toStation}`;
+          chip.title = `${v.fromStation} (${v.depTime}) → ${v.toStation} (${v.arrTime})`;
+          chip.addEventListener('click', () => {
+            activeVariant = v;
+            stopsRow.querySelectorAll('.stop-chip').forEach((b) => b.classList.remove('active'));
+            chip.classList.add('active');
+            refreshCardMeta();
+          });
+          stopsRow.appendChild(chip);
+        });
+        infoCol.appendChild(stopsRow);
+      }
+
+      seatsBtn.addEventListener('click', () => {
+        const current = readFormAsPlan();
+        const url = buildFreeSeatAvailabilityUrl(
+          tr.trainNumber,
+          activeVariant.fromStation,
+          activeVariant.toStation,
+          current.travelDate
+        );
+        window.open(url, '_blank', 'noopener,noreferrer');
+      });
+
+      const selectBtn = document.createElement('button');
+      selectBtn.type = 'button';
+      selectBtn.className = 'btn-blue train-select-btn';
+      selectBtn.textContent = 'Select';
+      selectBtn.addEventListener('click', () => {
+        listWrap.querySelectorAll('.train-card').forEach((c) => c.classList.remove('selected'));
+        card.classList.add('selected');
+
+        const current = readFormAsPlan();
+        let nextClass =
+          (requestedClass && VALID_CLASSES.has(requestedClass) && requestedClass) ||
+          current.travelClass;
+
+        if (tr.classes && tr.classes.length > 0 && !tr.classes.includes(nextClass)) {
+          const prefOrder = ['3A', '3E', '2A', 'CC', 'SL', '1A', 'EC', '2S'];
+          nextClass = prefOrder.find((c) => tr.classes.includes(c)) || tr.classes[0];
+        }
+
+        const nextPlan = {
+          ...current,
+          trainNumber: tr.trainNumber,
+          fromStation: activeVariant.fromStation,
+          toStation: activeVariant.toStation,
+          travelClass: nextClass
+        };
+        fillFormFromPlan(nextPlan);
+        queueDraftSave();
+        showToast(
+          `Selected ${tr.trainNumber} (${activeVariant.fromStation} → ${activeVariant.toStation}, ${nextClass}). Ready to Arm!`
+        );
+      });
+
+      const actionsDiv = document.createElement('div');
+      actionsDiv.className = 'train-card-actions';
+      actionsDiv.append(seatsBtn, selectBtn);
+
+      topRow.append(timeCol, infoCol, actionsDiv);
+      card.appendChild(topRow);
+      listWrap.appendChild(card);
+    }
+
+    div.appendChild(listWrap);
+  }
+
+  aiChatLog.appendChild(div);
+
+  if (role === 'user') {
+    lastUserBubbleEl = div;
+  }
+
+  if (persist) {
+    sessionMessages.push({ role, text, trainPayload: trainPayload || null });
+    saveChatSession();
+  }
+
+  if (scroll) {
+    if (role !== 'user' && lastUserBubbleEl && trainPayload && trainPayload.trains && trainPayload.trains.length > 0) {
+      scrollBubbleToTop(lastUserBubbleEl);
+    } else {
+      aiChatLog.scrollTop = aiChatLog.scrollHeight;
+    }
+  }
+}
+
+// --- Gemini Prompt & Parsing (NO hardcoded default station codes) ---
+function buildSystemInstruction() {
+  const dates = getIstDatesContext();
+  const currentPlan = readFormAsPlan();
+
+  return `You are Vande Sister 3.1, an Indian Railways IRCTC AI booking assistant focused on normal train discovery and booking setup.
+Current IST Date Context:
+- Today (IST): ${dates.todayIst}
+- Tomorrow (IST): ${dates.tomorrowIst}
+- 60-Day Advance Reservation (ARP) Opening Date Today: ${dates.arp60DayIst}
+
+User's Saved Family Nicknames (nickname -> exact IRCTC Master List name):
+${JSON.stringify(familyAliases || [])}
+
+User's Saved Trips:
+${JSON.stringify((savedTrips || []).map((t) => ({ name: t.name, plan: t.plan })))}
+
+Current Form State on Dashboard:
+${JSON.stringify(currentPlan)}
+
+Your Job:
+1. Parse English, Hindi/Hinglish, voice transcripts, or attached ticket/timetable photos.
+2. NEVER pick a single default station code for a multi-station city!
+   - Populate "fromStationCodes" and "toStationCodes" with arrays of ALL major long-distance express IRCTC station codes serving the origin and destination places.
+   - If the user names a city with multiple express terminals (e.g., Mumbai -> ["CSMT","MMCT","LTT","BDTS","DR","KYN","PNVL","BVI"]; Delhi -> ["NDLS","NZM","DLI","ANVT","DEE"]; Kolkata -> ["HWH","SDAH","KOAA","SHM"]; Bengaluru -> ["SBC","YPR","SMVB","KJM"]; Chennai -> ["MAS","MS","TBM"]; Hyderabad -> ["SC","HYB","KCG","LPI"]; Jaipur -> ["JP","DPA"]), include ALL of its major long-distance terminals (not suburban-only local halts) and set "fromStation"/"toStation" to "" inside "planUpdates" so no guessed code is pre-filled before the user selects a train.
+   - If the user names a single-station town (e.g., Dhaulpur/Dholpur -> ["DHO"]) OR a specific terminal (e.g., Bandra -> ["BDTS"]), return that 1-element array and set that single code in "planUpdates".
+3. Set "searchTrains": true whenever the user gives a route without a specific 5-digit train number, OR asks to see/check trains.
+4. Do NOT invent train timetables from memory when "searchTrains" is true — RailRadar fetches all available regular, express, and special/festival trains across every station code in "fromStationCodes" and "toStationCodes" and sorts them by departure time. Leave "trainNumber": "" in "planUpdates" when searching for trains.
+5. Default to mode "NORMAL" and quota "GENERAL" unless the user specifically asks for ARP, Ladies, Senior Citizen, or Tatkal.
+6. Allowed values inside "planUpdates":
+   - mode: "NORMAL" or "ARP"
+   - quota: "GENERAL", "TATKAL", "PREMIUM TATKAL", "LADIES", "LOWER BERTH/SR.CITIZEN"
+   - travelDate: "DD/MM/YYYY"
+   - fromStation / toStation: single uppercase IRCTC station code if unambiguous, or "" if multiple stations in a city are being searched
+   - trainNumber: 5-digit string or ""
+   - travelClass: "SL", "3E", "3A", "2A", "1A", "CC", "EC", "2S"
+   - backupClass: "" or class code
+   - paymentMethod: "QR_SCAN", "CREDIT_CARD", "NETBANKING", "E_WALLET"
+   - netbankingBank: "" or one of ["City Union Bank","Punjab National Bank","IDFC First Bank","Canara Bank","Indian Bank","Kotak Mahindra Bank","Karur Vysya Bank","State Bank of India"]
+   - foodPreference: "WANT_FOOD" or "NO_FOOD"
+   - reservationChoice: "", "Book, only if all berths are allotted in same coach.", "Book, only if at least 1 lower berth is allotted.", "Book, only if 2 lower berths are allotted."
+   - passengers: array of { "name": "UPPERCASE NAME", "age": "", "gender": "", "berth": "" }
+
+Respond ONLY with a valid JSON object matching this exact schema:
+{
+  "reply": "Short helpful summary of what you filled.",
+  "applyToForm": true,
+  "searchTrains": true,
+  "fromStationCodes": ["DHO"],
+  "toStationCodes": ["CSMT", "MMCT", "LTT", "BDTS", "DR", "KYN", "PNVL", "BVI"],
+  "planUpdates": {}
+}`;
+}
+
+function extractJsonObject(rawText) {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch (_) {}
+
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced && fenced[1]) {
+    try {
+      return JSON.parse(fenced[1].trim());
+    } catch (_) {}
+  }
+
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    try {
+      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+    } catch (_) {}
+  }
+  return null;
+}
+
+function mergeAndApplyAiUpdates(updates, fromCodes = [], toCodes = [], clearTrainIfRouteChanged = true) {
+  if (!updates || typeof updates !== 'object') return readFormAsPlan();
+  const current = readFormAsPlan();
+  const merged = { ...current };
+
+  if (updates.mode && VALID_MODES.has(String(updates.mode).toUpperCase())) {
+    merged.mode = String(updates.mode).toUpperCase();
+  }
+  if (updates.quota && VALID_QUOTAS.has(String(updates.quota).toUpperCase())) {
+    merged.quota = String(updates.quota).toUpperCase();
+  }
+
+  const prevFrom = current.fromStation;
+  const prevTo = current.toStation;
+
+  if (fromCodes.length > 1) {
+    merged.fromStation = '';
+  } else if (fromCodes.length === 1) {
+    merged.fromStation = fromCodes[0];
+  } else if (typeof updates.fromStation === 'string') {
+    merged.fromStation = updates.fromStation.trim().toUpperCase();
+  }
+
+  if (toCodes.length > 1) {
+    merged.toStation = '';
+  } else if (toCodes.length === 1) {
+    merged.toStation = toCodes[0];
+  } else if (typeof updates.toStation === 'string') {
+    merged.toStation = updates.toStation.trim().toUpperCase();
+  }
+
+  const routeChanged =
+    merged.fromStation !== prevFrom ||
+    merged.toStation !== prevTo ||
+    fromCodes.length > 1 ||
+    toCodes.length > 1;
+
+  if (typeof updates.trainNumber === 'string') {
+    merged.trainNumber = updates.trainNumber.trim();
+  } else if (routeChanged && clearTrainIfRouteChanged) {
+    merged.trainNumber = '';
+  }
+
+  if (typeof updates.travelDate === 'string' && updates.travelDate.trim()) {
+    const iso = anyDateToIso(updates.travelDate.trim());
+    if (iso) merged.travelDate = isoToDdMmYyyy(iso);
+  }
+
+  if (updates.travelClass && VALID_CLASSES.has(String(updates.travelClass).toUpperCase())) {
+    merged.travelClass = String(updates.travelClass).toUpperCase();
+  }
+  if (typeof updates.backupClass === 'string') {
+    const bk = updates.backupClass.trim().toUpperCase();
+    merged.backupClass = VALID_CLASSES.has(bk) ? bk : '';
+  }
+
+  if (updates.paymentMethod && VALID_PAYMENTS.has(String(updates.paymentMethod).toUpperCase())) {
+    merged.paymentMethod = String(updates.paymentMethod).toUpperCase();
+  }
+  if (typeof updates.netbankingBank === 'string') {
+    merged.netbankingBank = VALID_BANKS.has(updates.netbankingBank) ? updates.netbankingBank : '';
+  }
+  if (updates.foodPreference && VALID_FOOD.has(String(updates.foodPreference).toUpperCase())) {
+    merged.foodPreference = String(updates.foodPreference).toUpperCase();
+  }
+  if (typeof updates.reservationChoice === 'string') {
+    merged.reservationChoice = updates.reservationChoice;
+  }
+
+  if (Array.isArray(updates.passengers) && updates.passengers.length > 0) {
+    const cleaned = updates.passengers
+      .map((p) => {
+        if (typeof p === 'string') return parsePassengerLine(p);
+        if (!p || !p.name) return null;
+        const alias = resolveNickname(p.name);
+        return {
+          name: (alias ? alias.masterName : String(p.name)).trim().toUpperCase(),
+          age: p.age ? String(p.age).trim() : '',
+          gender: p.gender ? String(p.gender).trim() : '',
+          berth: p.berth ? String(p.berth).trim() : ''
+        };
+      })
+      .filter(Boolean);
+
+    if (cleaned.length > 0) merged.passengers = cleaned;
+  }
+
+  fillFormFromPlan(merged);
+  queueDraftSave();
+  return merged;
+}
+
+async function callGeminiModel(apiKey, modelName, contents) {
+  const payload = {
+    systemInstruction: {
+      parts: [{ text: buildSystemInstruction() }]
+    },
+    contents,
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json'
+    }
+  };
+
+  let resp;
+  if (IS_LOCAL_DEV) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+      apiKey
+    )}`;
+    resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  } else {
+    resp = await fetch('/api/gemini', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-family-passcode': getFamilyPasscode()
+      },
+      body: JSON.stringify({ model: modelName, ...payload })
+    });
+  }
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    if (!IS_LOCAL_DEV && resp.status === 401) {
+      clearFamilyPasscode();
+      showPasscodeGate('Session locked. Please enter your family passcode.');
+    }
+    const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
+    const err = new Error(msg);
+    err.status = resp.status;
+    throw err;
+  }
+
+  const parts =
+    (data &&
+      data.candidates &&
+      data.candidates[0] &&
+      data.candidates[0].content &&
+      data.candidates[0].content.parts) ||
+    [];
+
+  const textParts = parts.filter((p) => !p.thought && typeof p.text === 'string');
+  return (textParts.length > 0 ? textParts : parts).map((p) => p.text || '').join('\n');
+}
+
+async function callGeminiWithFallback(apiKey, contents) {
+  let lastErr = null;
+
+  for (let i = 0; i < FREE_GEMINI_MODELS.length; i++) {
+    const model = FREE_GEMINI_MODELS[i];
+    try {
+      if (i > 0) aiSendBtn.textContent = `Retrying (${i + 1}/${FREE_GEMINI_MODELS.length})...`;
+      const rawText = await callGeminiModel(apiKey, model, contents);
+      activeModelBadge.textContent = model;
+      return rawText;
+    } catch (err) {
+      lastErr = err;
+      if (err.status === 401 || err.status === 403) {
+        throw err;
+      }
+      const retryable =
+        [400, 404, 429, 500, 502, 503, 504].includes(err.status) ||
+        /high demand|overloaded|unavailable|quota|not found|not supported|deprecated/i.test(err.message);
+
+      if (retryable && i < FREE_GEMINI_MODELS.length - 1) {
+        await new Promise((r) => setTimeout(r, 600));
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastErr || new Error('All free Gemini models are temporarily busy. Please try again in a moment.');
+}
+
+async function handleUserPrompt() {
+  const geminiKey = IS_LOCAL_DEV ? getGeminiKey() : '';
+  if (IS_LOCAL_DEV && !geminiKey) {
+    apiKeyPanel.classList.remove('hidden');
+    geminiKeyInput.focus();
+    showToast('Paste your free Gemini API key first.', true);
+    return;
+  }
+  if (!IS_LOCAL_DEV && !getFamilyPasscode()) {
+    showPasscodeGate('Please enter your family passcode first.');
+    return;
+  }
+
+  const promptText = aiPromptInput.value.trim();
+  if (!promptText && !pendingImage) return;
+
+  if (promptText) {
+    promptHistory.push(promptText);
+    promptNavIndex = promptHistory.length;
+  }
+
+  const displayMsg = pendingImage
+    ? `${promptText || 'Read this ticket / timetable image'} [📷 ${pendingImage.name}]`
+    : promptText;
+  addChatBubble('user', displayMsg);
+
+  const userParts = [];
+  if (pendingImage) {
+    userParts.push({
+      inlineData: {
+        mimeType: pendingImage.mimeType,
+        data: pendingImage.base64
+      }
+    });
+  }
+  userParts.push({
+    text: promptText || 'Extract stations, date, train, class, and passenger details from this image and fill the form.'
+  });
+
+  aiPromptInput.value = '';
+  pendingImage = null;
+  aiImageAttachBar.classList.add('hidden');
+  aiImageInput.value = '';
+
+  const nextContents = [...chatHistory.slice(-8), { role: 'user', parts: userParts }];
+
+  aiSendBtn.disabled = true;
+  aiSendBtn.textContent = 'Thinking...';
+
+  try {
+    const rawJsonText = await callGeminiWithFallback(geminiKey, nextContents);
+    const parsed = extractJsonObject(rawJsonText);
+
+    if (!parsed) {
+      addChatBubble('bot', rawJsonText || 'I processed that — please check the form.');
+      return;
+    }
+
+    chatHistory.push({ role: 'user', parts: [{ text: displayMsg }] });
+    chatHistory.push({ role: 'model', parts: [{ text: JSON.stringify(parsed) }] });
+
+    const updates = parsed.planUpdates || {};
+    let fromCodes = sanitizeCodeList(parsed.fromStationCodes, updates.fromStation);
+    let toCodes = sanitizeCodeList(parsed.toStationCodes, updates.toStation);
+
+    let latestPlan = readFormAsPlan();
+    if (parsed.applyToForm !== false && parsed.planUpdates) {
+      latestPlan = mergeAndApplyAiUpdates(updates, fromCodes, toCodes, Boolean(parsed.searchTrains));
+    }
+
+    if (fromCodes.length === 0) {
+      fromCodes = latestPlan.fromStation ? [latestPlan.fromStation] : lastFromCodes;
+    } else {
+      lastFromCodes = fromCodes;
+    }
+    if (toCodes.length === 0) {
+      toCodes = latestPlan.toStation ? [latestPlan.toStation] : lastToCodes;
+    } else {
+      lastToCodes = toCodes;
+    }
+
+    saveChatSession();
+
+    const shouldFetchTrains =
+      Boolean(parsed.searchTrains) && fromCodes.length > 0 && toCodes.length > 0;
+
+    if (!shouldFetchTrains) {
+      addChatBubble('bot', parsed.reply || 'Updated your booking details on the right.');
+      showToast('Updated booking form & synced with Extension!');
+      return;
+    }
+
+    aiSendBtn.textContent = 'Finding trains...';
+    const isoDate = anyDateToIso(latestPlan.travelDate);
+
+    try {
+      const rr = await fetchSortedTrains(fromCodes, toCodes, isoDate);
+
+      if (!rr.ok) {
+        if (rr.missingKey && IS_LOCAL_DEV) apiKeyPanel.classList.remove('hidden');
+        addChatBubble('bot', `${parsed.reply || 'Details filled on the right.'}\n\nNote: ${rr.error}`);
+        return;
+      }
+
+      if (rr.trains.length === 0) {
+        addChatBubble(
+          'bot',
+          `${parsed.reply || 'Details filled.'} Checked [${fromCodes.join(', ')}] → [${toCodes.join(', ')}]${latestPlan.travelDate ? ` on ${latestPlan.travelDate}` : ''}, and no direct trains were returned.`
+        );
+        return;
+      }
+
+      addChatBubble(
+        'bot',
+        parsed.reply || 'Details filled! Click Seats ↗ to check live availability for free, or Select to load a train:',
+        {
+          trains: rr.trains,
+          requestedClass: latestPlan.travelClass
+        }
+      );
+      showToast(`Found ${rr.trains.length} train(s) across [${toCodes.join(', ')}] — click Seats ↗ or Select!`);
+    } catch (rrErr) {
+      addChatBubble('err', `Details filled on the right, but RailRadar train search failed: ${rrErr.message}`);
+    }
+  } catch (err) {
+    addChatBubble('err', `Gemini API Error: ${err.message}`);
+  } finally {
+    aiSendBtn.disabled = false;
+    aiSendBtn.textContent = 'Ask AI';
+  }
+}
+
+// --- API Key Panel (Local Dev) / Lock Button (Vercel Hosted) ---
+toggleKeyBtn.addEventListener('click', () => {
+  if (!IS_LOCAL_DEV) {
+    clearFamilyPasscode();
+    showPasscodeGate('Portal locked. Enter your family passcode to unlock.');
+    return;
+  }
+
+  apiKeyPanel.classList.toggle('hidden');
+  if (!apiKeyPanel.classList.contains('hidden')) {
+    geminiKeyInput.value = getGeminiKey();
+    railRadarKeyInput.value = getRailRadarKey();
+    geminiKeyInput.focus();
+  }
+});
+
+saveKeyBtn.addEventListener('click', () => {
+  const gKey = geminiKeyInput.value.trim();
+  const rKey = railRadarKeyInput.value.trim();
+  if (!gKey) {
+    showToast('Paste your Gemini API key first.', true);
+    geminiKeyInput.focus();
+    return;
+  }
+
+  const prevRKey = getRailRadarKey();
+  localStorage.setItem(GEMINI_KEY_STORAGE, gKey);
+  if (rKey) {
+    localStorage.setItem(RAILRADAR_KEY_STORAGE, rKey);
+    if (rKey !== prevRKey) localStorage.removeItem(RAILRADAR_QUOTA_STORAGE);
+  } else {
+    localStorage.removeItem(RAILRADAR_KEY_STORAGE);
+    localStorage.removeItem(RAILRADAR_QUOTA_STORAGE);
+  }
+
+  renderRailRadarQuotaBadge();
+  apiKeyPanel.classList.add('hidden');
+  showToast(rKey ? 'Both Gemini & RailRadar keys saved!' : 'Gemini key saved! Add RailRadar key anytime for train lists.');
+});
+
+clearKeyBtn.addEventListener('click', () => {
+  localStorage.removeItem(GEMINI_KEY_STORAGE);
+  localStorage.removeItem(RAILRADAR_KEY_STORAGE);
+  localStorage.removeItem(RAILRADAR_QUOTA_STORAGE);
+  geminiKeyInput.value = '';
+  railRadarKeyInput.value = '';
+  renderRailRadarQuotaBadge();
+  showToast('Cleared saved API keys.');
+});
+
+resetChatBtn.addEventListener('click', () => {
+  chatHistory = [];
+  sessionMessages = [];
+  promptHistory = [];
+  promptNavIndex = -1;
+  lastUserBubbleEl = null;
+  lastFromCodes = [];
+  lastToCodes = [];
+  try {
+    sessionStorage.removeItem(CHAT_SESSION_STORAGE);
+  } catch (_) {}
+  aiChatLog.replaceChildren();
+  addChatBubble(
+    'bot',
+    'Chat cleared! Ask for any route (e.g., "from dhaulpur to mumbai for 26 jan 3ac nirmit bansal") to see all available trains across every station in that city.'
+  );
+});
+
+// --- Photo / Ticket Screenshot Upload ---
+aiPhotoBtn.addEventListener('click', () => aiImageInput.click());
+
+aiImageInput.addEventListener('change', () => {
+  const file = aiImageInput.files && aiImageInput.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const res = String(reader.result || '');
+    const commaIdx = res.indexOf(',');
+    if (commaIdx === -1) return;
+    pendingImage = {
+      mimeType: file.type || 'image/jpeg',
+      base64: res.slice(commaIdx + 1),
+      name: file.name
+    };
+    aiImageName.textContent = `📷 ${file.name}`;
+    aiImageAttachBar.classList.remove('hidden');
+    aiPromptInput.focus();
+  };
+  reader.readAsDataURL(file);
+});
+
+aiRemoveImgBtn.addEventListener('click', () => {
+  pendingImage = null;
+  aiImageInput.value = '';
+  aiImageAttachBar.classList.add('hidden');
+});
+
+// --- Voice Microphone Input ---
+aiMicBtn.addEventListener('click', () => {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    showToast('Voice recognition is not supported in this browser.', true);
+    return;
+  }
+
+  if (micListening && speechRec) {
+    speechRec.stop();
+    return;
+  }
+
+  speechRec = new SpeechRec();
+  speechRec.lang = 'en-IN';
+  speechRec.continuous = false;
+  speechRec.interimResults = true;
+
+  speechRec.onstart = () => {
+    micListening = true;
+    aiMicBtn.classList.add('listening');
+    aiPromptInput.placeholder = 'Listening... speak your trip now';
+  };
+
+  speechRec.onresult = (e) => {
+    let text = '';
+    for (let i = 0; i < e.results.length; i++) {
+      text += e.results[i][0].transcript;
+    }
+    aiPromptInput.value = text.trim();
+  };
+
+  speechRec.onerror = () => {
+    micListening = false;
+    aiMicBtn.classList.remove('listening');
+    aiPromptInput.placeholder = 'e.g., from dhaulpur to mumbai for 26 jan 3ac nirmit bansal';
+  };
+
+  speechRec.onend = () => {
+    micListening = false;
+    aiMicBtn.classList.remove('listening');
+    aiPromptInput.placeholder = 'e.g., from dhaulpur to mumbai for 26 jan 3ac nirmit bansal';
+    if (aiPromptInput.value.trim()) {
+      handleUserPrompt();
+    }
+  };
+
+  speechRec.start();
+});
+
+// --- Send & Up/Down Prompt History Recall ---
+aiSendBtn.addEventListener('click', handleUserPrompt);
+aiPromptInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    handleUserPrompt();
+    return;
+  }
+  if (e.key === 'ArrowUp' && promptHistory.length > 0) {
+    e.preventDefault();
+    promptNavIndex = Math.max(0, promptNavIndex - 1);
+    aiPromptInput.value = promptHistory[promptNavIndex] || '';
+    return;
+  }
+  if (e.key === 'ArrowDown' && promptHistory.length > 0) {
+    e.preventDefault();
+    promptNavIndex = Math.min(promptHistory.length, promptNavIndex + 1);
+    aiPromptInput.value = promptNavIndex < promptHistory.length ? promptHistory[promptNavIndex] : '';
+  }
+});
+
+// --- Initial Setup ---
+if (IS_LOCAL_DEV) {
+  if (!getGeminiKey() || !getRailRadarKey()) {
+    apiKeyPanel.classList.remove('hidden');
+    geminiKeyInput.value = getGeminiKey();
+    railRadarKeyInput.value = getRailRadarKey();
+  }
+  renderRailRadarQuotaBadge();
+} else {
+  initHostedAuth();
+}
+
+if (!restoreChatSession()) {
+  addChatBubble('bot', WELCOME_MSG);
+}

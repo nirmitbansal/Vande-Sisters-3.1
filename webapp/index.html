@@ -1,0 +1,2277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vande Sister 3.1 — Private AI Rail Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+    :root {
+      --navy: #050d1c;
+      --navy-card: rgba(6, 15, 32, 0.72);
+      --glass-input: rgba(4, 11, 26, 0.74);
+      --border: rgba(148, 163, 184, 0.24);
+      --text: #f8fafc;
+      --text-muted: #cbd5e1;
+      --text-soft: #94a3b8;
+      --primary: #3b82f6;
+      --saffron: #f97316;
+      --saffron-deep: #ea580c;
+      --emerald: #10b981;
+      --danger: #f87171;
+      --radius-xl: 22px;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 9px;
+      --shadow-float: 0 28px 60px -18px rgba(2, 6, 23, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      --shadow-card: 0 18px 40px -14px rgba(2, 6, 23, 0.65);
+      --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font-sans);
+      background-color: var(--navy);
+      color: var(--text);
+      font-size: 13.5px;
+      -webkit-font-smoothing: antialiased;
+      position: relative;
+      overflow-x: hidden;
+    }
+
+    /* Full-Page Fixed Scenic Chenab Rail Bridge Backdrop (Darker & Richer) */
+    .page-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: -2;
+      overflow: hidden;
+      background: var(--navy);
+      pointer-events: none;
+    }
+
+    .page-backdrop img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 40%;
+      transform: scale(1.02);
+      filter: brightness(0.64) contrast(1.16) saturate(1.18);
+    }
+
+    .page-backdrop-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 82% 14%, rgba(249, 115, 22, 0.16) 0%, transparent 44%),
+        radial-gradient(circle at 14% 78%, rgba(37, 99, 235, 0.22) 0%, transparent 48%),
+        linear-gradient(
+          180deg,
+          rgba(4, 10, 24, 0.72) 0%,
+          rgba(6, 15, 34, 0.50) 32%,
+          rgba(5, 13, 28, 0.66) 68%,
+          rgba(3, 8, 18, 0.90) 100%
+        );
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.42); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.72); }
+
+    /* Vande Bharat Express Hairline Accent */
+    .accent-rail {
+      height: 3.5px;
+      width: 100%;
+      background: linear-gradient(90deg, #f97316 0%, #fbbf24 28%, #ffffff 50%, #3b82f6 74%, #10b981 100%);
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 60;
+    }
+
+    /* Sticky Glass Navigation Bar */
+    .topbar {
+      position: sticky;
+      top: 3.5px;
+      z-index: 50;
+      background: rgba(5, 12, 26, 0.82);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.13);
+      padding: 11px 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      box-shadow: 0 10px 30px rgba(2, 6, 23, 0.45);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-logo {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #f97316 0%, #ea580c 42%, #2563eb 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      box-shadow: 0 6px 18px rgba(249, 115, 22, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+      flex-shrink: 0;
+    }
+
+    .brand-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .brand-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-title {
+      font-size: 17.5px;
+      font-weight: 800;
+      color: #ffffff;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-ver {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(249, 115, 22, 0.22);
+      color: #fdba74;
+      border: 1px solid rgba(251, 146, 60, 0.4);
+    }
+
+    .brand-sub {
+      font-size: 11.5px;
+      color: #cbd5e1;
+      font-weight: 500;
+    }
+
+    .status-pills {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+
+    .ist-clock {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #f1f5f9;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      padding: 6px 12px;
+      border-radius: 999px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      transition: all 0.2s ease;
+    }
+
+    .pill::before {
+      content: '';
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .pill.ext-wait {
+      background: rgba(245, 158, 11, 0.2);
+      color: #fde68a;
+      border: 1px solid rgba(251, 191, 36, 0.4);
+    }
+    .pill.ext-wait::before { background: #fbbf24; }
+
+    .pill.ext-ok {
+      background: rgba(16, 185, 129, 0.2);
+      color: #6ee7b7;
+      border: 1px solid rgba(52, 211, 153, 0.4);
+    }
+    .pill.ext-ok::before {
+      background: #34d399;
+      box-shadow: 0 0 8px #34d399;
+    }
+
+    .pill.stopped {
+      background: rgba(148, 163, 184, 0.18);
+      color: #f1f5f9;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+    }
+    .pill.stopped::before { background: #cbd5e1; }
+
+    .pill.armed {
+      background: linear-gradient(135deg, #10b981, #059669);
+      color: #fff;
+      border: 1px solid rgba(167, 243, 208, 0.45);
+      box-shadow: 0 0 20px rgba(16, 185, 129, 0.55);
+    }
+    .pill.armed::before {
+      background: #fff;
+      animation: pulseDot 1.3s infinite;
+    }
+
+    .pill.attention {
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+      color: #fff;
+    }
+    .pill.attention::before { background: #fff; }
+
+    @keyframes pulseDot {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.45); opacity: 0.55; }
+    }
+
+    /* Open Transparent Hero Over Chenab Bridge */
+    .hero {
+      position: relative;
+      padding: 40px 26px 28px;
+      color: #ffffff;
+    }
+
+    .hero-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 28px;
+      flex-wrap: wrap;
+    }
+
+    .hero-copy { max-width: 670px; }
+
+    .hero-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 13px;
+      border-radius: 999px;
+      background: rgba(5, 12, 26, 0.68);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(253, 186, 116, 0.35);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #fdba74;
+      margin-bottom: 14px;
+    }
+
+    .hero h1 {
+      margin: 0 0 10px;
+      font-size: clamp(27px, 3.3vw, 40px);
+      font-weight: 800;
+      line-height: 1.14;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+      text-shadow: 0 4px 24px rgba(2, 6, 23, 0.78);
+    }
+
+    .hero h1 span {
+      background: linear-gradient(90deg, #fed7aa 0%, #fb923c 48%, #93c5fd 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+      filter: drop-shadow(0 2px 10px rgba(2, 6, 23, 0.62));
+    }
+
+    .hero p {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.55;
+      color: #e2e8f0;
+      max-width: 590px;
+      text-shadow: 0 2px 14px rgba(2, 6, 23, 0.8);
+    }
+
+    .hero-badges {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .hero-stat {
+      background: rgba(5, 12, 26, 0.68);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 14px;
+      padding: 12px 16px;
+      min-width: 140px;
+      box-shadow: 0 10px 26px rgba(2, 6, 23, 0.38);
+    }
+
+    .hero-stat strong {
+      display: block;
+      font-size: 14px;
+      font-weight: 800;
+      color: #ffffff;
+      margin-bottom: 2px;
+    }
+
+    .hero-stat span {
+      font-size: 11.5px;
+      color: #dbeafe;
+      font-weight: 500;
+    }
+
+    /* Main Workspace Container */
+    .container {
+      position: relative;
+      z-index: 10;
+      max-width: 1280px;
+      margin: 6px auto 48px;
+      padding: 0 22px;
+    }
+
+    .banner {
+      display: none;
+      padding: 13px 16px;
+      border-radius: var(--radius-md);
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 16px;
+      line-height: 1.5;
+      box-shadow: var(--shadow-card);
+      backdrop-filter: blur(14px);
+    }
+    .banner.open { display: block; }
+    .banner.warn {
+      background: rgba(120, 53, 15, 0.9);
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      color: #fef3c7;
+    }
+    .banner.err {
+      background: rgba(127, 29, 29, 0.92);
+      border: 1px solid rgba(248, 113, 113, 0.45);
+      color: #fee2e2;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.08fr 1.12fr;
+      gap: 22px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .grid { grid-template-columns: 1fr; }
+      .hero { padding: 28px 18px 22px; }
+      .topbar { padding: 10px 16px; }
+      .container { padding: 0 14px; }
+    }
+
+    /* Luxury Scenic Obsidian-Glass Cards with Rich, Dark-Toned Railway Photography */
+    .card {
+      position: relative;
+      overflow: hidden;
+      background: var(--navy-card);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.17);
+      border-radius: var(--radius-xl);
+      padding: 22px;
+      margin-bottom: 22px;
+      box-shadow: var(--shadow-float);
+      color: var(--text);
+    }
+
+    .card-bg-photo {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0.52;
+      filter: brightness(0.68) contrast(1.18) saturate(1.22);
+      transform: scale(1.03);
+      transition: transform 0.6s ease, opacity 0.4s ease;
+    }
+
+    .card:hover .card-bg-photo {
+      opacity: 0.60;
+      transform: scale(1.06);
+    }
+
+    .card-bg-tint {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    .card-concierge .card-bg-tint {
+      background:
+        radial-gradient(circle at 12% 0%, rgba(37, 99, 235, 0.24) 0%, transparent 48%),
+        radial-gradient(circle at 92% 96%, rgba(249, 115, 22, 0.18) 0%, transparent 45%),
+        linear-gradient(165deg, rgba(5, 13, 28, 0.46) 0%, rgba(6, 15, 34, 0.66) 52%, rgba(4, 10, 22, 0.80) 100%);
+    }
+
+    .card-family .card-bg-tint {
+      background:
+        radial-gradient(circle at 90% 8%, rgba(249, 115, 22, 0.22) 0%, transparent 50%),
+        radial-gradient(circle at 8% 90%, rgba(16, 185, 129, 0.18) 0%, transparent 48%),
+        linear-gradient(160deg, rgba(5, 13, 28, 0.44) 0%, rgba(6, 15, 34, 0.66) 60%, rgba(4, 10, 22, 0.80) 100%);
+    }
+
+    .card-booking .card-bg-tint {
+      background:
+        radial-gradient(circle at 85% 4%, rgba(251, 191, 36, 0.14) 0%, transparent 44%),
+        radial-gradient(circle at 12% 92%, rgba(37, 99, 235, 0.20) 0%, transparent 48%),
+        linear-gradient(170deg, rgba(5, 13, 28, 0.46) 0%, rgba(6, 15, 34, 0.68) 52%, rgba(4, 10, 22, 0.82) 100%);
+    }
+
+    .card-content {
+      position: relative;
+      z-index: 2;
+    }
+
+    /* Accent Top Hairline Inside Each Card */
+    .card::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 24px;
+      right: 24px;
+      height: 1.5px;
+      z-index: 3;
+      background: linear-gradient(90deg, transparent, rgba(253, 186, 116, 0.72), rgba(96, 165, 250, 0.72), transparent);
+      opacity: 0.78;
+      pointer-events: none;
+    }
+
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .card-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .card-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, rgba(59, 130, 246, 0.34) 0%, rgba(29, 78, 216, 0.55) 100%);
+      color: #bfdbfe;
+      border: 1px solid rgba(147, 197, 253, 0.4);
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .card-icon.saffron {
+      background: linear-gradient(135deg, rgba(249, 115, 22, 0.36) 0%, rgba(234, 88, 12, 0.55) 100%);
+      color: #ffedd5;
+      border-color: rgba(253, 186, 116, 0.45);
+      box-shadow: 0 4px 12px rgba(234, 88, 12, 0.3);
+    }
+
+    .card-title {
+      font-size: 13px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #ffffff;
+      text-shadow: 0 1px 6px rgba(2, 6, 23, 0.65);
+    }
+
+    .card-subtitle-pill {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(5, 12, 26, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      color: #e2e8f0;
+    }
+
+    /* Recessed Frosted Section Groups (Translucent so CSMT night backdrop shows cleanly) */
+    .form-section-box {
+      background: rgba(5, 13, 28, 0.44);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      border-radius: 14px;
+      padding: 14px 15px;
+      margin-bottom: 13px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+
+    .section-divider {
+      font-size: 10.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: #93c5fd;
+      margin: 0 0 11px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .section-divider::after {
+      content: '';
+      flex: 1;
+      height: 1px;
+      background: linear-gradient(90deg, rgba(147, 197, 253, 0.35) 0%, transparent 100%);
+    }
+
+    /* Luxury Live Boarding-Pass Stub */
+    .ticket-stub {
+      position: relative;
+      background:
+        radial-gradient(circle at 100% 0%, rgba(249, 115, 22, 0.28) 0%, transparent 42%),
+        linear-gradient(135deg, rgba(11, 28, 61, 0.92) 0%, rgba(23, 58, 116, 0.88) 52%, rgba(29, 78, 216, 0.88) 100%);
+      border: 1px solid rgba(147, 197, 253, 0.38);
+      border-radius: 16px;
+      padding: 16px 20px;
+      color: #ffffff;
+      margin-bottom: 14px;
+      overflow: hidden;
+      box-shadow: 0 14px 30px -10px rgba(2, 6, 23, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    }
+
+    .ticket-stub::before,
+    .ticket-stub::after {
+      content: '';
+      position: absolute;
+      top: 56%;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #071226;
+      border: 1px solid rgba(147, 197, 253, 0.28);
+      transform: translateY(-50%);
+    }
+    .ticket-stub::before { left: -9px; }
+    .ticket-stub::after { right: -9px; }
+
+    .ticket-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px dashed rgba(255, 255, 255, 0.26);
+    }
+
+    .ticket-stn {
+      display: flex;
+      flex-direction: column;
+      min-width: 74px;
+    }
+    .ticket-stn.right { text-align: right; }
+
+    .ticket-code {
+      font-family: var(--font-mono);
+      font-size: 25px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      line-height: 1.05;
+      color: #ffffff;
+      text-shadow: 0 2px 10px rgba(2, 6, 23, 0.4);
+    }
+
+    .ticket-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: #bfdbfe;
+      margin-top: 3px;
+    }
+
+    .ticket-track {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      min-width: 90px;
+    }
+
+    .ticket-train-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 800;
+      padding: 3px 11px;
+      border-radius: 999px;
+      background: rgba(249, 115, 22, 0.26);
+      border: 1px solid rgba(253, 186, 116, 0.55);
+      color: #ffedd5;
+      box-shadow: 0 2px 10px rgba(249, 115, 22, 0.25);
+    }
+
+    .ticket-line {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: #fed7aa;
+    }
+
+    .ticket-line::before,
+    .ticket-line::after {
+      content: '';
+      flex: 1;
+      height: 1.5px;
+      background: repeating-linear-gradient(90deg, rgba(191, 219, 254, 0.8) 0 4px, transparent 4px 8px);
+    }
+
+    .ticket-bottom {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 10px;
+      font-size: 12px;
+      color: #e0f2fe;
+      font-weight: 600;
+    }
+
+    .ticket-meta-pills {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .ticket-pill {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+    }
+
+    /* Schedule Status Banner */
+    .schedule-bar {
+      padding: 9px 14px;
+      border-radius: var(--radius-md);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      background: rgba(29, 78, 216, 0.34);
+      backdrop-filter: blur(6px);
+      color: #dbeafe;
+      border: 1px solid rgba(96, 165, 250, 0.42);
+      margin-bottom: 13px;
+    }
+    .schedule-bar.arp {
+      background: rgba(217, 119, 6, 0.34);
+      color: #fef3c7;
+      border-color: rgba(251, 191, 36, 0.48);
+    }
+    .schedule-bar.tatkal {
+      background: rgba(220, 38, 38, 0.34);
+      color: #fee2e2;
+      border-color: rgba(248, 113, 113, 0.48);
+    }
+
+    /* API Key Drawer */
+    .key-panel {
+      background: rgba(4, 10, 24, 0.84);
+      border: 1px solid rgba(147, 197, 253, 0.3);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      margin-bottom: 14px;
+      font-size: 12px;
+    }
+    .key-panel a { color: #93c5fd; font-weight: 700; text-decoration: none; }
+    .key-panel a:hover { text-decoration: underline; }
+    .key-row { margin-bottom: 10px; }
+    .key-row label { display: block; font-weight: 700; margin-bottom: 5px; color: #cbd5e1; }
+    .key-row input { height: 35px; font-size: 12.5px; font-family: var(--font-mono); }
+
+    .tag-group {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .model-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: #6ee7b7;
+      background: rgba(5, 46, 36, 0.65);
+      border: 1px solid rgba(52, 211, 153, 0.42);
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+
+    .quota-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: #bfdbfe;
+      background: rgba(18, 43, 94, 0.68);
+      border: 1px solid rgba(96, 165, 250, 0.42);
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+
+    /* Dark-Glass AI Chat Console (Translucent so Vande Bharat shows subtly behind chat) */
+    .chat-log {
+      background: rgba(4, 11, 24, 0.48);
+      backdrop-filter: blur(5px);
+      -webkit-backdrop-filter: blur(5px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 15px;
+      padding: 15px;
+      height: 455px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin-bottom: 12px;
+      scroll-behavior: smooth;
+      box-shadow: inset 0 2px 14px rgba(2, 6, 23, 0.45);
+    }
+
+    .chat-msg {
+      padding: 12px 15px;
+      border-radius: 14px;
+      font-size: 13px;
+      line-height: 1.55;
+      word-wrap: break-word;
+      animation: msgIn 0.2s ease-out;
+    }
+
+    @keyframes msgIn {
+      from { opacity: 0; transform: translateY(5px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .chat-msg.bot {
+      align-self: flex-start;
+      background: rgba(12, 26, 52, 0.86);
+      border: 1px solid rgba(147, 197, 253, 0.24);
+      color: #f1f5f9;
+      width: 100%;
+      border-top-left-radius: 4px;
+      box-shadow: 0 6px 18px rgba(2, 6, 23, 0.34);
+    }
+
+    .chat-msg.user {
+      align-self: flex-end;
+      background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 55%, #0284c7 100%);
+      color: #ffffff;
+      max-width: 86%;
+      font-weight: 600;
+      border-bottom-right-radius: 4px;
+      border: 1px solid rgba(147, 197, 253, 0.38);
+      box-shadow: 0 8px 20px rgba(37, 99, 235, 0.38);
+    }
+
+    .chat-msg.err {
+      align-self: flex-start;
+      background: rgba(127, 29, 29, 0.8);
+      border: 1px solid rgba(248, 113, 113, 0.48);
+      color: #fecaca;
+      width: 100%;
+      font-weight: 600;
+    }
+
+    .train-list-header {
+      margin-top: 11px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(148, 163, 184, 0.22);
+      font-size: 10.5px;
+      font-weight: 800;
+      color: #fdba74;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .train-cards {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      margin-top: 9px;
+      max-height: 295px;
+      overflow-y: auto;
+      padding-right: 3px;
+    }
+
+    /* Composer Bar */
+    .img-attach-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 12px;
+      background: rgba(37, 99, 235, 0.26);
+      border: 1px solid rgba(96, 165, 250, 0.45);
+      color: #dbeafe;
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 10px;
+    }
+
+    .ai-input-row {
+      display: flex;
+      gap: 7px;
+      align-items: center;
+      background: rgba(4, 11, 24, 0.78);
+      border: 1.5px solid rgba(148, 163, 184, 0.32);
+      border-radius: 13px;
+      padding: 5px 6px;
+      transition: all 0.18s ease;
+    }
+
+    .ai-input-row:focus-within {
+      background: rgba(4, 11, 24, 0.94);
+      border-color: #fb923c;
+      box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.22);
+    }
+
+    .ai-input-row input[type='text'] {
+      border: none;
+      background: transparent;
+      height: 36px;
+      padding: 0 6px;
+      font-size: 13.5px;
+      color: #ffffff;
+      box-shadow: none;
+    }
+    .ai-input-row input[type='text']::placeholder { color: #94a3b8; }
+    .ai-input-row input[type='text']:focus { border: none; box-shadow: none; }
+
+    .icon-btn {
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      border-radius: 9px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.1);
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+    }
+    .icon-btn:hover {
+      background: rgba(59, 130, 246, 0.32);
+      color: #ffffff;
+      border-color: rgba(147, 197, 253, 0.5);
+    }
+    .icon-btn.listening {
+      background: #dc2626;
+      color: #fff;
+      border-color: #f87171;
+      box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.32);
+      animation: pulseDot 1.2s infinite;
+    }
+
+    .quick-prompts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .quick-chip {
+      height: auto;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: rgba(5, 13, 28, 0.62);
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .quick-chip:hover {
+      background: rgba(249, 115, 22, 0.28);
+      color: #ffedd5;
+      border-color: rgba(251, 146, 60, 0.55);
+    }
+
+    /* Dark-Glass Form Inputs & Selects */
+    .row {
+      display: flex;
+      gap: 11px;
+      margin-bottom: 11px;
+      align-items: flex-end;
+    }
+    .row:last-child { margin-bottom: 0; }
+
+    .field {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .field label {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #e2e8f0;
+      letter-spacing: 0.01em;
+    }
+
+    input, select {
+      width: 100%;
+      height: 39px;
+      padding: 7px 11px;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 9px;
+      font-size: 13.5px;
+      font-weight: 500;
+      font-family: inherit;
+      background: var(--glass-input);
+      color: #ffffff;
+      color-scheme: dark;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+    }
+
+    input::placeholder { color: #64748b; }
+
+    select option {
+      background-color: #0b1933;
+      color: #f8fafc;
+    }
+
+    input:focus, select:focus {
+      outline: none;
+      background: rgba(6, 16, 36, 0.92);
+      border-color: #60a5fa;
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.24);
+    }
+
+    select:disabled, input:disabled {
+      background: rgba(15, 23, 42, 0.45);
+      color: #64748b;
+      border-color: rgba(148, 163, 184, 0.15);
+      cursor: not-allowed;
+    }
+
+    input.upper {
+      text-transform: uppercase;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+
+    #trainInput {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: #fed7aa;
+    }
+
+    .hint {
+      font-size: 11.5px;
+      color: #cbd5e1;
+      margin-top: 6px;
+      line-height: 1.45;
+    }
+
+    .note-red {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #fecaca;
+      background: rgba(153, 27, 27, 0.45);
+      border: 1px solid rgba(248, 113, 113, 0.4);
+      padding: 5px 10px;
+      border-radius: 7px;
+      margin-top: 8px;
+    }
+
+    .hidden { display: none !important; }
+
+    /* Family Nickname Chips & Saved Rows */
+    .chips-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .chip {
+      height: auto;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.24);
+      color: #dbeafe;
+      border: 1px solid rgba(96, 165, 250, 0.45);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .chip:hover {
+      background: rgba(249, 115, 22, 0.32);
+      color: #ffedd5;
+      border-color: rgba(251, 146, 60, 0.58);
+    }
+
+    .alias-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-top: 12px;
+      max-height: 165px;
+      overflow-y: auto;
+    }
+
+    .alias-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 12px;
+      background: rgba(4, 11, 24, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #f1f5f9;
+    }
+
+    /* Passengers */
+    .psgn-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .psgn-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    /* Buttons */
+    button {
+      height: 39px;
+      padding: 0 14px;
+      border: none;
+      border-radius: 9px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.16s ease;
+    }
+    button:active:not(:disabled) { transform: scale(0.98); }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+
+    .btn-sm { height: 30px; padding: 0 11px; font-size: 12px; border-radius: 8px; }
+
+    .btn-blue {
+      background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%);
+      color: #ffffff;
+      border: 1px solid rgba(147, 197, 253, 0.35);
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.35);
+    }
+    .btn-blue:hover:not(:disabled) {
+      background: linear-gradient(135deg, #2563eb 0%, #1e40af 100%);
+      box-shadow: 0 6px 18px rgba(37, 99, 235, 0.48);
+    }
+
+    .btn-saffron {
+      background: linear-gradient(135deg, #f97316 0%, #ea580c 100%);
+      color: #ffffff;
+      border: 1px solid rgba(253, 186, 116, 0.4);
+      box-shadow: 0 4px 16px rgba(234, 88, 12, 0.38);
+    }
+    .btn-saffron:hover:not(:disabled) {
+      background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
+      box-shadow: 0 6px 20px rgba(234, 88, 12, 0.5);
+    }
+
+    .btn-light {
+      background: rgba(15, 29, 56, 0.65);
+      color: #f1f5f9;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+    }
+    .btn-light:hover:not(:disabled) {
+      background: rgba(30, 58, 110, 0.78);
+      border-color: rgba(147, 197, 253, 0.45);
+    }
+
+    .btn-danger-light {
+      background: rgba(153, 27, 27, 0.45);
+      color: #fecaca;
+      border: 1px solid rgba(248, 113, 113, 0.4);
+    }
+    .btn-danger-light:hover:not(:disabled) {
+      background: rgba(185, 28, 28, 0.65);
+      color: #ffffff;
+    }
+
+    /* Action Bar */
+    .action-bar {
+      display: grid;
+      grid-template-columns: 1fr 1.3fr 0.72fr;
+      gap: 10px;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    @media (max-width: 560px) {
+      .action-bar { grid-template-columns: 1fr; }
+    }
+    .action-bar button {
+      height: 45px;
+      font-size: 13.5px;
+      border-radius: 11px;
+    }
+
+    .btn-arm {
+      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+      color: #fff;
+      border: 1px solid rgba(167, 243, 208, 0.38);
+      box-shadow: 0 6px 18px rgba(5, 150, 105, 0.38);
+    }
+    .btn-arm:hover:not(:disabled) {
+      background: linear-gradient(135deg, #059669 0%, #047857 100%);
+      box-shadow: 0 8px 22px rgba(5, 150, 105, 0.5);
+    }
+
+    .btn-stop {
+      background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+      color: #fff;
+      border: 1px solid rgba(254, 202, 202, 0.35);
+      box-shadow: 0 5px 16px rgba(220, 38, 38, 0.34);
+    }
+    .btn-stop:hover:not(:disabled) {
+      background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+    }
+
+    .toast {
+      display: none;
+      margin-top: 12px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 700;
+      text-align: center;
+      animation: msgIn 0.2s ease-out;
+    }
+    .toast.ok {
+      display: block;
+      background: rgba(6, 78, 59, 0.72);
+      color: #a7f3d0;
+      border: 1px solid rgba(52, 211, 153, 0.45);
+    }
+    .toast.err {
+      display: block;
+      background: rgba(127, 29, 29, 0.75);
+      color: #fecaca;
+      border: 1px solid rgba(248, 113, 113, 0.45);
+    }
+
+    /* Visual Indian Destinations Photo Showcase */
+    .showcase-section { margin-top: 24px; }
+
+    .showcase-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 12px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+
+    .showcase-head h2 {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+      text-shadow: 0 2px 14px rgba(2, 6, 23, 0.75);
+    }
+
+    .showcase-head p {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: #e2e8f0;
+      text-shadow: 0 1px 10px rgba(2, 6, 23, 0.75);
+    }
+
+    .dest-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 15px;
+    }
+    @media (max-width: 1100px) { .dest-grid { grid-template-columns: repeat(3, 1fr); } }
+    @media (max-width: 680px) { .dest-grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 440px) { .dest-grid { grid-template-columns: 1fr; } }
+
+    .dest-card {
+      position: relative;
+      height: 225px;
+      border-radius: 16px;
+      overflow: hidden;
+      cursor: pointer;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: linear-gradient(135deg, #1e3a8a, #0f172a);
+      box-shadow: var(--shadow-card);
+      transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+      text-align: left;
+      padding: 0;
+      display: block;
+      width: 100%;
+    }
+
+    .dest-card:hover {
+      transform: translateY(-5px);
+      border-color: rgba(253, 186, 116, 0.78);
+      box-shadow: 0 24px 44px -12px rgba(2, 6, 23, 0.72);
+    }
+
+    .dest-card img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      filter: brightness(0.84) contrast(1.08);
+      transition: transform 0.45s ease, filter 0.35s ease;
+    }
+
+    .dest-card:hover img {
+      transform: scale(1.08);
+      filter: brightness(0.92) contrast(1.1);
+    }
+
+    .dest-overlay {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(8, 18, 38, 0.20) 0%, rgba(8, 18, 38, 0.38) 48%, rgba(6, 14, 30, 0.94) 100%);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 13px;
+      color: #ffffff;
+    }
+
+    .dest-top {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+    }
+
+    .dest-tag {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 2px;
+      font-family: var(--font-mono);
+      font-size: 9.8px;
+      font-weight: 800;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: rgba(11, 25, 48, 0.82);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.26);
+      color: #fdba74;
+      letter-spacing: 0.03em;
+      max-width: 100%;
+    }
+
+    .stn-code {
+      padding: 1px 4px;
+      border-radius: 4px;
+      transition: background 0.15s ease, color 0.15s ease;
+      cursor: pointer;
+    }
+    .stn-code:hover { background: #f97316; color: #ffffff; }
+    .stn-sep { color: rgba(253, 186, 116, 0.55); user-select: none; }
+
+    .dest-stn-tip {
+      opacity: 0;
+      transform: translateY(-4px);
+      pointer-events: none;
+      transition: opacity 0.16s ease, transform 0.16s ease;
+      background: rgba(11, 25, 48, 0.94);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(253, 186, 116, 0.45);
+      border-radius: 9px;
+      padding: 6px 9px;
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.38;
+      color: #f8fafc;
+      white-space: normal;
+      max-width: 100%;
+      box-shadow: 0 8px 20px rgba(2, 6, 23, 0.45);
+    }
+    .dest-stn-tip.show { opacity: 1; transform: translateY(0); }
+
+    .dest-info h3 { margin: 0; font-size: 16px; font-weight: 800; color: #ffffff; letter-spacing: -0.01em; }
+    .dest-info span { display: block; font-size: 11.5px; color: #cbd5e1; margin-top: 2px; font-weight: 500; }
+    .dest-cta { display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; font-size: 11px; font-weight: 700; color: #93c5fd; }
+
+    /* Unified Obsidian-Glass Feature Strip & Footer */
+    .features-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-top: 22px;
+    }
+    @media (max-width: 820px) { .features-strip { grid-template-columns: 1fr; } }
+
+    .feature-tile {
+      background: rgba(6, 15, 32, 0.8);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 15px;
+      padding: 17px 18px;
+      display: flex;
+      align-items: flex-start;
+      gap: 13px;
+      box-shadow: var(--shadow-card);
+    }
+
+    .feature-tile h4 { margin: 0 0 4px; font-size: 13.5px; font-weight: 800; color: #ffffff; }
+    .feature-tile p { margin: 0; font-size: 12px; color: #cbd5e1; line-height: 1.5; }
+
+    .site-footer {
+      margin-top: 26px;
+      padding: 16px 20px;
+      border-radius: 14px;
+      background: rgba(5, 12, 26, 0.78);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 12px;
+      color: #cbd5e1;
+      font-weight: 500;
+    }
+    .site-footer strong { color: #ffffff; }
+  </style>
+
+  <!-- Pre-defined id="vandeCardStyles" so ai.js inherits sleek dark-glass boarding-pass train cards -->
+  <style id="vandeCardStyles">
+    .train-card {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+      padding: 12px 13px;
+      border-radius: 12px;
+      border: 1px solid rgba(147, 197, 253, 0.24);
+      background: linear-gradient(135deg, rgba(13, 28, 56, 0.92) 0%, rgba(8, 18, 38, 0.96) 100%);
+      box-shadow: 0 4px 14px rgba(2, 6, 23, 0.38);
+      transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+    }
+    .train-card:hover {
+      border-color: rgba(251, 146, 60, 0.65);
+      box-shadow: 0 10px 24px -8px rgba(37, 99, 235, 0.38);
+      transform: translateY(-1px);
+    }
+    .train-card.selected {
+      border-color: #34d399;
+      background: linear-gradient(135deg, rgba(6, 78, 59, 0.68) 0%, rgba(8, 36, 48, 0.95) 100%);
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.34);
+    }
+    .train-card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .train-time-col {
+      min-width: 68px;
+      text-align: center;
+      padding: 6px 7px;
+      border-radius: 10px;
+      background: rgba(37, 99, 235, 0.24);
+      border: 1px solid rgba(96, 165, 250, 0.38);
+      flex-shrink: 0;
+    }
+    .train-card.selected .train-time-col {
+      background: rgba(16, 185, 129, 0.24);
+      border-color: rgba(52, 211, 153, 0.48);
+    }
+    .train-dep {
+      font-family: var(--font-mono);
+      font-size: 14px;
+      font-weight: 800;
+      color: #ffffff;
+      line-height: 1.15;
+    }
+    .train-card.selected .train-dep { color: #6ee7b7; }
+    .train-arr {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #93c5fd;
+      font-weight: 600;
+      margin-top: 2px;
+    }
+    .train-info-col {
+      flex: 1;
+      min-width: 0;
+    }
+    .train-title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .train-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      letter-spacing: -0.01em;
+    }
+    .train-special-tag {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.24);
+      color: #fde68a;
+      border: 1px solid rgba(251, 191, 36, 0.48);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      flex-shrink: 0;
+    }
+    .train-meta {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #cbd5e1;
+      margin-top: 2px;
+    }
+    .train-card-actions {
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .train-select-btn {
+      height: 31px;
+      padding: 0 11px;
+      font-size: 12px;
+      border-radius: 8px;
+      flex-shrink: 0;
+    }
+    .stop-chips-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+      margin-top: 6px;
+    }
+    .stop-chips-label {
+      font-size: 10px;
+      font-weight: 800;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .stop-chip {
+      height: 22px;
+      padding: 0 8px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #bfdbfe;
+      border: 1px solid rgba(147, 197, 253, 0.3);
+    }
+    .stop-chip:hover { background: rgba(59, 130, 246, 0.28); color: #ffffff; }
+    .stop-chip.active {
+      background: linear-gradient(135deg, #f97316, #ea580c);
+      color: #ffffff;
+      border-color: rgba(253, 186, 116, 0.6);
+    }
+  </style>
+</head>
+<body>
+  <!-- Full-Page Fixed Scenic Chenab Rail Bridge Background -->
+  <div class="page-backdrop" aria-hidden="true">
+    <img
+      src="https://commons.wikimedia.org/wiki/Special:FilePath/Chenab_Rail_Bridge,_Reasi_district,_Jammu_and_Kashmir,_India.jpg?width=1920"
+      alt=""
+      referrerpolicy="no-referrer"
+    />
+  </div>
+  <div class="page-backdrop-overlay" aria-hidden="true"></div>
+
+  <div class="accent-rail" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="3" width="16" height="14" rx="3" />
+          <path d="M4 11h16" />
+          <path d="M12 3v8" />
+          <circle cx="8" cy="14" r="1" fill="currentColor" stroke="none" />
+          <circle cx="16" cy="14" r="1" fill="currentColor" stroke="none" />
+          <path d="m8 17-2 4" />
+          <path d="m16 17 2 4" />
+          <path d="M7 20h10" />
+        </svg>
+      </div>
+      <div class="brand-copy">
+        <div class="brand-title-row">
+          <span class="brand-title">Vande Sister</span>
+          <span class="brand-ver">v3.1</span>
+        </div>
+        <span class="brand-sub">Private Family AI Rail Concierge · IRCTC Express Sync</span>
+      </div>
+    </div>
+
+    <div class="status-pills">
+      <span id="istClockBadge" class="ist-clock" title="Indian Standard Time">--:--:-- IST</span>
+      <span id="extConnBadge" class="pill ext-wait">Checking Extension...</span>
+      <span id="agentStatusBadge" class="pill stopped">STOPPED</span>
+    </div>
+  </header>
+
+  <!-- Open Hero Floating Over Full-Page Chenab Bridge -->
+  <section class="hero">
+    <div class="hero-inner">
+      <div class="hero-copy">
+        <div class="hero-kicker">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" /></svg>
+          Private Family Rail Engine · All-Terminal Discovery
+        </div>
+        <h1>Plan &amp; Book Indian Railways <span>Without the Clutter.</span></h1>
+        <p>
+          Speak or type your family trip in English or Hinglish. Vande Sister searches every terminal across India, sorts all available trains chronologically, and hands your confirmed plan straight to IRCTC.
+        </p>
+      </div>
+
+      <div class="hero-badges">
+        <div class="hero-stat">
+          <strong>All City Hubs</strong>
+          <span>CSMT · MMCT · LTT · NDLS</span>
+        </div>
+        <div class="hero-stat">
+          <strong>1-Click Sync</strong>
+          <span>Thin Chrome Hands</span>
+        </div>
+        <div class="hero-stat">
+          <strong>Voice &amp; Photo</strong>
+          <span>Ticket OCR Built In</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Floating Obsidian-Glass Workspace -->
+  <main class="container" id="bookingWorkspace">
+    <div id="fileProtocolWarn" class="banner warn">
+      You opened this page as a local file (<code>file://</code>). Chrome only connects the extension bridge over
+      <code>http://localhost</code> or <code>http://127.0.0.1</code> — open this file with VS Code <strong>Live Server</strong>.
+    </div>
+
+    <div id="alertBanner" class="banner err"></div>
+
+    <div class="grid">
+      <!-- LEFT COLUMN: Vande Bharat AI Concierge + Dudhsagar Family Vault -->
+      <section>
+        <div class="card card-concierge">
+          <img
+            class="card-bg-photo"
+            src="https://commons.wikimedia.org/wiki/Special:FilePath/Vande_bharat_Express.jpg?width=1200"
+            alt=""
+            referrerpolicy="no-referrer"
+            onerror="this.style.display='none'"
+          />
+          <div class="card-bg-tint" aria-hidden="true"></div>
+
+          <div class="card-content">
+            <div class="card-header">
+              <div class="card-title-wrap">
+                <span class="card-icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+                  </svg>
+                </span>
+                <span class="card-title">AI Travel Concierge</span>
+              </div>
+              <div class="tag-group">
+                <span id="activeModelBadge" class="model-tag">Gemini Free</span>
+                <span id="railQuotaBadge" class="quota-tag hidden">RailRadar</span>
+                <button id="toggleKeyBtn" class="btn-sm btn-light" type="button">🔑 API Keys</button>
+                <button id="resetChatBtn" class="btn-sm btn-light" type="button" title="Clear chat">Reset</button>
+              </div>
+            </div>
+
+            <div id="apiKeyPanel" class="key-panel hidden">
+              <div class="key-row">
+                <label for="geminiKeyInput">
+                  1. Gemini Free Key (<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get at Google AI Studio</a>)
+                </label>
+                <input id="geminiKeyInput" type="password" placeholder="AIzaSy..." />
+              </div>
+              <div class="key-row">
+                <label for="railRadarKeyInput">
+                  2. RailRadar Free Key (<a href="https://railradar.in/pricing" target="_blank" rel="noopener">Get Free Key at RailRadar</a>)
+                </label>
+                <input id="railRadarKeyInput" type="password" placeholder="rg_... or rr_..." />
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <button id="saveKeyBtn" class="btn-sm btn-blue" type="button" style="flex:1; height:34px;">Save Keys in This Browser</button>
+                <button id="clearKeyBtn" class="btn-sm btn-danger-light" type="button" style="height:34px;">Clear</button>
+              </div>
+              <div class="hint">Keys are saved locally in Chrome only (and will move into Vercel's private vault in Step 4).</div>
+            </div>
+
+            <div id="aiChatLog" class="chat-log"></div>
+
+            <div id="aiImageAttachBar" class="img-attach-bar hidden">
+              <span id="aiImageName">Ticket image attached</span>
+              <button id="aiRemoveImgBtn" class="btn-sm btn-light" type="button">×</button>
+            </div>
+
+            <div class="ai-input-row">
+              <input id="aiImageInput" type="file" accept="image/*" class="hidden" />
+              <button id="aiPhotoBtn" class="icon-btn" type="button" title="Attach ticket screenshot or timetable photo">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                  <circle cx="12" cy="13" r="3" />
+                </svg>
+              </button>
+              <button id="aiMicBtn" class="icon-btn" type="button" title="Speak trip in English or Hinglish">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" x2="12" y1="19" y2="22" />
+                </svg>
+              </button>
+              <input
+                id="aiPromptInput"
+                type="text"
+                placeholder="e.g., from dhaulpur to mumbai for 26 jan 3ac nirmit bansal (↑/↓ history)"
+              />
+              <button id="aiSendBtn" class="btn-saffron" type="button" style="height:36px; border-radius:9px;">Ask AI</button>
+            </div>
+
+            <div class="quick-prompts">
+              <button type="button" class="quick-chip" data-sample="from dhaulpur to mumbai for 26 jan 3ac nirmit bansal">Dhaulpur → Mumbai 3AC</button>
+              <button type="button" class="quick-chip" data-sample="delhi to jaipur next sunday chair car">Delhi → Jaipur CC</button>
+              <button type="button" class="quick-chip" data-sample="mumbai to pune tomorrow morning 2s">Mumbai → Pune Morning</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card card-family">
+          <img
+            class="card-bg-photo"
+            src="https://commons.wikimedia.org/wiki/Special:FilePath/Dudhsagar_falls.jpg?width=1000"
+            alt=""
+            referrerpolicy="no-referrer"
+            onerror="this.style.display='none'"
+          />
+          <div class="card-bg-tint" aria-hidden="true"></div>
+
+          <div class="card-content">
+            <div class="card-header">
+              <div class="card-title-wrap">
+                <span class="card-icon saffron" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                    <circle cx="9" cy="7" r="4" />
+                    <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                  </svg>
+                </span>
+                <span class="card-title">Family Nicknames</span>
+              </div>
+              <span class="card-subtitle-pill">Synced with Extension</span>
+            </div>
+
+            <div class="row">
+              <div class="field" style="flex:0.75;">
+                <label for="aliasNicknameInput">Nickname</label>
+                <input id="aliasNicknameInput" type="text" placeholder="e.g., Mom" maxlength="24" />
+              </div>
+              <div class="field" style="flex:1.45;">
+                <label for="aliasMasterNameInput">Exact IRCTC Master List Name</label>
+                <input id="aliasMasterNameInput" class="upper" type="text" placeholder="e.g., SUNITA BANSAL" maxlength="80" />
+              </div>
+              <button id="saveAliasBtn" class="btn-saffron" type="button">Save</button>
+            </div>
+            <div id="aliasManageList" class="alias-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: Illuminated CSMT Night Booking Console -->
+      <section>
+        <div class="card card-booking">
+          <img
+            class="card-bg-photo"
+            src="https://commons.wikimedia.org/wiki/Special:FilePath/Chhatrapati_Shivaji_Terminus_at_night.JPG?width=1200"
+            alt=""
+            referrerpolicy="no-referrer"
+            onerror="this.style.display='none'"
+          />
+          <div class="card-bg-tint" aria-hidden="true"></div>
+
+          <div class="card-content">
+            <!-- Live Boarding-Pass Preview -->
+            <div class="ticket-stub" aria-label="Live Trip Preview">
+              <div class="ticket-top">
+                <div class="ticket-stn">
+                  <span id="previewFrom" class="ticket-code">---</span>
+                  <span class="ticket-label">Origin</span>
+                </div>
+                <div class="ticket-track">
+                  <span id="previewTrain" class="ticket-train-badge">TRAIN -----</span>
+                  <div class="ticket-line">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                      <rect x="4" y="3" width="16" height="14" rx="3" />
+                      <path d="M4 11h16M8 17l-2 4m10-4 2 4" />
+                    </svg>
+                  </div>
+                </div>
+                <div class="ticket-stn right">
+                  <span id="previewTo" class="ticket-code">---</span>
+                  <span class="ticket-label">Destination</span>
+                </div>
+              </div>
+              <div class="ticket-bottom">
+                <span id="previewDate">Select a journey date</span>
+                <div class="ticket-meta-pills">
+                  <span id="previewClass" class="ticket-pill">SL</span>
+                  <span id="previewQuota" class="ticket-pill">GENERAL</span>
+                </div>
+              </div>
+            </div>
+
+            <div id="scheduleBanner" class="schedule-bar">NORMAL — Immediate Booking</div>
+
+            <!-- Saved Trips -->
+            <div class="form-section-box">
+              <div class="section-divider">Quick Load · Saved Trips</div>
+              <div class="row">
+                <div class="field" style="flex:1.35;">
+                  <label for="savedTripsSelect">Saved Trips</label>
+                  <select id="savedTripsSelect">
+                    <option value="">-- No saved trips yet --</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="tripNameInput">Save Current As</label>
+                  <input id="tripNameInput" type="text" placeholder="e.g., Parents Jaipur" />
+                </div>
+                <button id="saveTripBtn" class="btn-light" type="button">Save</button>
+                <button id="deleteTripBtn" class="btn-danger-light" type="button" disabled>Del</button>
+              </div>
+            </div>
+
+            <!-- Journey & Train Details -->
+            <div class="form-section-box">
+              <div class="section-divider">Journey &amp; Train Details</div>
+
+              <div class="row">
+                <div class="field">
+                  <label for="modeSelect">Booking Mode</label>
+                  <select id="modeSelect">
+                    <option value="NORMAL">NORMAL</option>
+                    <option value="ARP">ARP (8:00 AM)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="quotaSelect">Quota</label>
+                  <select id="quotaSelect">
+                    <option value="GENERAL">GENERAL</option>
+                    <option value="TATKAL">TATKAL</option>
+                    <option value="PREMIUM TATKAL">PREMIUM TATKAL</option>
+                    <option value="LADIES">LADIES</option>
+                    <option value="LOWER BERTH/SR.CITIZEN">SR. CITIZEN</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="field">
+                  <label for="fromInput">From Code</label>
+                  <input id="fromInput" class="upper" type="text" placeholder="DHO" maxlength="8" />
+                </div>
+                <div class="field">
+                  <label for="toInput">To Code</label>
+                  <input id="toInput" class="upper" type="text" placeholder="CSMT" maxlength="8" />
+                </div>
+                <div class="field" style="flex:1.25;">
+                  <label for="dateInput">Journey Date</label>
+                  <input id="dateInput" type="date" />
+                </div>
+                <div class="field" style="flex:0.9;">
+                  <label for="trainInput">Train No.</label>
+                  <input id="trainInput" type="text" placeholder="12138" maxlength="6" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Class & Checkout Preferences -->
+            <div class="form-section-box">
+              <div class="section-divider">Class &amp; Checkout Preferences</div>
+
+              <div class="row">
+                <div class="field">
+                  <label for="classSelect">Main Class</label>
+                  <select id="classSelect">
+                    <option value="SL">SL — Sleeper</option>
+                    <option value="3E">3E — AC 3 Economy</option>
+                    <option value="3A">3A — AC 3 Tier</option>
+                    <option value="2A">2A — AC 2 Tier</option>
+                    <option value="1A">1A — AC First Class</option>
+                    <option value="CC">CC — AC Chair Car</option>
+                    <option value="EC">EC — Exec. Chair Car</option>
+                    <option value="2S">2S — Second Sitting</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="backupClassSelect">Backup Class (Optional)</label>
+                  <select id="backupClassSelect"></select>
+                </div>
+              </div>
+              <div id="backupHint" class="hint" style="margin-bottom:10px;"></div>
+
+              <div class="row">
+                <div class="field">
+                  <label for="paymentMethodSelect">Payment Preference</label>
+                  <select id="paymentMethodSelect">
+                    <option value="QR_SCAN">QR-Scan (Paytm)</option>
+                    <option value="CREDIT_CARD">Credit Card (IRCTC iPay)</option>
+                    <option value="NETBANKING">Netbanking</option>
+                    <option value="E_WALLET">IRCTC e-Wallet</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="foodPrefSelect">Food / Beverages</label>
+                  <select id="foodPrefSelect">
+                    <option value="WANT_FOOD">Yes — Want Food</option>
+                    <option value="NO_FOOD">No — Skip Food</option>
+                  </select>
+                </div>
+              </div>
+
+              <div id="netbankingWrap" class="row hidden" style="margin-top:8px;">
+                <div class="field">
+                  <label for="netbankingBankSelect">Select Netbanking Bank</label>
+                  <select id="netbankingBankSelect">
+                    <option value="">-- Select Bank --</option>
+                    <option value="City Union Bank">City Union Bank</option>
+                    <option value="Punjab National Bank">Punjab National Bank</option>
+                    <option value="IDFC First Bank">IDFC First Bank</option>
+                    <option value="Canara Bank">Canara Bank</option>
+                    <option value="Indian Bank">Indian Bank</option>
+                    <option value="Kotak Mahindra Bank">Kotak Mahindra Bank</option>
+                    <option value="Karur Vysya Bank">Karur Vysya Bank</option>
+                    <option value="State Bank of India">State Bank of India</option>
+                  </select>
+                </div>
+              </div>
+              <div class="note-red">Payment preference locks automatically once the agent is armed.</div>
+            </div>
+
+            <!-- Passengers -->
+            <div class="form-section-box" style="margin-bottom:0;">
+              <div class="card-header" style="margin-bottom:10px;">
+                <span id="psgnCountLabel" class="section-divider" style="margin:0;">Passengers (1/6)</span>
+                <button id="addPsgnBtn" class="btn-sm btn-light" type="button">+ Add Passenger</button>
+              </div>
+
+              <div id="aliasChipsBar" class="chips-wrap hidden"></div>
+              <div id="psgnList" class="psgn-list"></div>
+
+              <div class="field" style="margin-top:10px;">
+                <label for="reservationChoiceSelect">Reservation Choice (Other Preferences)</label>
+                <select id="reservationChoiceSelect"></select>
+              </div>
+            </div>
+
+            <!-- Arm / Open IRCTC / Stop -->
+            <div class="action-bar">
+              <button id="armBtn" class="btn-arm" type="button">Arm Agent</button>
+              <button id="armOpenIrctcBtn" class="btn-blue" type="button">Arm &amp; Open IRCTC ↗</button>
+              <button id="stopBtn" class="btn-stop" type="button" disabled>Stop</button>
+            </div>
+
+            <div id="statusToast" class="toast"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Visual Indian Destinations Gallery -->
+    <section class="showcase-section" aria-label="Popular Indian Rail Destinations">
+      <div class="showcase-head">
+        <div>
+          <h2>Explore Popular Rail Destinations</h2>
+          <p>Hover any station code to see its full name, or tap a destination card to launch a multi-terminal search.</p>
+        </div>
+      </div>
+
+      <div class="dest-grid">
+        <button type="button" class="dest-card" data-dest-prompt="from dhaulpur to mumbai for 26 jan 3ac">
+          <img
+            src="https://commons.wikimedia.org/wiki/Special:FilePath/Gateway_of_India_-Mumbai.jpg?width=900"
+            alt="Gateway of India, Mumbai"
+            referrerpolicy="no-referrer"
+            loading="lazy"
+            onerror="this.style.display='none'"
+          />
+          <div class="dest-overlay">
+            <div class="dest-top">
+              <div class="dest-tag">
+                <span class="stn-code" data-full="Chhatrapati Shivaji Maharaj Terminus">CSMT</span>
+                <span class="stn-sep">·</span>
+                <span class="stn-code" data-full="Mumbai Central">MMCT</span>
+                <span class="stn-sep">·</span>
+                <span class="stn-code" data-full="Lokmanya Tilak Terminus">LTT</span>
+                <span class="stn-sep">·</span>
+                <span class="stn-code" data-full="Bandra Terminus">BDTS</span>
+              </div>
+              <div class="dest-stn-tip" aria-hidden="true"></div>
+            </div>
+            <div class="dest-info">
+              <h3>Mumbai</h3>
+              <span>Gateway of India &amp; Konkan Hub</span>
+              <span class="dest-cta">Search trains →</span>
+            </div>
+          </div>
+        </button>
+
+        <button type="button" class="dest-card" data-dest-prompt="from delhi to jaipur next sunday chair car">
+          <img
+            src="https://commons.wikimedia.org/wiki/Special:FilePath/Hawa_Mahal_Jaipur.jpg?width=900"
+            alt="Hawa Mahal, Jaipur"
+            referrerpolicy="no-referrer"
+            loading="lazy"
+            onerror="this.style.display='none'"
+          />
+          <div class="dest-overlay">
+            <div class="dest-top">
+              <div class="dest-tag">
+                <span class="stn-code" data-full="Jaipur Junction">JP</span>
+                <span class="stn-sep">·</span>
+                <span class="stn-code" data-full="Durgapura">DPA</span>
+              </div>
+              <div class="dest-stn-tip" aria-hidden="true"></div>
+            </div>
+            <div class="dest-info">
+              <h3>Jaipur</h3>
+              <span>Hawa Mahal &amp; The Pink City</span>
+              <span class="dest-cta">Search trains →</span>
+            </div>
+          </div>
+        </button>
+
+        <button type="button" class="dest-card" data-dest-prompt="from mumbai to delhi next weekend 3ac">
+          <img
+            src="https://commons.wikimedia.org/wiki/Special:FilePath/Qutub_Minar_in_Delhi_03-2016.jpg?width=900"
+            alt="Qutub Minar, New Delhi"
+            style="object-position: center 22%;"
+            referrerpolicy="no-referrer"
+            loading="lazy"
+            onerror="this.style.display='none'"
+          />
+          <div class="dest-overlay">
+            <div class="dest-top">
+              <div class="dest-tag">
+                <span class="stn-code" data-full="New Delhi">NDLS</span>
+                <span class="stn-sep">·</span>
+                <span class="stn-code" data-full="Hazrat Nizamuddin">NZM</span>
+                <span class="stn-sep">·</span>
+                <span class="stn-code" data-full="Anand Vihar Terminal">ANVT</span>
+              </div>
+              <div class="dest-stn-tip" aria-hidden="true"></div>
+            </div>
+            <div class="dest-info">
+              <h3>New Delhi</h3>
+              <span>Qutub Minar &amp; Rajdhani Hub</span>
+              <span class="dest-cta">Search trains →</span>
+            </div>
+          </div>
+        </button>
+
+        <button type="button" class="dest-card" data-dest-prompt="from delhi to agra tomorrow morning chair car">
+          <img
+            src="https://commons.wikimedia.org/wiki/Special:FilePath/Taj_Mahal,_Agra,_India_edit3.jpg?width=900"
+            alt="Taj Mahal, Agra"
+            referrerpolicy="no-referrer"
+            loading="lazy"
+            onerror="this.style.display='none'"
+          />
+          <div class="dest-overlay">
+            <div class="dest-top">
+              <div class="dest-tag">
+                <span class="stn-code" data-full="Agra Cantt">AGC</span>
+                <span class="stn-sep">·</span>
+                <span class="stn-code" data-full="Agra Fort">AF</span>
+                <span class="stn-sep">·</span>
+                <span class="stn-code" data-full="Raja Ki Mandi">RKM</span>
+              </div>
+              <div class="dest-stn-tip" aria-hidden="true"></div>
+            </div>
+            <div class="dest-info">
+              <h3>Agra</h3>
+              <span>Taj Mahal &amp; Vande Bharat Route</span>
+              <span class="dest-cta">Search trains →</span>
+            </div>
+          </div>
+        </button>
+
+        <button type="button" class="dest-card" data-dest-prompt="from mumbai to madgaon goa next friday 3ac">
+          <img
+            src="https://commons.wikimedia.org/wiki/Special:FilePath/Cola_Beach_Bay_South_Goa_Jan19_DSC06186.jpg?width=900"
+            alt="Serene Cola Beach, South Goa"
+            referrerpolicy="no-referrer"
+            loading="lazy"
+            onerror="this.style.display='none'"
+          />
+          <div class="dest-overlay">
+            <div class="dest-top">
+              <div class="dest-tag">
+                <span class="stn-code" data-full="Madgaon Junction">MAO</span>
+                <span class="stn-sep">·</span>
+                <span class="stn-code" data-full="Karmali">KRMI</span>
+                <span class="stn-sep">·</span>
+                <span class="stn-code" data-full="Thivim">THVM</span>
+              </div>
+              <div class="dest-stn-tip" aria-hidden="true"></div>
+            </div>
+            <div class="dest-info">
+              <h3>Goa</h3>
+              <span>Serene South Goa Coastline</span>
+              <span class="dest-cta">Search trains →</span>
+            </div>
+          </div>
+        </button>
+      </div>
+
+      <!-- Feature Highlights -->
+      <div class="features-strip">
+        <div class="feature-tile">
+          <span class="card-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" /></svg>
+          </span>
+          <div>
+            <h4>Chronological Train Schedule</h4>
+            <p>Shows all regular, express, and special/festival trains sorted cleanly by departure from 00:00 to 23:59.</p>
+          </div>
+        </div>
+        <div class="feature-tile">
+          <span class="card-icon saffron" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" /><circle cx="12" cy="10" r="3" /></svg>
+          </span>
+          <div>
+            <h4>Zero Guessed Terminals</h4>
+            <p>Multi-station cities like Mumbai &amp; Delhi check every major hub so you pick the exact stop you want.</p>
+          </div>
+        </div>
+        <div class="feature-tile">
+          <span class="card-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>
+          </span>
+          <div>
+            <h4>Private Family Architecture</h4>
+            <p>Web AI brain + thin Chrome extension hands — zero paid subscriptions and instant IRCTC handoff.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <span><strong>Vande Sister 3.1</strong> · Private Family AI Rail Portal</span>
+      <span>Built for Zero-Cost Indian Railways Planning &amp; Extension Sync</span>
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+  <script src="ai.js"></script>
+  <script>
+    // Live IST Clock in Top Navigation
+    (function startIstClock() {
+      const clockEl = document.getElementById('istClockBadge');
+      if (!clockEl) return;
+      const tick = () => {
+        const now = new Date();
+        const t = new Intl.DateTimeFormat('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false
+        }).format(now);
+        clockEl.textContent = `${t} IST`;
+      };
+      tick();
+      setInterval(tick, 1000);
+    })();
+
+    // Live Boarding-Pass Visualizer synced to form inputs (including programmatic AI updates)
+    (function syncBoardingPassPreview() {
+      const fromEl = document.getElementById('fromInput');
+      const toEl = document.getElementById('toInput');
+      const trainEl = document.getElementById('trainInput');
+      const dateEl = document.getElementById('dateInput');
+      const classEl = document.getElementById('classSelect');
+      const quotaEl = document.getElementById('quotaSelect');
+
+      const pFrom = document.getElementById('previewFrom');
+      const pTo = document.getElementById('previewTo');
+      const pTrain = document.getElementById('previewTrain');
+      const pDate = document.getElementById('previewDate');
+      const pClass = document.getElementById('previewClass');
+      const pQuota = document.getElementById('previewQuota');
+
+      const formatPrettyDate = (iso) => {
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return 'Select a journey date';
+        const [y, m, d] = iso.split('-').map(Number);
+        const dt = new Date(Date.UTC(y, m - 1, d));
+        return new Intl.DateTimeFormat('en-IN', {
+          timeZone: 'UTC',
+          weekday: 'short',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric'
+        }).format(dt);
+      };
+
+      const render = () => {
+        if (pFrom && fromEl) pFrom.textContent = (fromEl.value || '').trim().toUpperCase() || '---';
+        if (pTo && toEl) pTo.textContent = (toEl.value || '').trim().toUpperCase() || '---';
+        if (pTrain && trainEl) {
+          const tr = (trainEl.value || '').trim();
+          pTrain.textContent = tr ? `TRAIN ${tr}` : 'TRAIN -----';
+        }
+        if (pDate && dateEl) pDate.textContent = formatPrettyDate(dateEl.value);
+        if (pClass && classEl) pClass.textContent = classEl.value || 'SL';
+        if (pQuota && quotaEl) pQuota.textContent = quotaEl.value || 'GENERAL';
+      };
+
+      [fromEl, toEl, trainEl, dateEl, classEl, quotaEl].forEach((el) => {
+        if (el) {
+          el.addEventListener('input', render);
+          el.addEventListener('change', render);
+        }
+      });
+      render();
+      setInterval(render, 400);
+    })();
+
+    // Quick-prompt chips, Destination cards & Station-Code Hover Tooltips
+    const promptBox = document.getElementById('aiPromptInput');
+    document.querySelectorAll('.quick-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!promptBox) return;
+        promptBox.value = btn.dataset.sample || '';
+        promptBox.focus();
+      });
+    });
+
+    document.querySelectorAll('.dest-card').forEach((card) => {
+      const tag = card.querySelector('.dest-tag');
+      const tip = card.querySelector('.dest-stn-tip');
+      const codes = card.querySelectorAll('.stn-code');
+
+      if (tag && tip && codes.length > 0) {
+        const allSummary = Array.from(codes)
+          .map((c) => `${c.textContent.trim()}: ${c.dataset.full || ''}`)
+          .join(' • ');
+
+        codes.forEach((codeEl) => {
+          codeEl.addEventListener('mouseenter', () => {
+            tip.textContent = `${codeEl.textContent.trim()} — ${codeEl.dataset.full || ''}`;
+            tip.classList.add('show');
+          });
+        });
+
+        tag.addEventListener('mouseenter', (e) => {
+          if (!e.target.classList.contains('stn-code')) {
+            tip.textContent = allSummary;
+            tip.classList.add('show');
+          }
+        });
+
+        tag.addEventListener('mouseleave', () => {
+          tip.classList.remove('show');
+        });
+      }
+
+      card.addEventListener('click', () => {
+        if (!promptBox) return;
+        promptBox.value = card.dataset.destPrompt || '';
+        const ws = document.getElementById('bookingWorkspace');
+        if (ws) ws.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        setTimeout(() => promptBox.focus(), 350);
+      });
+    });
+  </script>
+</body>
+</html>

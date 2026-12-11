@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Vande Sister 3.1</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      width: 280px;
+      margin: 0;
+      padding: 12px;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 12.5px;
+      color: #202124;
+      background: #fff;
+    }
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .brand {
+      font-size: 14px;
+      font-weight: 800;
+      color: #1a73e8;
+    }
+    .ver {
+      font-size: 11px;
+      color: #5f6368;
+      font-weight: 600;
+      margin-left: 4px;
+    }
+    .pill {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #fff;
+    }
+    .pill.stopped { background: #5f6368; }
+    .pill.armed { background: #137333; }
+    .pill.attention { background: #e37400; }
+
+    .summary {
+      background: #f8f9fa;
+      border: 1px solid #dadce0;
+      border-radius: 7px;
+      padding: 9px 10px;
+      margin-bottom: 10px;
+      line-height: 1.45;
+      color: #3c4043;
+    }
+    .summary strong { color: #202124; }
+    .alert {
+      display: none;
+      background: #fce8e6;
+      border: 1px solid #f6aea9;
+      color: #a50e0e;
+      border-radius: 6px;
+      padding: 7px 9px;
+      font-size: 11.5px;
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
+    .alert.open { display: block; }
+
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    button {
+      width: 100%;
+      height: 35px;
+      border: none;
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-open { background: #1a73e8; color: #fff; }
+    .btn-open:hover { background: #1557b0; }
+    .btn-stop { background: #d93025; color: #fff; }
+    .btn-stop:hover:not(:disabled) { background: #b31412; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <div>
+      <span class="brand">Vande Sister 3.1</span>
+      <span id="verText" class="ver"></span>
+    </div>
+    <span id="statusPill" class="pill stopped">STOPPED</span>
+  </div>
+
+  <div id="alertBox" class="alert"></div>
+  <div id="planSummary" class="summary">No booking armed. Open the Web Dashboard to plan a trip.</div>
+
+  <div class="actions">
+    <button id="openDashboardBtn" class="btn-open" type="button">Open Web Dashboard ↗</button>
+    <button id="stopBtn" class="btn-stop" type="button" disabled>Stop Agent</button>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
