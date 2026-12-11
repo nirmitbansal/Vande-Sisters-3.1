@@ -1,9 +1,9 @@
 (function initVandeUpdater() {
   // =========================================================================
-  // EDIT ONLY THIS BLOCK WHENEVER YOU RELEASE AN UPDATE
+  // WEB APP RELEASE NOTES (Optional — only edit to show a blue What's New card)
+  // Extension version is read automatically from extension/manifest.json
   // =========================================================================
   const RELEASE_CONFIG = {
-    // 1. Web App Release (updates automatically for everyone on Vercel)
     webAppVersion: '3.1.0',
     whatsNewTitle: 'Vande Sister 3.1 is Live',
     whatsNewPoints: [
@@ -12,15 +12,16 @@
       'Hover any destination station code to inspect full station names.'
     ],
 
-    // 2. Chrome Extension Release (must match "version" inside extension/manifest.json)
-    latestExtensionVersion: '3.1.1',
+    manifestUrl: 'https://raw.githubusercontent.com/nirmitbansal/Vande-Sisters-3.1/main/extension/manifest.json',
     extensionDownloadUrl: '/vande-sister-extension.zip',
-    extensionNotes: 'Latest IRCTC autofill & Vercel bridge sync.'
+    extensionNotes: 'A newer version of the Vande Sister extension is ready.'
   };
   // =========================================================================
 
   const SEEN_WEBAPP_KEY = 'vande_seen_webapp_version_v31';
   const SNOOZE_EXT_SESSION_KEY = 'vande_snoozed_ext_version_v31';
+
+  let latestExtensionVersion = '';
 
   function compareSemver(a, b) {
     const pa = String(a || '')
@@ -243,9 +244,30 @@
     stack.appendChild(card);
   }
 
-  // --- 2. Automatic Chrome Extension Version Checker ---
+  // --- 2. Automatic Chrome Extension Version Checker (Reads extension/manifest.json) ---
+  async function loadLatestExtensionVersion() {
+    const isLocal = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    const urls = isLocal
+      ? ['../extension/manifest.json', RELEASE_CONFIG.manifestUrl]
+      : [RELEASE_CONFIG.manifestUrl];
+
+    for (const url of urls) {
+      if (!url) continue;
+      try {
+        const resp = await fetch(url, { cache: 'no-store' });
+        if (!resp.ok) continue;
+        const manifest = await resp.json();
+        if (manifest && manifest.version) {
+          latestExtensionVersion = String(manifest.version).trim();
+          inspectExtensionBadge();
+          return;
+        }
+      } catch (_) {}
+    }
+  }
+
   function renderExtensionUpdateBanner(installedVer) {
-    const latestVer = (RELEASE_CONFIG.latestExtensionVersion || '').trim();
+    const latestVer = latestExtensionVersion;
     const existing = document.getElementById('vandeExtUpdateBanner');
 
     if (!installedVer || !latestVer || compareSemver(installedVer, latestVer) >= 0) {
@@ -288,7 +310,7 @@
     const steps = document.createElement('ol');
     steps.className = 'vande-notice-steps';
     [
-      'Click Download Update (.zip) and extract the files into your existing Vande Sister extension folder (replace all).',
+      'Click Download (.zip) and extract the files into your existing Vande Sister extension folder (replace all).',
       'Open chrome://extensions in a new tab and click Reload (↻) on Vande Sister.',
       'Refresh this page to connect to the new version.'
     ].forEach((stepText) => {
@@ -344,6 +366,7 @@
   }
 
   function inspectExtensionBadge() {
+    if (!latestExtensionVersion) return;
     const badge = document.getElementById('extConnBadge');
     if (!badge) return;
     const text = (badge.textContent || '').trim();
@@ -357,7 +380,7 @@
 
   injectUpdaterStyles();
   renderWhatsNewBanner();
-  inspectExtensionBadge();
+  loadLatestExtensionVersion();
 
   const badgeEl = document.getElementById('extConnBadge');
   if (badgeEl && typeof MutationObserver !== 'undefined') {
