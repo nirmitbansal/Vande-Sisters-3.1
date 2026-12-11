@@ -21,16 +21,18 @@ jobs:
       - name: Zip extension folder
         run: |
           cd extension
-          zip -r ../vande-sister-extension.zip .
+          zip -r ../Vande-Sisters-3.1-extension.zip .
 
       - name: Publish zip to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view latest-extension >/dev/null 2>&1; then
-            gh release upload latest-extension vande-sister-extension.zip --clobber
+            gh release upload latest-extension Vande-Sisters-3.1-extension.zip --clobber
+            gh release delete-asset latest-extension vande-sister-extension.zip -y >/dev/null 2>&1 || true
+            gh release delete-asset latest-extension vande-sisters-extension.zip -y >/dev/null 2>&1 || true
           else
-            gh release create latest-extension vande-sister-extension.zip \
+            gh release create latest-extension Vande-Sisters-3.1-extension.zip \
               --title "Latest Chrome Extension" \
               --notes "Automatically updated whenever extension/ changes."
           fi

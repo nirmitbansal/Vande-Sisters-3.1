@@ -5,7 +5,7 @@ const planSummary = document.getElementById('planSummary');
 const openDashboardBtn = document.getElementById('openDashboardBtn');
 const stopBtn = document.getElementById('stopBtn');
 
-const DEFAULT_DASHBOARD_URL = 'http://127.0.0.1:5500/webapp/index.html';
+const DEFAULT_DASHBOARD_URL = 'https://vande-sisters-31-webapp.vercel.app';
 let savedDashboardUrl = DEFAULT_DASHBOARD_URL;
 
 verText.textContent = `v${chrome.runtime.getManifest().version}`;
