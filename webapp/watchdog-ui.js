@@ -70,10 +70,33 @@
     const style = document.createElement('style');
     style.id = 'vandeWatchdogStyles';
     style.textContent = `
+      .wd-row-full {
+        margin-bottom: 11px;
+      }
+      .wd-row-2col {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-bottom: 11px;
+        align-items: end;
+      }
+      .wd-row-action {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 10px;
+        margin-bottom: 11px;
+        align-items: end;
+      }
+      @media (max-width: 520px) {
+        .wd-row-2col,
+        .wd-row-action {
+          grid-template-columns: 1fr;
+        }
+      }
       .wd-dual-box {
         border-radius: 11px;
-        padding: 10px 12px;
-        margin: 10px 0 11px;
+        padding: 11px 12px;
+        margin: 10px 0 12px;
         font-size: 12px;
         line-height: 1.5;
         border: 1px solid rgba(96, 165, 250, 0.34);
@@ -93,22 +116,33 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
+        flex-wrap: wrap;
+        gap: 6px;
       }
       .wd-dual-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
-        gap: 6px 12px;
-        margin-top: 6px;
+        gap: 8px;
+        margin-top: 8px;
         font-family: var(--font-mono);
         font-size: 11px;
       }
-      @media (max-width: 560px) { .wd-dual-grid { grid-template-columns: 1fr; } }
+      @media (max-width: 520px) { .wd-dual-grid { grid-template-columns: 1fr; } }
       .wd-dual-pill {
-        background: rgba(4, 10, 24, 0.45);
+        background: rgba(4, 10, 24, 0.48);
         border: 1px solid rgba(255, 255, 255, 0.16);
-        border-radius: 7px;
-        padding: 5px 8px;
+        border-radius: 8px;
+        padding: 7px 9px;
+        line-height: 1.45;
+      }
+      .wd-dual-pill strong {
+        display: block;
+        color: #93c5fd;
+        font-size: 10.5px;
+        margin-bottom: 2px;
+      }
+      .wd-dual-box.shifted .wd-dual-pill strong {
+        color: #fde68a;
       }
       .wd-alerts-head {
         display: flex;
@@ -222,8 +256,8 @@
     box.innerHTML = `
       <div class="section-divider">Dual-Date Engine &amp; Cloud Watchdog</div>
 
-      <div class="row">
-        <div class="field" style="flex:1.4;">
+      <div class="wd-row-full">
+        <div class="field">
           <label for="wdBoardingDaySelect">Train Boarding Day (at From Station)</label>
           <select id="wdBoardingDaySelect">
             <option value="1">Day 1 — Train starts same day</option>
@@ -232,11 +266,14 @@
             <option value="4">Day 4 — Train started 3 days earlier</option>
           </select>
         </div>
-        <div class="field" style="flex:0.9;">
+      </div>
+
+      <div class="wd-row-2col">
+        <div class="field">
           <label for="wdBoardingTimeInput">Dep. Time (IST)</label>
           <input id="wdBoardingTimeInput" type="time" value="08:00" />
         </div>
-        <div class="field" style="flex:0.85;">
+        <div class="field">
           <label for="wdLeadMinsSelect">Leave Home</label>
           <select id="wdLeadMinsSelect">
             <option value="30">30 min before</option>
@@ -249,13 +286,16 @@
 
       <div id="wdDualDateBox" class="wd-dual-box">Select a journey date to calculate exact ARP &amp; Tatkal windows.</div>
 
-      <div class="row">
-        <div class="field" style="flex:1.5;">
+      <div class="wd-row-full">
+        <div class="field">
           <label for="wdAlertEmailInput">Alert Email (Remembered on this device)</label>
           <input id="wdAlertEmailInput" type="text" placeholder="you@gmail.com (comma-separated for family)" />
         </div>
-        <div class="field" style="flex:1;">
-          <label for="wdAlertTypeSelect">Watchdog Alert</label>
+      </div>
+
+      <div class="wd-row-action">
+        <div class="field">
+          <label for="wdAlertTypeSelect">Watchdog Alert Type</label>
           <select id="wdAlertTypeSelect">
             <option value="AUTO">Auto (from Quota/Mode)</option>
             <option value="ARP">60-Day ARP + Delay</option>
@@ -263,7 +303,7 @@
             <option value="BOOKED">Booked (Delay Only)</option>
           </select>
         </div>
-        <button id="wdArmCloudBtn" class="btn-saffron" type="button">🔔 Arm Alert</button>
+        <button id="wdArmCloudBtn" class="btn-saffron" type="button" style="padding: 0 18px;">🔔 Arm Alert</button>
       </div>
 
       <div class="wd-alerts-head">
@@ -335,8 +375,8 @@
     box.innerHTML = `
       ${headerHtml}
       <div class="wd-dual-grid">
-        <div class="wd-dual-pill"><strong>60-Day ARP:</strong> ${formatPrettyISO(d.arpDate)} · 08:00 IST</div>
-        <div class="wd-dual-pill"><strong>Tatkal (${travelClass}):</strong> ${formatPrettyISO(d.tatkalDate)} · ${d.tatkalTime} IST</div>
+        <div class="wd-dual-pill"><strong>60-Day ARP</strong>${formatPrettyISO(d.arpDate)} · 08:00 IST</div>
+        <div class="wd-dual-pill"><strong>Tatkal (${travelClass})</strong>${formatPrettyISO(d.tatkalDate)} · ${d.tatkalTime} IST</div>
       </div>
     `;
   }
@@ -625,7 +665,6 @@
     mountPanel();
   }
 
-  // Re-sync cloud alerts automatically after user unlocks the passcode gate
   setTimeout(() => {
     const unlockBtn = document.getElementById('vandeGateUnlockBtn');
     if (unlockBtn) {
