@@ -390,9 +390,12 @@
 
     .grid {
       display: grid;
-      grid-template-columns: 1.08fr 1.12fr;
+      grid-template-columns: minmax(0, 1.04fr) minmax(0, 1.16fr);
       gap: 22px;
       align-items: start;
+    }
+    .grid > section {
+      min-width: 0;
     }
     @media (max-width: 980px) {
       .grid { grid-template-columns: 1fr; }
@@ -1816,18 +1819,20 @@
             <div class="form-section-box">
               <div class="section-divider">Quick Load · Saved Trips</div>
               <div class="row">
-                <div class="field" style="flex:1.35;">
+                <div class="field">
                   <label for="savedTripsSelect">Saved Trips</label>
                   <select id="savedTripsSelect">
                     <option value="">-- No saved trips yet --</option>
                   </select>
                 </div>
+                <button id="deleteTripBtn" class="btn-danger-light" type="button" disabled>Del</button>
+              </div>
+              <div class="row">
                 <div class="field">
                   <label for="tripNameInput">Save Current As</label>
                   <input id="tripNameInput" type="text" placeholder="e.g., Parents Jaipur" />
                 </div>
                 <button id="saveTripBtn" class="btn-light" type="button">Save</button>
-                <button id="deleteTripBtn" class="btn-danger-light" type="button" disabled>Del</button>
               </div>
             </div>
 
@@ -1864,16 +1869,18 @@
                   <label for="toInput">To Code</label>
                   <input id="toInput" class="upper" type="text" placeholder="CSMT" maxlength="8" />
                 </div>
-                <div class="field" style="flex:1.25;">
+              </div>
+
+              <div class="row">
+                <div class="field">
                   <label for="dateInput">Journey Date</label>
                   <input id="dateInput" type="date" />
                 </div>
-                <div class="field" style="flex:0.9;">
+                <div class="field">
                   <label for="trainInput">Train No.</label>
                   <input id="trainInput" type="text" placeholder="12138" maxlength="6" />
                 </div>
               </div>
-            </div>
 
             <!-- Class & Checkout Preferences -->
             <div class="form-section-box">
