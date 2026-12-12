@@ -24,6 +24,15 @@ function fmtIST(ms) {
   }).format(new Date(ms));
 }
 
+function htmlToPlainText(html) {
+  return String(html || '')
+    .replace(/<li[^>]*>/gi, '\n- ')
+    .replace(/<\/(p|ul|li|div|br)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 const mailer = nodemailer.createTransport({
   service: 'gmail',
   auth: { user: GMAIL_USER, pass: GMAIL_APP_PASSWORD }
@@ -40,26 +49,54 @@ async function sendEmail(to, subject, html) {
     from: `"Vande Sister Rail Agent" <${GMAIL_USER}>`,
     to,
     subject,
+    text: htmlToPlainText(html),
     html
   });
 }
 
 async function fetchLiveDelayMins(trainNo, originDate) {
-  const baseUrl = (process.env.RAILRADAR_LIVE_URL || '').trim();
-  if (!baseUrl) return null;
+  const apiKey = (process.env.RAILRADAR_API_KEY || '').trim();
+  if (!apiKey) return null;
 
-  const separator = baseUrl.includes('?') ? '&' : '?';
-  const url = `${baseUrl}${separator}trainNo=${encodeURIComponent(trainNo)}&startDate=${encodeURIComponent(originDate)}`;
-  const headers = process.env.RAILRADAR_API_KEY
-    ? { 'x-api-key': process.env.RAILRADAR_API_KEY.trim() }
-    : {};
+  const customBase = (process.env.RAILRADAR_LIVE_URL || '').trim();
+  let url;
+  if (customBase) {
+    if (customBase.includes('{trainNo}')) {
+      url = customBase
+        .replace('{trainNo}', encodeURIComponent(trainNo))
+        .replace('{startDate}', encodeURIComponent(originDate));
+    } else {
+      const sep = customBase.includes('?') ? '&' : '?';
+      url = `${customBase}${sep}trainNo=${encodeURIComponent(trainNo)}&startDate=${encodeURIComponent(originDate)}`;
+    }
+  } else {
+    url = `https://api.railradar.in/v1/trains/${encodeURIComponent(trainNo)}/live-status?startDate=${encodeURIComponent(originDate)}`;
+  }
 
-  const res = await fetch(url, { headers });
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      Accept: 'application/json'
+    }
+  });
   if (!res.ok) return null;
   const data = await res.json().catch(() => ({}));
 
-  const delay = Number(data?.delayMins ?? data?.delay ?? data?.data?.delay ?? NaN);
-  return Number.isFinite(delay) ? Math.max(0, delay) : null;
+  const inner = data?.data || data || {};
+  const candidates = [
+    inner.delayMinutes,
+    inner.delayMins,
+    inner.currentDelay,
+    inner.delay,
+    inner.currentStation?.delayMinutes,
+    inner.currentStation?.delay
+  ];
+  for (const val of candidates) {
+    const n = Number(val);
+    if (Number.isFinite(n)) return Math.max(0, Math.round(n));
+  }
+  return null;
 }
 
 async function readVault() {
@@ -97,7 +134,6 @@ async function run() {
   const vault = await readVault();
   const activeCount = vault.trips.filter((t) => t.status === 'active').length;
 
-  // Manual 1-click verification mode from GitHub Actions
   if (process.env.SEND_TEST_EMAIL === 'true') {
     const testRecipient = (process.env.TEST_EMAIL || FALLBACK_EMAILS || GMAIL_USER).trim();
     await sendEmail(
@@ -130,7 +166,7 @@ async function run() {
       ? `<p style="color:#b45309;"><strong>Date-Shift Notice (Day-${trip.boardingDayNumber} Train):</strong> You board at ${trip.from} on <strong>${trip.boardingDate}</strong>, so this train starts from its origin on <strong>${trip.originDate}</strong>. All IRCTC booking windows and live tracking follow ${trip.originDate}.</p>`
       : '';
 
-    // 1. 60-Day ARP Reminder (fires within 30 mins before 08:00 IST on originDate - 60 days)
+    // 1. 60-Day ARP Reminder (within 30 mins before 08:00 IST on originDate - 60 days)
     if (trip.quota === 'ARP' && !trip.arpAlertSent) {
       const arpOpenMs = toISTMs(trip.arpDate, '08:00');
       const minsLeft = (arpOpenMs - now) / 60000;
@@ -152,7 +188,7 @@ async function run() {
       }
     }
 
-    // 2. Tatkal Reminder (fires within 30 mins before 10:00/11:00 IST on originDate - 1 day)
+    // 2. Tatkal Reminder (within 30 mins before 10:00/11:00 IST on originDate - 1 day)
     if (trip.quota === 'TATKAL' && !trip.tatkalAlertSent) {
       const tatkalOpenMs = toISTMs(trip.tatkalDate, trip.tatkalTime);
       const minsLeft = (tatkalOpenMs - now) / 60000;
@@ -174,7 +210,7 @@ async function run() {
       }
     }
 
-    // 3. Travel-Day Delay Watchdog (sleeps until train actually starts on originDate)
+    // 3. Travel-Day Delay Watchdog (sleeps until originDate)
     const originWakeMs = toISTMs(trip.originDate, '00:00');
     const boardingMs = toISTMs(trip.boardingDate, trip.boardingTime);
 

@@ -27,8 +27,8 @@ const RAILRADAR_KEY_STORAGE = 'vande_railradar_api_key_v31';
 const RAILRADAR_QUOTA_STORAGE = 'vande_railradar_quota_v31';
 const FAMILY_PASSCODE_STORAGE = 'vande_family_passcode_v31';
 const CHAT_SESSION_STORAGE = 'vande_chat_session_v31';
-const ROUTE_CACHE_STORAGE = 'vande_railradar_route_cache_v4';
-const ROUTE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // Silent 24-hour cache
+const ROUTE_CACHE_STORAGE = 'vande_railradar_route_cache_v5';
+const ROUTE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const RAILRADAR_BASE = 'https://api.railradar.in/v1';
 
@@ -57,7 +57,7 @@ const VALID_BANKS = new Set([
 ]);
 
 const WELCOME_MSG =
-  'Namaste! Type or speak your trip (e.g., "from dhaulpur to mumbai for 26 jan 3ac nirmit bansal") to see all available trains across every station in that city sorted by departure.';
+  'Namaste! Type or speak your trip (e.g., "from dhaulpur to mumbai for 26 jan 3ac nirmit bansal") to see direct trains, Day-2/Day-3 shift alerts, 1-stop connecting options, and Cloud Watchdog alerts.';
 
 (function injectCardStyles() {
   if (document.getElementById('vandeCardStyles')) return;
@@ -333,6 +333,7 @@ function ensurePasscodeGateDom() {
       gateInputEl.value = '';
       gateOverlayEl.classList.add('hidden');
       renderRailRadarQuotaBadge();
+      if (window.VandeWatchdogUI) window.VandeWatchdogUI.refreshCloudTrips(false);
       showToast('Family portal unlocked!');
     } catch (err) {
       gateErrEl.textContent = `Connection failed: ${err.message}`;
@@ -376,7 +377,6 @@ async function initHostedAuth() {
     return;
   }
 
-  // Verify saved passcode silently against /api/auth before exposing dashboard
   gateOverlayEl.classList.remove('hidden');
   gateBtnEl.disabled = true;
   gateBtnEl.textContent = 'Checking saved access...';
@@ -393,12 +393,12 @@ async function initHostedAuth() {
     if (resp.ok) {
       gateOverlayEl.classList.add('hidden');
       renderRailRadarQuotaBadge();
+      if (window.VandeWatchdogUI) window.VandeWatchdogUI.refreshCloudTrips(false);
     } else {
       clearFamilyPasscode();
       showPasscodeGate('Passcode expired or changed. Please re-enter.');
     }
   } catch (_) {
-    // Allow retry if offline blip
     showPasscodeGate('Could not verify access right now. Try unlocking again.');
   } finally {
     gateBtnEl.disabled = false;
@@ -406,7 +406,7 @@ async function initHostedAuth() {
   }
 }
 
-// --- Session Persistence (Retains all prompts & replies until tab/website is closed) ---
+// --- Session Persistence ---
 function saveChatSession() {
   try {
     const payload = {
@@ -539,7 +539,6 @@ function getIstDatesContext() {
   };
 }
 
-// Builds a free, zero-login ConfirmTkt seat availability link for the selected terminal & date
 function buildFreeSeatAvailabilityUrl(trainNumber, fromCode, toCode, travelDateStr) {
   const iso = anyDateToIso(travelDateStr || '');
   const src = String(fromCode || '').trim().toUpperCase();
@@ -553,7 +552,7 @@ function buildFreeSeatAvailabilityUrl(trainNumber, fromCode, toCode, travelDateS
   return `https://www.confirmtkt.com/train-seat-availability/${encodeURIComponent(trNo)}`;
 }
 
-// --- Time & Schedule Normalization Helpers ---
+// --- Time, Day-Shift & Schedule Normalization Helpers ---
 function minutesToHHMM(mins) {
   if (typeof mins !== 'number' || Number.isNaN(mins) || mins < 0) return '';
   const wrapped = Math.floor(mins) % 1440;
@@ -606,6 +605,18 @@ function extractTimeValue(val) {
     if (mins < 9999) return { hhmm, mins };
   }
   return { hhmm: '', mins: 9999 };
+}
+
+function extractBoardingDayNumber(fromSched, rawItem) {
+  const keys = ['day', 'dayNumber', 'dayCount', 'departureDay', 'fromDay', 'boardingDay'];
+  for (const obj of [fromSched, rawItem]) {
+    if (!obj || typeof obj !== 'object') continue;
+    for (const k of keys) {
+      const n = Number(obj[k]);
+      if (Number.isInteger(n) && n >= 1 && n <= 6) return n;
+    }
+  }
+  return 1;
 }
 
 function extractTrainArrayFromPayload(payload) {
@@ -767,6 +778,7 @@ function normalizeRailRadarTrain(rawItem, fallbackFrom, fallbackTo) {
 
   const durationMins = parseDurationMinutes(rawDuration);
   const duration = formatDuration(rawDuration);
+  const boardingDayNumber = extractBoardingDayNumber(fromSched, rawItem);
 
   const rawCategory = String(
     item.category || item.trainCategory || item.type || item.trainType || rawItem.category || ''
@@ -801,13 +813,13 @@ function normalizeRailRadarTrain(rawItem, fallbackFrom, fallbackTo) {
     arrTime: arr.hhmm || '--:--',
     duration,
     durationMins,
+    boardingDayNumber,
     category: rawCategory,
     isSpecial,
     classes
   };
 }
 
-// Merge duplicate rows when one train halts at multiple stations inside the same city (e.g., CSMT, DR, KYN)
 function mergeTrainsAcrossCityStops(rawTrains) {
   const byTrain = new Map();
 
@@ -820,7 +832,8 @@ function mergeTrainsAcrossCityStops(rawTrains) {
       depMins: tr.depMins,
       arrTime: tr.arrTime,
       duration: tr.duration,
-      durationMins: tr.durationMins
+      durationMins: tr.durationMins,
+      boardingDayNumber: tr.boardingDayNumber || 1
     };
 
     if (!byTrain.has(key)) {
@@ -859,11 +872,11 @@ function mergeTrainsAcrossCityStops(rawTrains) {
       depTime: primary.depTime,
       depMins: primary.depMins,
       arrTime: primary.arrTime,
-      duration: primary.duration
+      duration: primary.duration,
+      boardingDayNumber: primary.boardingDayNumber || 1
     });
   }
 
-  // Strict chronological departure sort (00:00 -> 23:59) across all regular, express & special trains
   merged.sort((a, b) => {
     if (a.depMins !== b.depMins) return a.depMins - b.depMins;
     return a.trainNumber.localeCompare(b.trainNumber);
@@ -872,7 +885,7 @@ function mergeTrainsAcrossCityStops(rawTrains) {
   return merged;
 }
 
-// --- Silent Local Browser Cache (Protects Free Monthly Quota Without Exposing Cache State) ---
+// --- Silent Local Browser Cache ---
 function readCache(storageKey, cacheKey, ttlMs) {
   try {
     const raw = localStorage.getItem(storageKey);
@@ -952,7 +965,6 @@ async function queryBetweenPair(src, dst, isoDate, byCity, apiKey) {
   return rawList.map((item) => normalizeRailRadarTrain(item, src, dst)).filter(Boolean);
 }
 
-// Returns ALL available trains (regular, express, special & festival) sorted chronologically by departure
 async function fetchSortedTrains(fromCodesInput, toCodesInput, isoDate) {
   const apiKey = IS_LOCAL_DEV ? getRailRadarKey() : '';
   if (IS_LOCAL_DEV && !apiKey) {
@@ -1027,7 +1039,88 @@ async function fetchSortedTrains(fromCodesInput, toCodesInput, isoDate) {
   };
 }
 
-// --- Chat Rendering with Session Retention, Anchor Scrolling & 1-Click Free Seat Link ---
+// --- 1-Stop Connecting Journey Fetcher (/api/connect) ---
+async function fetchConnectingJourneys(src, dst, isoDate, hubs = []) {
+  if (IS_LOCAL_DEV) {
+    return {
+      ok: false,
+      error: '1-Stop Connecting Journey search runs via your hosted Vercel website (/api/connect).'
+    };
+  }
+  if (!getFamilyPasscode()) {
+    showPasscodeGate('Enter your family passcode to search connecting trains.');
+    return { ok: false, error: 'Family passcode required.' };
+  }
+  if (!src || !dst || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate || '')) {
+    return { ok: false, error: 'Origin, destination, and journey date are required for connecting trains.' };
+  }
+
+  const params = new URLSearchParams({ src, dst, date: isoDate });
+  if (Array.isArray(hubs) && hubs.length > 0) {
+    params.set('hubs', hubs.slice(0, 3).join(','));
+  }
+
+  const resp = await fetch(`/api/connect?${params.toString()}`, {
+    method: 'GET',
+    headers: {
+      'x-family-passcode': getFamilyPasscode(),
+      Accept: 'application/json'
+    }
+  });
+
+  const remMonth = resp.headers.get('X-RateLimit-Remaining-Month');
+  if (remMonth !== null) renderRailRadarQuotaBadge(remMonth);
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    if (resp.status === 401) {
+      clearFamilyPasscode();
+      showPasscodeGate('Session locked. Please enter your family passcode.');
+    }
+    return {
+      ok: false,
+      error: (data && data.error && data.error.message) || `Connect HTTP ${resp.status}`
+    };
+  }
+
+  return {
+    ok: true,
+    connections: Array.isArray(data.connections) ? data.connections : [],
+    hubsChecked: Array.isArray(data.hubsChecked) ? data.hubsChecked : []
+  };
+}
+
+function loadLegIntoForm(leg, preferredClass) {
+  const current = readFormAsPlan();
+  let nextClass =
+    (preferredClass && VALID_CLASSES.has(preferredClass) && preferredClass) || current.travelClass;
+  if (leg.classes && leg.classes.length > 0 && !leg.classes.includes(nextClass)) {
+    const prefOrder = ['3A', '3E', '2A', 'CC', 'SL', '1A', 'EC', '2S'];
+    nextClass = prefOrder.find((c) => leg.classes.includes(c)) || leg.classes[0];
+  }
+
+  const nextPlan = {
+    ...current,
+    trainNumber: leg.trainNumber,
+    fromStation: leg.fromStation,
+    toStation: leg.toStation,
+    travelDate: leg.boardingDate ? isoToDdMmYyyy(leg.boardingDate) : current.travelDate,
+    travelClass: nextClass
+  };
+  fillFormFromPlan(nextPlan);
+  queueDraftSave();
+
+  if (window.VandeWatchdogUI) {
+    window.VandeWatchdogUI.setSelectedTrainMeta({
+      trainNumber: leg.trainNumber,
+      trainName: leg.trainName,
+      depTime: leg.depTime,
+      boardingDayNumber: leg.boardingDayNumber || 1
+    });
+  }
+}
+
+// --- Chat Rendering: Direct Trains, Dual-Date Badges, Watch Buttons & 1-Stop Connecting Cards ---
 function addChatBubble(role, text, trainPayload = null, options = {}) {
   const { persist = true, scroll = true } = options;
 
@@ -1038,16 +1131,17 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
   textNode.textContent = text;
   div.appendChild(textNode);
 
+  const requestedClass = ((trainPayload && trainPayload.requestedClass) || '').toUpperCase();
+
+  // 1. Direct Train Cards
   if (trainPayload && Array.isArray(trainPayload.trains) && trainPayload.trains.length > 0) {
     const hdr = document.createElement('div');
     hdr.className = 'train-list-header';
-    hdr.textContent = `${trainPayload.trains.length} Train(s) — Ascending by Departure`;
+    hdr.textContent = `${trainPayload.trains.length} Direct Train(s) — Ascending by Departure`;
     div.appendChild(hdr);
 
     const listWrap = document.createElement('div');
     listWrap.className = 'train-cards';
-
-    const requestedClass = (trainPayload.requestedClass || '').toUpperCase();
 
     for (const tr of trainPayload.trains) {
       const card = document.createElement('div');
@@ -1062,7 +1156,8 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
                 toStation: tr.toStation,
                 depTime: tr.depTime,
                 arrTime: tr.arrTime,
-                duration: tr.duration
+                duration: tr.duration,
+                boardingDayNumber: tr.boardingDayNumber || 1
               }
             ];
       let activeVariant = variants[0];
@@ -1097,6 +1192,10 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
         titleRow.appendChild(splTag);
       }
 
+      const dayShiftTag = document.createElement('span');
+      dayShiftTag.className = 'wd-badge-shift hidden';
+      titleRow.appendChild(dayShiftTag);
+
       const metaDiv = document.createElement('div');
       metaDiv.className = 'train-meta';
       infoCol.append(titleRow, metaDiv);
@@ -1109,6 +1208,15 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
       const refreshCardMeta = () => {
         depDiv.textContent = activeVariant.depTime || '--:--';
         arrDiv.textContent = `→ ${activeVariant.arrTime || '--:--'}`;
+        const dayNum = Number(activeVariant.boardingDayNumber || 1);
+        if (dayNum > 1) {
+          dayShiftTag.textContent = `Day-${dayNum} Shift`;
+          dayShiftTag.title = `Train originates ${dayNum - 1} day(s) earlier — ARP & Tatkal open earlier!`;
+          dayShiftTag.classList.remove('hidden');
+        } else {
+          dayShiftTag.classList.add('hidden');
+        }
+
         const metaParts = [`${activeVariant.fromStation} → ${activeVariant.toStation}`];
         if (activeVariant.duration) metaParts.push(activeVariant.duration);
         if (tr.classes && tr.classes.length > 0) metaParts.push(tr.classes.join(', '));
@@ -1155,6 +1263,44 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
         window.open(url, '_blank', 'noopener,noreferrer');
       });
 
+      const watchBtn = document.createElement('button');
+      watchBtn.type = 'button';
+      watchBtn.className = 'btn-saffron train-select-btn';
+      watchBtn.textContent = '🔔';
+      watchBtn.title = 'Arm Cloud Watchdog email alert for this train';
+      watchBtn.addEventListener('click', async () => {
+        if (!window.VandeWatchdogUI) {
+          showToast('Watchdog UI is still loading.', true);
+          return;
+        }
+        const current = readFormAsPlan();
+        const isoDate = trainPayload.isoDate || anyDateToIso(current.travelDate);
+        if (!isoDate) {
+          showToast('Pick a Journey Date on the right before arming Watchdog.', true);
+          return;
+        }
+        watchBtn.disabled = true;
+        try {
+          const trip = await window.VandeWatchdogUI.armSingleTrip({
+            trainNumber: tr.trainNumber,
+            trainName: tr.trainName,
+            fromStation: activeVariant.fromStation,
+            toStation: activeVariant.toStation,
+            boardingDate: isoDate,
+            depTime: activeVariant.depTime,
+            boardingDayNumber: activeVariant.boardingDayNumber || 1,
+            travelClass: requestedClass || current.travelClass
+          });
+          if (trip) {
+            showToast(`Cloud Watchdog armed for ${trip.trainNo} → ${trip.alertEmail}`);
+          }
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          watchBtn.disabled = false;
+        }
+      });
+
       const selectBtn = document.createElement('button');
       selectBtn.type = 'button';
       selectBtn.className = 'btn-blue train-select-btn';
@@ -1182,14 +1328,28 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
         };
         fillFormFromPlan(nextPlan);
         queueDraftSave();
+
+        if (window.VandeWatchdogUI) {
+          window.VandeWatchdogUI.setSelectedTrainMeta({
+            trainNumber: tr.trainNumber,
+            trainName: tr.trainName,
+            depTime: activeVariant.depTime,
+            boardingDayNumber: activeVariant.boardingDayNumber || 1
+          });
+        }
+
+        const dayNote =
+          Number(activeVariant.boardingDayNumber || 1) > 1
+            ? ` (Day-${activeVariant.boardingDayNumber} shift detected!)`
+            : '';
         showToast(
-          `Selected ${tr.trainNumber} (${activeVariant.fromStation} → ${activeVariant.toStation}, ${nextClass}). Ready to Arm!`
+          `Selected ${tr.trainNumber} (${activeVariant.fromStation} → ${activeVariant.toStation}, ${nextClass})${dayNote}`
         );
       });
 
       const actionsDiv = document.createElement('div');
       actionsDiv.className = 'train-card-actions';
-      actionsDiv.append(seatsBtn, selectBtn);
+      actionsDiv.append(seatsBtn, watchBtn, selectBtn);
 
       topRow.append(timeCol, infoCol, actionsDiv);
       card.appendChild(topRow);
@@ -1197,6 +1357,169 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
     }
 
     div.appendChild(listWrap);
+
+    // Optional button to trigger 1-Stop Connecting Journey search if direct trains are Waitlisted
+    const srcForConn =
+      (Array.isArray(trainPayload.fromCodes) && trainPayload.fromCodes[0]) ||
+      trainPayload.trains[0].fromStation;
+    const dstForConn =
+      (Array.isArray(trainPayload.toCodes) && trainPayload.toCodes[0]) ||
+      trainPayload.trains[0].toStation;
+    const dateForConn = trainPayload.isoDate || anyDateToIso(readFormAsPlan().travelDate);
+
+    if (srcForConn && dstForConn && dateForConn) {
+      const splitBtn = document.createElement('button');
+      splitBtn.type = 'button';
+      splitBtn.className = 'btn-sm btn-light';
+      splitBtn.style.marginTop = '10px';
+      splitBtn.style.width = '100%';
+      splitBtn.textContent = `🔀 Direct Waitlisted? Find 1-Stop Connecting Trains (${srcForConn} → ${dstForConn})`;
+      splitBtn.addEventListener('click', async () => {
+        splitBtn.disabled = true;
+        splitBtn.textContent = 'Scanning junction transfers...';
+        try {
+          const res = await fetchConnectingJourneys(
+            srcForConn,
+            dstForConn,
+            dateForConn,
+            trainPayload.suggestedHubs || []
+          );
+          if (!res.ok) {
+            addChatBubble('err', `Connecting search failed: ${res.error}`);
+            return;
+          }
+          if (res.connections.length === 0) {
+            addChatBubble(
+              'bot',
+              `Checked intermediate junctions [${res.hubsChecked.join(', ')}] for ${srcForConn} → ${dstForConn} on ${dateForConn}, and found no 90m–6h transfers.`
+            );
+            return;
+          }
+          addChatBubble(
+            'bot',
+            `Found ${res.connections.length} split-journey option(s) for ${srcForConn} → ${dstForConn}. Load each leg to book or watch both legs in one click:`,
+            {
+              connections: res.connections,
+              hubsChecked: res.hubsChecked,
+              requestedClass: requestedClass || readFormAsPlan().travelClass
+            }
+          );
+        } catch (err) {
+          addChatBubble('err', `Connecting search error: ${err.message}`);
+        } finally {
+          splitBtn.disabled = false;
+          splitBtn.textContent = `🔀 Direct Waitlisted? Find 1-Stop Connecting Trains (${srcForConn} → ${dstForConn})`;
+        }
+      });
+      div.appendChild(splitBtn);
+    }
+  }
+
+  // 2. 1-Stop Connecting Journey Cards
+  if (trainPayload && Array.isArray(trainPayload.connections) && trainPayload.connections.length > 0) {
+    const hubsLabel =
+      Array.isArray(trainPayload.hubsChecked) && trainPayload.hubsChecked.length > 0
+        ? ` via [${trainPayload.hubsChecked.join(', ')}]`
+        : '';
+    const hdr = document.createElement('div');
+    hdr.className = 'train-list-header';
+    hdr.textContent = `${trainPayload.connections.length} Split-Journey Option(s)${hubsLabel}`;
+    div.appendChild(hdr);
+
+    const connWrap = document.createElement('div');
+    connWrap.className = 'train-cards';
+
+    for (const conn of trainPayload.connections) {
+      const card = document.createElement('div');
+      card.className = 'conn-card';
+
+      const head = document.createElement('div');
+      head.className = 'conn-head';
+      head.innerHTML = `
+        <span>🔀 Via ${conn.hub}</span>
+        <span>Total: ${conn.totalDurationText || '--'}</span>
+      `;
+
+      const l1 = conn.leg1;
+      const l2 = conn.leg2;
+      const l1Shift =
+        Number(l1.boardingDayNumber) > 1
+          ? ` <span class="wd-badge-shift">Day-${l1.boardingDayNumber}</span>`
+          : '';
+      const l2Shift =
+        Number(l2.boardingDayNumber) > 1
+          ? ` <span class="wd-badge-shift">Day-${l2.boardingDayNumber}</span>`
+          : '';
+
+      const leg1El = document.createElement('div');
+      leg1El.className = 'conn-leg';
+      leg1El.innerHTML = `
+        <div><strong>Leg 1:</strong> ${l1.trainNumber} · ${l1.trainName}${l1Shift}</div>
+        <div class="train-meta">${l1.fromStation} (${l1.depTime}) → ${l1.toStation} (${l1.arrTime}) · ${l1.boardingDate} · ${l1.duration || ''}</div>
+      `;
+
+      const layoverEl = document.createElement('div');
+      layoverEl.className = `conn-layover ${conn.layoverMins < 150 ? 'tight' : ''}`.trim();
+      layoverEl.textContent = `⏳ Layover at ${conn.hub}: ${conn.layoverText} · ${conn.bufferRating}`;
+
+      const leg2El = document.createElement('div');
+      leg2El.className = 'conn-leg';
+      leg2El.innerHTML = `
+        <div><strong>Leg 2:</strong> ${l2.trainNumber} · ${l2.trainName}${l2Shift}</div>
+        <div class="train-meta">${l2.fromStation} (${l2.depTime}) → ${l2.toStation} (${l2.arrTime}) · ${l2.boardingDate} · ${l2.duration || ''}</div>
+      `;
+
+      const actions = document.createElement('div');
+      actions.className = 'conn-actions';
+
+      const loadL1Btn = document.createElement('button');
+      loadL1Btn.type = 'button';
+      loadL1Btn.className = 'btn-sm btn-blue';
+      loadL1Btn.textContent = 'Load Leg 1';
+      loadL1Btn.addEventListener('click', () => {
+        loadLegIntoForm(l1, requestedClass);
+        showToast(`Loaded Leg 1: ${l1.trainNumber} (${l1.fromStation} → ${l1.toStation})`);
+      });
+
+      const loadL2Btn = document.createElement('button');
+      loadL2Btn.type = 'button';
+      loadL2Btn.className = 'btn-sm btn-light';
+      loadL2Btn.textContent = 'Load Leg 2';
+      loadL2Btn.addEventListener('click', () => {
+        loadLegIntoForm(l2, requestedClass);
+        showToast(`Loaded Leg 2: ${l2.trainNumber} (${l2.fromStation} → ${l2.toStation})`);
+      });
+
+      const watchBothBtn = document.createElement('button');
+      watchBothBtn.type = 'button';
+      watchBothBtn.className = 'btn-sm btn-saffron';
+      watchBothBtn.textContent = '🔔 Watch Both Legs';
+      watchBothBtn.addEventListener('click', async () => {
+        if (!window.VandeWatchdogUI) return;
+        watchBothBtn.disabled = true;
+        watchBothBtn.textContent = 'Arming...';
+        try {
+          const ok = await window.VandeWatchdogUI.armConnectingJourney(
+            conn,
+            requestedClass || readFormAsPlan().travelClass
+          );
+          if (ok) {
+            showToast(`Cloud Watchdog armed for both legs via ${conn.hub}!`);
+          }
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          watchBothBtn.disabled = false;
+          watchBothBtn.textContent = '🔔 Watch Both Legs';
+        }
+      });
+
+      actions.append(loadL1Btn, loadL2Btn, watchBothBtn);
+      card.append(head, leg1El, layoverEl, leg2El, actions);
+      connWrap.appendChild(card);
+    }
+
+    div.appendChild(connWrap);
   }
 
   aiChatLog.appendChild(div);
@@ -1211,7 +1534,11 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
   }
 
   if (scroll) {
-    if (role !== 'user' && lastUserBubbleEl && trainPayload && trainPayload.trains && trainPayload.trains.length > 0) {
+    const hasCards =
+      trainPayload &&
+      ((trainPayload.trains && trainPayload.trains.length > 0) ||
+        (trainPayload.connections && trainPayload.connections.length > 0));
+    if (role !== 'user' && lastUserBubbleEl && hasCards) {
       scrollBubbleToTop(lastUserBubbleEl);
     } else {
       aiChatLog.scrollTop = aiChatLog.scrollHeight;
@@ -1219,12 +1546,12 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
   }
 }
 
-// --- Gemini Prompt & Parsing (NO hardcoded default station codes) ---
+// --- Gemini Prompt & Parsing ---
 function buildSystemInstruction() {
   const dates = getIstDatesContext();
   const currentPlan = readFormAsPlan();
 
-  return `You are Vande Sister 3.1, an Indian Railways IRCTC AI booking assistant focused on normal train discovery and booking setup.
+  return `You are Vande Sister 3.1, an Indian Railways IRCTC AI booking assistant focused on train discovery, Dual-Date safety, and 1-stop connecting routes.
 Current IST Date Context:
 - Today (IST): ${dates.todayIst}
 - Tomorrow (IST): ${dates.tomorrowIst}
@@ -1243,12 +1570,13 @@ Your Job:
 1. Parse English, Hindi/Hinglish, voice transcripts, or attached ticket/timetable photos.
 2. NEVER pick a single default station code for a multi-station city!
    - Populate "fromStationCodes" and "toStationCodes" with arrays of ALL major long-distance express IRCTC station codes serving the origin and destination places.
-   - If the user names a city with multiple express terminals (e.g., Mumbai -> ["CSMT","MMCT","LTT","BDTS","DR","KYN","PNVL","BVI"]; Delhi -> ["NDLS","NZM","DLI","ANVT","DEE"]; Kolkata -> ["HWH","SDAH","KOAA","SHM"]; Bengaluru -> ["SBC","YPR","SMVB","KJM"]; Chennai -> ["MAS","MS","TBM"]; Hyderabad -> ["SC","HYB","KCG","LPI"]; Jaipur -> ["JP","DPA"]), include ALL of its major long-distance terminals (not suburban-only local halts) and set "fromStation"/"toStation" to "" inside "planUpdates" so no guessed code is pre-filled before the user selects a train.
+   - If the user names a city with multiple express terminals (e.g., Mumbai -> ["CSMT","MMCT","LTT","BDTS","DR","KYN","PNVL","BVI"]; Delhi -> ["NDLS","NZM","DLI","ANVT","DEE"]; Kolkata -> ["HWH","SDAH","KOAA","SHM"]; Bengaluru -> ["SBC","YPR","SMVB","KJM"]; Chennai -> ["MAS","MS","TBM"]; Hyderabad -> ["SC","HYB","KCG","LPI"]; Jaipur -> ["JP","DPA"]), include ALL of its major long-distance terminals and set "fromStation"/"toStation" to "" inside "planUpdates".
    - If the user names a single-station town (e.g., Dhaulpur/Dholpur -> ["DHO"]) OR a specific terminal (e.g., Bandra -> ["BDTS"]), return that 1-element array and set that single code in "planUpdates".
-3. Set "searchTrains": true whenever the user gives a route without a specific 5-digit train number, OR asks to see/check trains.
-4. Do NOT invent train timetables from memory when "searchTrains" is true — RailRadar fetches all available regular, express, and special/festival trains across every station code in "fromStationCodes" and "toStationCodes" and sorts them by departure time. Leave "trainNumber": "" in "planUpdates" when searching for trains.
-5. Default to mode "NORMAL" and quota "GENERAL" unless the user specifically asks for ARP, Ladies, Senior Citizen, or Tatkal.
-6. Allowed values inside "planUpdates":
+3. Always provide "suggestedHubs": an array of 2 to 3 major Indian Railways intermediate junction codes geographically between the origin and destination (e.g., ["KOTA", "BPL", "JHS"] or ["BRC", "MTJ", "CNB"]) for 1-stop connecting train fallback.
+4. Set "wantConnecting": true ONLY if the user explicitly asks for connecting, split, break-journey, or 1-stop trains (or says direct trains are waitlisted/full).
+5. Set "searchTrains": true whenever the user gives a route without a specific 5-digit train number, OR asks to see/check trains. Leave "trainNumber": "" when searching.
+6. Default to mode "NORMAL" and quota "GENERAL" unless the user specifically asks for ARP, Ladies, Senior Citizen, or Tatkal.
+7. Allowed values inside "planUpdates":
    - mode: "NORMAL" or "ARP"
    - quota: "GENERAL", "TATKAL", "PREMIUM TATKAL", "LADIES", "LOWER BERTH/SR.CITIZEN"
    - travelDate: "DD/MM/YYYY"
@@ -1267,8 +1595,10 @@ Respond ONLY with a valid JSON object matching this exact schema:
   "reply": "Short helpful summary of what you filled.",
   "applyToForm": true,
   "searchTrains": true,
+  "wantConnecting": false,
   "fromStationCodes": ["DHO"],
   "toStationCodes": ["CSMT", "MMCT", "LTT", "BDTS", "DR", "KYN", "PNVL", "BVI"],
+  "suggestedHubs": ["JHS", "BPL", "KOTA"],
   "planUpdates": {}
 }`;
 }
@@ -1540,6 +1870,8 @@ async function handleUserPrompt() {
     const updates = parsed.planUpdates || {};
     let fromCodes = sanitizeCodeList(parsed.fromStationCodes, updates.fromStation);
     let toCodes = sanitizeCodeList(parsed.toStationCodes, updates.toStation);
+    const suggestedHubs = sanitizeCodeList(parsed.suggestedHubs);
+    const wantConnecting = Boolean(parsed.wantConnecting);
 
     let latestPlan = readFormAsPlan();
     if (parsed.applyToForm !== false && parsed.planUpdates) {
@@ -1559,6 +1891,36 @@ async function handleUserPrompt() {
 
     saveChatSession();
 
+    const isoDate = anyDateToIso(latestPlan.travelDate);
+
+    // Explicit 1-Stop Connecting Journey request
+    if (wantConnecting && fromCodes.length > 0 && toCodes.length > 0 && isoDate) {
+      aiSendBtn.textContent = 'Finding connections...';
+      const connRes = await fetchConnectingJourneys(fromCodes[0], toCodes[0], isoDate, suggestedHubs);
+      if (!connRes.ok) {
+        addChatBubble('err', `Could not find connecting journeys: ${connRes.error}`);
+        return;
+      }
+      if (connRes.connections.length === 0) {
+        addChatBubble(
+          'bot',
+          `${parsed.reply || ''} Checked hubs [${connRes.hubsChecked.join(', ')}] for ${fromCodes[0]} → ${toCodes[0]} on ${latestPlan.travelDate}, with no 90m–6h transfers found.`
+        );
+        return;
+      }
+      addChatBubble(
+        'bot',
+        parsed.reply || `Found ${connRes.connections.length} connecting option(s) for ${fromCodes[0]} → ${toCodes[0]}:`,
+        {
+          connections: connRes.connections,
+          hubsChecked: connRes.hubsChecked,
+          requestedClass: latestPlan.travelClass
+        }
+      );
+      showToast(`Found ${connRes.connections.length} 1-stop connecting option(s)!`);
+      return;
+    }
+
     const shouldFetchTrains =
       Boolean(parsed.searchTrains) && fromCodes.length > 0 && toCodes.length > 0;
 
@@ -1569,7 +1931,6 @@ async function handleUserPrompt() {
     }
 
     aiSendBtn.textContent = 'Finding trains...';
-    const isoDate = anyDateToIso(latestPlan.travelDate);
 
     try {
       const rr = await fetchSortedTrains(fromCodes, toCodes, isoDate);
@@ -1581,22 +1942,45 @@ async function handleUserPrompt() {
       }
 
       if (rr.trains.length === 0) {
+        // Automatic 1-stop connecting fallback when no direct trains exist
+        if (isoDate && !IS_LOCAL_DEV) {
+          aiSendBtn.textContent = 'Checking 1-stop hubs...';
+          const connRes = await fetchConnectingJourneys(fromCodes[0], toCodes[0], isoDate, suggestedHubs);
+          if (connRes.ok && connRes.connections.length > 0) {
+            addChatBubble(
+              'bot',
+              `No direct trains found between [${fromCodes.join(', ')}] and [${toCodes.join(', ')}] on ${latestPlan.travelDate}. Here are the best 1-stop connecting routes:`,
+              {
+                connections: connRes.connections,
+                hubsChecked: connRes.hubsChecked,
+                requestedClass: latestPlan.travelClass
+              }
+            );
+            showToast(`No direct trains — found ${connRes.connections.length} connecting route(s)!`);
+            return;
+          }
+        }
+
         addChatBubble(
           'bot',
-          `${parsed.reply || 'Details filled.'} Checked [${fromCodes.join(', ')}] → [${toCodes.join(', ')}]${latestPlan.travelDate ? ` on ${latestPlan.travelDate}` : ''}, and no direct trains were returned.`
+          `${parsed.reply || 'Details filled.'} Checked [${fromCodes.join(', ')}] → [${toCodes.join(', ')}]${latestPlan.travelDate ? ` on ${latestPlan.travelDate}` : ''}, and no direct or 1-stop connecting trains were returned.`
         );
         return;
       }
 
       addChatBubble(
         'bot',
-        parsed.reply || 'Details filled! Click Seats ↗ to check live availability for free, or Select to load a train:',
+        parsed.reply || 'Details filled! Click Seats ↗, 🔔 Watch, or Select to load a train:',
         {
           trains: rr.trains,
-          requestedClass: latestPlan.travelClass
+          requestedClass: latestPlan.travelClass,
+          fromCodes,
+          toCodes,
+          isoDate,
+          suggestedHubs
         }
       );
-      showToast(`Found ${rr.trains.length} train(s) across [${toCodes.join(', ')}] — click Seats ↗ or Select!`);
+      showToast(`Found ${rr.trains.length} train(s) across [${toCodes.join(', ')}] — click Seats ↗, 🔔, or Select!`);
     } catch (rrErr) {
       addChatBubble('err', `Details filled on the right, but RailRadar train search failed: ${rrErr.message}`);
     }
@@ -1670,10 +2054,7 @@ resetChatBtn.addEventListener('click', () => {
     sessionStorage.removeItem(CHAT_SESSION_STORAGE);
   } catch (_) {}
   aiChatLog.replaceChildren();
-  addChatBubble(
-    'bot',
-    'Chat cleared! Ask for any route (e.g., "from dhaulpur to mumbai for 26 jan 3ac nirmit bansal") to see all available trains across every station in that city.'
-  );
+  addChatBubble('bot', WELCOME_MSG);
 });
 
 // --- Photo / Ticket Screenshot Upload ---
