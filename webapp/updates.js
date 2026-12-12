@@ -56,10 +56,9 @@
       display: inline-flex;
       align-items: center;
       color: #f8fafc;
-      padding-right: 56px;
     }
     .vande-ticker-dot {
-      margin-left: 56px;
+      margin: 0 12px;
       color: #fb923c;
       font-weight: 800;
     }
