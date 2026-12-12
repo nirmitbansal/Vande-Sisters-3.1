@@ -54,7 +54,7 @@ async function sendEmail(to, subject, html) {
   });
 }
 
-async function fetchLiveDelayMins(trainNo, originDate) {
+async function fetchLiveDelayMins(trainNo, originDate, fromStation = '') {
   const apiKey = (process.env.RAILRADAR_API_KEY || '').trim();
   if (!apiKey) return null;
 
@@ -64,13 +64,14 @@ async function fetchLiveDelayMins(trainNo, originDate) {
     if (customBase.includes('{trainNo}')) {
       url = customBase
         .replace('{trainNo}', encodeURIComponent(trainNo))
-        .replace('{startDate}', encodeURIComponent(originDate));
+        .replace('{startDate}', encodeURIComponent(originDate))
+        .replace('{date}', encodeURIComponent(originDate));
     } else {
       const sep = customBase.includes('?') ? '&' : '?';
-      url = `${customBase}${sep}trainNo=${encodeURIComponent(trainNo)}&startDate=${encodeURIComponent(originDate)}`;
+      url = `${customBase}${sep}date=${encodeURIComponent(originDate)}`;
     }
   } else {
-    url = `https://api.railradar.in/v1/trains/${encodeURIComponent(trainNo)}/live-status?startDate=${encodeURIComponent(originDate)}`;
+    url = `https://api.railradar.in/v1/trains/${encodeURIComponent(trainNo)}/live?date=${encodeURIComponent(originDate)}&haltsOnly=true`;
   }
 
   const res = await fetch(url, {
@@ -80,15 +81,55 @@ async function fetchLiveDelayMins(trainNo, originDate) {
       Accept: 'application/json'
     }
   });
-  if (!res.ok) return null;
-  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.warn(`RailRadar live status HTTP ${res.status} for train ${trainNo} (${originDate})`);
+    return null;
+  }
 
-  const inner = data?.data || data || {};
+  const payload = await res.json().catch(() => ({}));
+  const inner = payload?.data || payload || {};
+  const targetStn = String(fromStation || '').trim().toUpperCase();
+
+  // 1. Prefer delay at the user's boarding station if present in the live route array
+  const stops = Array.isArray(inner.route)
+    ? inner.route
+    : Array.isArray(inner.stops)
+    ? inner.stops
+    : Array.isArray(inner.liveRoute)
+    ? inner.liveRoute
+    : [];
+
+  if (targetStn && stops.length > 0) {
+    const match = stops.find((s) => {
+      const code = String(s?.stationCode || s?.station_code || s?.code || '').trim().toUpperCase();
+      return code === targetStn;
+    });
+    if (match) {
+      for (const val of [
+        match.departureDelayMinutes,
+        match.delayDeparture,
+        match.arrivalDelayMinutes,
+        match.delayArrival,
+        match.delayMinutes,
+        match.delay
+      ]) {
+        const n = Number(val);
+        if (Number.isFinite(n)) return Math.max(0, Math.round(n));
+      }
+    }
+  }
+
+  // 2. Fall back to the train's current overall delay
   const candidates = [
     inner.delayMinutes,
     inner.delayMins,
+    inner.overallDelayMinutes,
     inner.currentDelay,
     inner.delay,
+    inner.currentLocation?.delayMinutes,
+    inner.currentLocation?.delay,
+    inner.liveData?.overallDelayMinutes,
+    inner.liveData?.delayMinutes,
     inner.currentStation?.delayMinutes,
     inner.currentStation?.delay
   ];
@@ -221,7 +262,7 @@ async function run() {
     }
 
     if (now >= originWakeMs && now <= boardingMs + 2 * 3600000) {
-      const delayMins = await fetchLiveDelayMins(trip.trainNo, trip.originDate);
+      const delayMins = await fetchLiveDelayMins(trip.trainNo, trip.originDate, trip.from);
       if (delayMins !== null) {
         const lastAlerted = Number(trip.lastAlertedDelayMins || 0);
         const significantJump =
