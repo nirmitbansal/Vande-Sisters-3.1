@@ -1,0 +1,215 @@
+import nodemailer from 'nodemailer';
+
+const GIST_ID = (process.env.GIST_ID || '').trim();
+const GIST_TOKEN = (process.env.GIST_TOKEN || '').trim();
+const GMAIL_USER = (process.env.GMAIL_USER || '').trim();
+const GMAIL_APP_PASSWORD = (process.env.GMAIL_APP_PASSWORD || '').trim();
+const FAMILY_ALERT_EMAILS = (process.env.FAMILY_ALERT_EMAILS || '').trim();
+const GIST_FILENAME = 'vande-trips.json';
+
+function toISTMs(isoDate, hhmm = '00:00') {
+  const [h = '00', m = '00'] = String(hhmm || '00:00').split(':');
+  return Date.parse(`${isoDate}T${h.padStart(2, '0')}:${m.padStart(2, '0')}:00+05:30`);
+}
+
+function fmtIST(ms) {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  }).format(new Date(ms));
+}
+
+const mailer = nodemailer.createTransport({
+  service: 'gmail',
+  auth: { user: GMAIL_USER, pass: GMAIL_APP_PASSWORD }
+});
+
+async function sendEmail(subject, html) {
+  if (!GMAIL_USER || !GMAIL_APP_PASSWORD || !FAMILY_ALERT_EMAILS) {
+    throw new Error('Missing GMAIL_USER, GMAIL_APP_PASSWORD, or FAMILY_ALERT_EMAILS.');
+  }
+  await mailer.sendMail({
+    from: `"Vande Sister Rail Agent" <${GMAIL_USER}>`,
+    to: FAMILY_ALERT_EMAILS,
+    subject,
+    html
+  });
+}
+
+async function fetchLiveDelayMins(trainNo, originDate) {
+  const baseUrl = (process.env.RAILRADAR_LIVE_URL || '').trim();
+  if (!baseUrl) return null; // Skips live delay checks cleanly until RailRadar URL is wired
+
+  const separator = baseUrl.includes('?') ? '&' : '?';
+  const url = `${baseUrl}${separator}trainNo=${encodeURIComponent(trainNo)}&startDate=${encodeURIComponent(originDate)}`;
+  const headers = process.env.RAILRADAR_API_KEY
+    ? { 'x-api-key': process.env.RAILRADAR_API_KEY.trim() }
+    : {};
+
+  const res = await fetch(url, { headers });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => ({}));
+
+  const delay = Number(data?.delayMins ?? data?.delay ?? data?.data?.delay ?? NaN);
+  return Number.isFinite(delay) ? Math.max(0, delay) : null;
+}
+
+async function readVault() {
+  const res = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+    headers: {
+      Authorization: `Bearer ${GIST_TOKEN}`,
+      Accept: 'application/vnd.github+json'
+    }
+  });
+  if (!res.ok) throw new Error(`Failed to fetch Gist (${res.status})`);
+  const gist = await res.json();
+  const raw = gist.files?.[GIST_FILENAME]?.content || '{"trips":[]}';
+  const parsed = JSON.parse(raw);
+  return Array.isArray(parsed.trips) ? parsed : { trips: [] };
+}
+
+async function writeVault(vault) {
+  const res = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${GIST_TOKEN}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      files: { [GIST_FILENAME]: { content: JSON.stringify(vault, null, 2) } }
+    })
+  });
+  if (!res.ok) throw new Error(`Failed to update Gist (${res.status})`);
+}
+
+async function run() {
+  if (!GIST_ID || !GIST_TOKEN) throw new Error('Missing GIST_ID or GIST_TOKEN.');
+
+  const vault = await readVault();
+  const activeCount = vault.trips.filter((t) => t.status === 'active').length;
+
+  // Optional one-click verification mode (used during manual test run in GitHub Actions)
+  if (process.env.SEND_TEST_EMAIL === 'true') {
+    await sendEmail(
+      '[Vande Sister] Cloud Watchdog Test Successful',
+      `<p>Your automatic Vande Sister Rail Watchdog is connected and working.</p>
+       <ul>
+         <li><strong>Secret Gist Vault:</strong> Connected (${activeCount} active trip(s))</li>
+         <li><strong>Checked At:</strong> ${fmtIST(Date.now())} IST</li>
+       </ul>`
+    );
+    console.log('Test email sent successfully.');
+    return;
+  }
+
+  const now = Date.now();
+  let dirty = false;
+
+  for (const trip of vault.trips) {
+    if (trip.status !== 'active') continue;
+
+    const isShifted = Number(trip.boardingDayNumber) > 1;
+    const shiftNote = isShifted
+      ? `<p style="color:#b45309;"><strong>Date-Shift Notice (Day-${trip.boardingDayNumber} Train):</strong> You board at ${trip.from} on <strong>${trip.boardingDate}</strong>, so this train starts from its origin on <strong>${trip.originDate}</strong>. All IRCTC booking windows and live tracking follow ${trip.originDate}.</p>`
+      : '';
+
+    // 1. 60-Day ARP Reminder (fires within 30 mins before 08:00 IST on originDate - 60 days)
+    if (trip.quota === 'ARP' && !trip.arpAlertSent) {
+      const arpOpenMs = toISTMs(trip.arpDate, '08:00');
+      const minsLeft = (arpOpenMs - now) / 60000;
+      if (minsLeft > 0 && minsLeft <= 30) {
+        await sendEmail(
+          `[ARP Alert] Train ${trip.trainNo} (${trip.from} -> ${trip.to}) opens at 8:00 AM IST`,
+          `<p><strong>60-Day ARP booking opens in ~${Math.round(minsLeft)} minutes!</strong></p>
+           ${shiftNote}
+           <ul>
+             <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName} (${trip.travelClass})</li>
+             <li><strong>Boarding:</strong> ${trip.from} on ${trip.boardingDate} (Day ${trip.boardingDayNumber})</li>
+             <li><strong>Train Origin Date:</strong> ${trip.originDate}</li>
+           </ul>
+           <p>Open Chrome, verify your IRCTC login session, and confirm Vande Sister shows Extension Connected.</p>`
+        );
+        trip.arpAlertSent = true;
+        dirty = true;
+      }
+    }
+
+    // 2. Tatkal Reminder (fires within 30 mins before 10:00/11:00 IST on originDate - 1 day)
+    if (trip.quota === 'TATKAL' && !trip.tatkalAlertSent) {
+      const tatkalOpenMs = toISTMs(trip.tatkalDate, trip.tatkalTime);
+      const minsLeft = (tatkalOpenMs - now) / 60000;
+      if (minsLeft > 0 && minsLeft <= 30) {
+        await sendEmail(
+          `[Tatkal Alert] Train ${trip.trainNo} (${trip.travelClass}) opens at ${trip.tatkalTime} IST`,
+          `<p><strong>Tatkal opens in ~${Math.round(minsLeft)} minutes!</strong></p>
+           ${shiftNote}
+           <ul>
+             <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName} (${trip.travelClass})</li>
+             <li><strong>Boarding:</strong> ${trip.from} on ${trip.boardingDate} (Day ${trip.boardingDayNumber})</li>
+             <li><strong>Train Origin Date:</strong> ${trip.originDate} (Tatkal date: ${trip.tatkalDate})</li>
+           </ul>
+           <p>Open Vande Sister and log in to IRCTC now so you are ready before the window opens.</p>`
+        );
+        trip.tatkalAlertSent = true;
+        dirty = true;
+      }
+    }
+
+    // 3. Travel-Day Delay Watchdog (sleeps until train actually starts on originDate)
+    const originWakeMs = toISTMs(trip.originDate, '00:00');
+    const boardingMs = toISTMs(trip.boardingDate, trip.boardingTime);
+
+    // Auto-complete trip 2 hours after scheduled boarding time
+    if (now > boardingMs + 2 * 3600000) {
+      trip.status = 'completed';
+      dirty = true;
+      continue;
+    }
+
+    if (now >= originWakeMs && now <= boardingMs + 2 * 3600000) {
+      const delayMins = await fetchLiveDelayMins(trip.trainNo, trip.originDate);
+      if (delayMins !== null) {
+        const lastAlerted = Number(trip.lastAlertedDelayMins || 0);
+        const significantJump =
+          delayMins >= 20 && (lastAlerted === 0 || Math.abs(delayMins - lastAlerted) >= 15);
+        const recovered = lastAlerted >= 20 && delayMins < 10;
+
+        if (significantJump || recovered) {
+          const revisedDepMs = boardingMs + delayMins * 60000;
+          const leaveHomeMs = revisedDepMs - (trip.leaveLeadMins || 45) * 60000;
+
+          await sendEmail(
+            recovered
+              ? `[On Time] Train ${trip.trainNo} recovered delay`
+              : `[Delay Alert] Train ${trip.trainNo} running ${delayMins} min late`,
+            `<p><strong>Live status for Train ${trip.trainNo} (originated ${trip.originDate}):</strong></p>
+             <ul>
+               <li><strong>Current Delay:</strong> ${delayMins} minutes</li>
+               <li><strong>Revised Departure at ${trip.from}:</strong> ${fmtIST(revisedDepMs)}</li>
+               <li><strong>Suggested Time to Leave Home:</strong> ${fmtIST(leaveHomeMs)}</li>
+             </ul>`
+          );
+          trip.lastAlertedDelayMins = delayMins;
+          dirty = true;
+        }
+      }
+    }
+  }
+
+  if (dirty) {
+    await writeVault(vault);
+  }
+
+  console.log(`Watchdog complete. Active trips checked: ${activeCount}`);
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
