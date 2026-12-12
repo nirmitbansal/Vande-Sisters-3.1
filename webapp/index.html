@@ -193,6 +193,7 @@
       border: 1px solid rgba(255, 255, 255, 0.16);
       padding: 6px 12px;
       border-radius: 999px;
+      white-space: nowrap;
     }
 
     .pill {
@@ -915,11 +916,20 @@
       border-color: rgba(147, 197, 253, 0.5);
     }
     .icon-btn.listening {
+      width: auto;
+      padding: 0 11px;
+      gap: 6px;
       background: #dc2626;
       color: #fff;
       border-color: #f87171;
       box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.32);
       animation: pulseDot 1.2s infinite;
+    }
+    .icon-btn.listening::after {
+      content: 'Stop & Send';
+      font-size: 11.5px;
+      font-weight: 800;
+      letter-spacing: 0.01em;
     }
 
     .quick-prompts {
@@ -1599,7 +1609,7 @@
     </div>
 
     <div class="status-pills">
-      <span id="istClockBadge" class="ist-clock" title="Indian Standard Time">--:--:-- IST</span>
+      <span id="istClockBadge" class="ist-clock" title="Indian Standard Date &amp; Time">-- --- ---- · --:--:-- IST</span>
       <span id="extConnBadge" class="pill ext-wait">Checking Extension...</span>
       <span id="agentStatusBadge" class="pill stopped">STOPPED</span>
     </div>
@@ -1711,7 +1721,7 @@
                   <circle cx="12" cy="13" r="3" />
                 </svg>
               </button>
-              <button id="aiMicBtn" class="icon-btn" type="button" title="Speak trip in English or Hinglish">
+              <button id="aiMicBtn" class="icon-btn" type="button" title="Click to speak trip in English, Hindi, or Hinglish">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
                   <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
@@ -2173,12 +2183,19 @@
   <script src="feedback.js"></script>
 
   <script>
-    // Live IST Clock in Top Navigation
+    // Live IST Date & Clock in Top Navigation
     (function startIstClock() {
       const clockEl = document.getElementById('istClockBadge');
       if (!clockEl) return;
       const tick = () => {
         const now = new Date();
+        const d = new Intl.DateTimeFormat('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          weekday: 'short',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric'
+        }).format(now);
         const t = new Intl.DateTimeFormat('en-IN', {
           timeZone: 'Asia/Kolkata',
           hour: '2-digit',
@@ -2186,7 +2203,7 @@
           second: '2-digit',
           hour12: false
         }).format(now);
-        clockEl.textContent = `${t} IST`;
+        clockEl.textContent = `${d} · ${t} IST`;
       };
       tick();
       setInterval(tick, 1000);
