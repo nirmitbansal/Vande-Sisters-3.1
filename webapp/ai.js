@@ -56,6 +56,9 @@ const VALID_BANKS = new Set([
   'State Bank of India'
 ]);
 
+const DEFAULT_PROMPT_PLACEHOLDER =
+  'e.g., from dhaulpur to mumbai for 26 jan 3ac nirmit bansal (↑/↓ history)';
+
 const WELCOME_MSG =
   'Namaste! Type or speak your trip (e.g., "from dhaulpur to mumbai for 26 jan 3ac nirmit bansal") to see direct trains, Day-2/Day-3 shift alerts, 1-stop connecting options, and Cloud Watchdog alerts.';
 
@@ -247,6 +250,10 @@ let promptNavIndex = -1;
 let lastUserBubbleEl = null;
 let pendingImage = null;
 let speechRec = null;
+let mediaRecorder = null;
+let mediaStream = null;
+let audioChunks = [];
+let recordAutoStopTimer = null;
 let micListening = false;
 let lastFromCodes = [];
 let lastToCodes = [];
@@ -1358,7 +1365,6 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
 
     div.appendChild(listWrap);
 
-    // Optional button to trigger 1-Stop Connecting Journey search if direct trains are Waitlisted
     const srcForConn =
       (Array.isArray(trainPayload.fromCodes) && trainPayload.fromCodes[0]) ||
       trainPayload.trains[0].fromStation;
@@ -1528,8 +1534,10 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
     lastUserBubbleEl = div;
   }
 
+  let sessionEntry = null;
   if (persist) {
-    sessionMessages.push({ role, text, trainPayload: trainPayload || null });
+    sessionEntry = { role, text, trainPayload: trainPayload || null };
+    sessionMessages.push(sessionEntry);
     saveChatSession();
   }
 
@@ -1544,6 +1552,8 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
       aiChatLog.scrollTop = aiChatLog.scrollHeight;
     }
   }
+
+  return { div, textNode, sessionEntry };
 }
 
 // --- Gemini Prompt & Parsing ---
@@ -1567,7 +1577,8 @@ Current Form State on Dashboard:
 ${JSON.stringify(currentPlan)}
 
 Your Job:
-1. Parse English, Hindi/Hinglish, voice transcripts, or attached ticket/timetable photos.
+1. Parse English, Hindi/Hinglish text, audio voice messages, or attached ticket/timetable photos.
+   - If audio is attached, listen closely to the speaker's exact words (Indian accents, Hinglish, station names, train numbers, classes like 3AC/3E/SL/CC, quotas like Tatkal/ARP, and any saved Family Nicknames) and put a clean verbatim transcription into the "transcript" field. For typed text without audio, set "transcript" to "".
 2. NEVER pick a single default station code for a multi-station city!
    - Populate "fromStationCodes" and "toStationCodes" with arrays of ALL major long-distance express IRCTC station codes serving the origin and destination places.
    - If the user names a city with multiple express terminals (e.g., Mumbai -> ["CSMT","MMCT","LTT","BDTS","DR","KYN","PNVL","BVI"]; Delhi -> ["NDLS","NZM","DLI","ANVT","DEE"]; Kolkata -> ["HWH","SDAH","KOAA","SHM"]; Bengaluru -> ["SBC","YPR","SMVB","KJM"]; Chennai -> ["MAS","MS","TBM"]; Hyderabad -> ["SC","HYB","KCG","LPI"]; Jaipur -> ["JP","DPA"]), include ALL of its major long-distance terminals and set "fromStation"/"toStation" to "" inside "planUpdates".
@@ -1592,6 +1603,7 @@ Your Job:
 
 Respond ONLY with a valid JSON object matching this exact schema:
 {
+  "transcript": "",
   "reply": "Short helpful summary of what you filled.",
   "applyToForm": true,
   "searchTrains": true,
@@ -1806,65 +1818,43 @@ async function callGeminiWithFallback(apiKey, contents) {
   throw lastErr || new Error('All free Gemini models are temporarily busy. Please try again in a moment.');
 }
 
-async function handleUserPrompt() {
+async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false) {
   const geminiKey = IS_LOCAL_DEV ? getGeminiKey() : '';
-  if (IS_LOCAL_DEV && !geminiKey) {
-    apiKeyPanel.classList.remove('hidden');
-    geminiKeyInput.focus();
-    showToast('Paste your free Gemini API key first.', true);
-    return;
-  }
-  if (!IS_LOCAL_DEV && !getFamilyPasscode()) {
-    showPasscodeGate('Please enter your family passcode first.');
-    return;
-  }
-
-  const promptText = aiPromptInput.value.trim();
-  if (!promptText && !pendingImage) return;
-
-  if (promptText) {
-    promptHistory.push(promptText);
-    promptNavIndex = promptHistory.length;
-  }
-
-  const displayMsg = pendingImage
-    ? `${promptText || 'Read this ticket / timetable image'} [📷 ${pendingImage.name}]`
-    : promptText;
-  addChatBubble('user', displayMsg);
-
-  const userParts = [];
-  if (pendingImage) {
-    userParts.push({
-      inlineData: {
-        mimeType: pendingImage.mimeType,
-        data: pendingImage.base64
-      }
-    });
-  }
-  userParts.push({
-    text: promptText || 'Extract stations, date, train, class, and passenger details from this image and fill the form.'
-  });
-
-  aiPromptInput.value = '';
-  pendingImage = null;
-  aiImageAttachBar.classList.add('hidden');
-  aiImageInput.value = '';
-
+  const userBubble = addChatBubble('user', displayMsg);
   const nextContents = [...chatHistory.slice(-8), { role: 'user', parts: userParts }];
 
   aiSendBtn.disabled = true;
-  aiSendBtn.textContent = 'Thinking...';
+  aiMicBtn.disabled = true;
+  aiSendBtn.textContent = isVoice ? 'Listening...' : 'Thinking...';
 
   try {
     const rawJsonText = await callGeminiWithFallback(geminiKey, nextContents);
     const parsed = extractJsonObject(rawJsonText);
 
     if (!parsed) {
+      if (isVoice && userBubble && userBubble.textNode) {
+        userBubble.textNode.textContent = '🎤 Voice request';
+        if (userBubble.sessionEntry) userBubble.sessionEntry.text = '🎤 Voice request';
+        saveChatSession();
+      }
       addChatBubble('bot', rawJsonText || 'I processed that — please check the form.');
       return;
     }
 
-    chatHistory.push({ role: 'user', parts: [{ text: displayMsg }] });
+    let effectiveUserText = displayMsg;
+    if (isVoice) {
+      const spoken = String(parsed.transcript || '').trim();
+      const label = spoken ? `🎤 "${spoken}"` : '🎤 Voice request';
+      if (userBubble && userBubble.textNode) userBubble.textNode.textContent = label;
+      if (userBubble && userBubble.sessionEntry) userBubble.sessionEntry.text = label;
+      if (spoken) {
+        promptHistory.push(spoken);
+        promptNavIndex = promptHistory.length;
+        effectiveUserText = spoken;
+      }
+    }
+
+    chatHistory.push({ role: 'user', parts: [{ text: effectiveUserText }] });
     chatHistory.push({ role: 'model', parts: [{ text: JSON.stringify(parsed) }] });
 
     const updates = parsed.planUpdates || {};
@@ -1942,7 +1932,6 @@ async function handleUserPrompt() {
       }
 
       if (rr.trains.length === 0) {
-        // Automatic 1-stop connecting fallback when no direct trains exist
         if (isoDate && !IS_LOCAL_DEV) {
           aiSendBtn.textContent = 'Checking 1-stop hubs...';
           const connRes = await fetchConnectingJourneys(fromCodes[0], toCodes[0], isoDate, suggestedHubs);
@@ -1985,11 +1974,63 @@ async function handleUserPrompt() {
       addChatBubble('err', `Details filled on the right, but RailRadar train search failed: ${rrErr.message}`);
     }
   } catch (err) {
+    if (isVoice && userBubble && userBubble.textNode) {
+      userBubble.textNode.textContent = '🎤 Voice request (failed)';
+      if (userBubble.sessionEntry) userBubble.sessionEntry.text = '🎤 Voice request (failed)';
+      saveChatSession();
+    }
     addChatBubble('err', `Gemini API Error: ${err.message}`);
   } finally {
     aiSendBtn.disabled = false;
+    aiMicBtn.disabled = false;
     aiSendBtn.textContent = 'Ask AI';
   }
+}
+
+async function handleUserPrompt() {
+  const geminiKey = IS_LOCAL_DEV ? getGeminiKey() : '';
+  if (IS_LOCAL_DEV && !geminiKey) {
+    apiKeyPanel.classList.remove('hidden');
+    geminiKeyInput.focus();
+    showToast('Paste your free Gemini API key first.', true);
+    return;
+  }
+  if (!IS_LOCAL_DEV && !getFamilyPasscode()) {
+    showPasscodeGate('Please enter your family passcode first.');
+    return;
+  }
+
+  const promptText = aiPromptInput.value.trim();
+  if (!promptText && !pendingImage) return;
+
+  if (promptText) {
+    promptHistory.push(promptText);
+    promptNavIndex = promptHistory.length;
+  }
+
+  const displayMsg = pendingImage
+    ? `${promptText || 'Read this ticket / timetable image'} [📷 ${pendingImage.name}]`
+    : promptText;
+
+  const userParts = [];
+  if (pendingImage) {
+    userParts.push({
+      inlineData: {
+        mimeType: pendingImage.mimeType,
+        data: pendingImage.base64
+      }
+    });
+  }
+  userParts.push({
+    text: promptText || 'Extract stations, date, train, class, and passenger details from this image and fill the form.'
+  });
+
+  aiPromptInput.value = '';
+  pendingImage = null;
+  aiImageAttachBar.classList.add('hidden');
+  aiImageInput.value = '';
+
+  await runGeminiAndHandleResponse(userParts, displayMsg, false);
 }
 
 // --- API Key Panel (Local Dev) / Lock Button (Vercel Hosted) ---
@@ -2086,54 +2127,197 @@ aiRemoveImgBtn.addEventListener('click', () => {
   aiImageAttachBar.classList.add('hidden');
 });
 
-// --- Voice Microphone Input ---
-aiMicBtn.addEventListener('click', () => {
+// --- High-Accuracy Voice Input (Gemini Direct Audio with Clean Fallback) ---
+function pickSupportedAudioMime() {
+  if (typeof MediaRecorder === 'undefined') return null;
+  const candidates = [
+    { recorder: 'audio/webm;codecs=opus', clean: 'audio/webm' },
+    { recorder: 'audio/webm', clean: 'audio/webm' },
+    { recorder: 'audio/mp4', clean: 'audio/mp4' },
+    { recorder: 'audio/ogg;codecs=opus', clean: 'audio/ogg' }
+  ];
+  for (const c of candidates) {
+    if (MediaRecorder.isTypeSupported(c.recorder)) return c;
+  }
+  return { recorder: '', clean: 'audio/webm' };
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = String(reader.result || '');
+      const idx = res.indexOf(',');
+      resolve(idx !== -1 ? res.slice(idx + 1) : '');
+    };
+    reader.onerror = () => reject(new Error('Failed to read recorded audio.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function cleanupMicStream() {
+  if (recordAutoStopTimer) {
+    clearTimeout(recordAutoStopTimer);
+    recordAutoStopTimer = null;
+  }
+  if (mediaStream) {
+    mediaStream.getTracks().forEach((t) => t.stop());
+    mediaStream = null;
+  }
+  micListening = false;
+  aiMicBtn.classList.remove('listening');
+  aiMicBtn.title = 'Click to speak trip in English, Hindi, or Hinglish';
+  aiPromptInput.placeholder = DEFAULT_PROMPT_PLACEHOLDER;
+}
+
+async function handleVoiceRecording(base64Audio, cleanMimeType) {
+  const userParts = [
+    {
+      inlineData: {
+        mimeType: cleanMimeType || 'audio/webm',
+        data: base64Audio
+      }
+    },
+    {
+      text: 'Listen carefully to this voice message in English, Hindi, or Hinglish. Put the exact spoken words into "transcript" (accurately recognizing Indian Railways station names, train numbers, dates, classes like 3A/3AC/SL/CC, quotas like Tatkal/ARP, and any saved Family Nicknames). Then extract all trip details and search trains as usual.'
+    }
+  ];
+
+  await runGeminiAndHandleResponse(userParts, '🎤 Transcribing your voice...', true);
+}
+
+function startFallbackSpeechRec() {
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRec) {
-    showToast('Voice recognition is not supported in this browser.', true);
-    return;
-  }
-
-  if (micListening && speechRec) {
-    speechRec.stop();
+    showToast('Voice input is not supported in this browser.', true);
     return;
   }
 
   speechRec = new SpeechRec();
   speechRec.lang = 'en-IN';
-  speechRec.continuous = false;
+  speechRec.continuous = true;
   speechRec.interimResults = true;
 
   speechRec.onstart = () => {
     micListening = true;
     aiMicBtn.classList.add('listening');
-    aiPromptInput.placeholder = 'Listening... speak your trip now';
+    aiPromptInput.placeholder = 'Listening... click mic again when done, then review & press Ask AI';
   };
 
   speechRec.onresult = (e) => {
-    let text = '';
+    const chunks = [];
     for (let i = 0; i < e.results.length; i++) {
-      text += e.results[i][0].transcript;
+      const part = String(e.results[i][0].transcript || '').trim();
+      if (part) chunks.push(part);
     }
-    aiPromptInput.value = text.trim();
+    aiPromptInput.value = chunks.join(' ').replace(/\s+/g, ' ').trim();
   };
 
   speechRec.onerror = () => {
     micListening = false;
     aiMicBtn.classList.remove('listening');
-    aiPromptInput.placeholder = 'e.g., from dhaulpur to mumbai for 26 jan 3ac nirmit bansal';
+    aiPromptInput.placeholder = DEFAULT_PROMPT_PLACEHOLDER;
   };
 
   speechRec.onend = () => {
     micListening = false;
     aiMicBtn.classList.remove('listening');
-    aiPromptInput.placeholder = 'e.g., from dhaulpur to mumbai for 26 jan 3ac nirmit bansal';
-    if (aiPromptInput.value.trim()) {
-      handleUserPrompt();
-    }
+    aiPromptInput.placeholder = DEFAULT_PROMPT_PLACEHOLDER;
+    aiPromptInput.focus();
   };
 
   speechRec.start();
+}
+
+aiMicBtn.addEventListener('click', async () => {
+  if (micListening) {
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      mediaRecorder.stop();
+    } else if (speechRec) {
+      speechRec.stop();
+    }
+    return;
+  }
+
+  if (IS_LOCAL_DEV && !getGeminiKey()) {
+    apiKeyPanel.classList.remove('hidden');
+    geminiKeyInput.focus();
+    showToast('Paste your free Gemini API key first.', true);
+    return;
+  }
+  if (!IS_LOCAL_DEV && !getFamilyPasscode()) {
+    showPasscodeGate('Please enter your family passcode first.');
+    return;
+  }
+
+  const picked = pickSupportedAudioMime();
+  if (!picked || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    startFallbackSpeechRec();
+    return;
+  }
+
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioChunks = [];
+    mediaRecorder = picked.recorder
+      ? new MediaRecorder(mediaStream, { mimeType: picked.recorder })
+      : new MediaRecorder(mediaStream);
+
+    mediaRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) audioChunks.push(ev.data);
+    };
+
+    mediaRecorder.onstop = async () => {
+      const chunks = audioChunks;
+      audioChunks = [];
+      const rawMime = (mediaRecorder && mediaRecorder.mimeType) || picked.clean || 'audio/webm';
+      const cleanMime = rawMime.split(';')[0].trim();
+      cleanupMicStream();
+
+      const blob = new Blob(chunks, { type: cleanMime });
+      if (blob.size < 1000) {
+        showToast('Recording too short — click mic, speak your trip, then click mic again.', true);
+        return;
+      }
+
+      try {
+        const base64 = await blobToBase64(blob);
+        if (!base64) {
+          showToast('Could not read voice recording. Please try again.', true);
+          return;
+        }
+        await handleVoiceRecording(base64, cleanMime);
+      } catch (err) {
+        showToast(err.message || 'Voice recording failed.', true);
+      }
+    };
+
+    mediaRecorder.onerror = () => {
+      cleanupMicStream();
+      showToast('Microphone recording error. Please try again.', true);
+    };
+
+    mediaRecorder.start();
+    micListening = true;
+    aiMicBtn.classList.add('listening');
+    aiMicBtn.title = 'Click again to stop recording & send';
+    aiPromptInput.placeholder = 'Recording... speak your trip, then click mic again to send';
+
+    recordAutoStopTimer = setTimeout(() => {
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        mediaRecorder.stop();
+      }
+    }, 25000);
+  } catch (err) {
+    cleanupMicStream();
+    const denied = err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError');
+    showToast(
+      denied
+        ? 'Microphone blocked — click the lock/tune icon in Chrome address bar and allow Microphone.'
+        : `Could not start microphone: ${err.message}`,
+      true
+    );
+  }
 });
 
 // --- Send & Up/Down Prompt History Recall ---
