@@ -4,7 +4,7 @@ const GIST_ID = (process.env.GIST_ID || '').trim();
 const GIST_TOKEN = (process.env.GIST_TOKEN || '').trim();
 const GMAIL_USER = (process.env.GMAIL_USER || '').trim();
 const GMAIL_APP_PASSWORD = (process.env.GMAIL_APP_PASSWORD || '').trim();
-const FAMILY_ALERT_EMAILS = (process.env.FAMILY_ALERT_EMAILS || '').trim();
+const FALLBACK_EMAILS = (process.env.FAMILY_ALERT_EMAILS || '').trim();
 const GIST_FILENAME = 'vande-trips.json';
 
 function toISTMs(isoDate, hhmm = '00:00') {
@@ -29,13 +29,16 @@ const mailer = nodemailer.createTransport({
   auth: { user: GMAIL_USER, pass: GMAIL_APP_PASSWORD }
 });
 
-async function sendEmail(subject, html) {
-  if (!GMAIL_USER || !GMAIL_APP_PASSWORD || !FAMILY_ALERT_EMAILS) {
-    throw new Error('Missing GMAIL_USER, GMAIL_APP_PASSWORD, or FAMILY_ALERT_EMAILS.');
+async function sendEmail(to, subject, html) {
+  if (!GMAIL_USER || !GMAIL_APP_PASSWORD) {
+    throw new Error('Missing GMAIL_USER or GMAIL_APP_PASSWORD in GitHub Secrets.');
+  }
+  if (!to) {
+    throw new Error('No recipient email provided.');
   }
   await mailer.sendMail({
     from: `"Vande Sister Rail Agent" <${GMAIL_USER}>`,
-    to: FAMILY_ALERT_EMAILS,
+    to,
     subject,
     html
   });
@@ -43,7 +46,7 @@ async function sendEmail(subject, html) {
 
 async function fetchLiveDelayMins(trainNo, originDate) {
   const baseUrl = (process.env.RAILRADAR_LIVE_URL || '').trim();
-  if (!baseUrl) return null; // Skips live delay checks cleanly until RailRadar URL is wired
+  if (!baseUrl) return null;
 
   const separator = baseUrl.includes('?') ? '&' : '?';
   const url = `${baseUrl}${separator}trainNo=${encodeURIComponent(trainNo)}&startDate=${encodeURIComponent(originDate)}`;
@@ -94,9 +97,11 @@ async function run() {
   const vault = await readVault();
   const activeCount = vault.trips.filter((t) => t.status === 'active').length;
 
-  // Optional one-click verification mode (used during manual test run in GitHub Actions)
+  // Manual 1-click verification mode from GitHub Actions
   if (process.env.SEND_TEST_EMAIL === 'true') {
+    const testRecipient = (process.env.TEST_EMAIL || FALLBACK_EMAILS || GMAIL_USER).trim();
     await sendEmail(
+      testRecipient,
       '[Vande Sister] Cloud Watchdog Test Successful',
       `<p>Your automatic Vande Sister Rail Watchdog is connected and working.</p>
        <ul>
@@ -104,7 +109,7 @@ async function run() {
          <li><strong>Checked At:</strong> ${fmtIST(Date.now())} IST</li>
        </ul>`
     );
-    console.log('Test email sent successfully.');
+    console.log(`Test email sent successfully to ${testRecipient}.`);
     return;
   }
 
@@ -113,6 +118,12 @@ async function run() {
 
   for (const trip of vault.trips) {
     if (trip.status !== 'active') continue;
+
+    const recipient = (trip.alertEmail || FALLBACK_EMAILS).trim();
+    if (!recipient) {
+      console.warn(`Skipping trip ${trip.id} (Train ${trip.trainNo}): no alertEmail set.`);
+      continue;
+    }
 
     const isShifted = Number(trip.boardingDayNumber) > 1;
     const shiftNote = isShifted
@@ -125,6 +136,7 @@ async function run() {
       const minsLeft = (arpOpenMs - now) / 60000;
       if (minsLeft > 0 && minsLeft <= 30) {
         await sendEmail(
+          recipient,
           `[ARP Alert] Train ${trip.trainNo} (${trip.from} -> ${trip.to}) opens at 8:00 AM IST`,
           `<p><strong>60-Day ARP booking opens in ~${Math.round(minsLeft)} minutes!</strong></p>
            ${shiftNote}
@@ -146,6 +158,7 @@ async function run() {
       const minsLeft = (tatkalOpenMs - now) / 60000;
       if (minsLeft > 0 && minsLeft <= 30) {
         await sendEmail(
+          recipient,
           `[Tatkal Alert] Train ${trip.trainNo} (${trip.travelClass}) opens at ${trip.tatkalTime} IST`,
           `<p><strong>Tatkal opens in ~${Math.round(minsLeft)} minutes!</strong></p>
            ${shiftNote}
@@ -165,7 +178,6 @@ async function run() {
     const originWakeMs = toISTMs(trip.originDate, '00:00');
     const boardingMs = toISTMs(trip.boardingDate, trip.boardingTime);
 
-    // Auto-complete trip 2 hours after scheduled boarding time
     if (now > boardingMs + 2 * 3600000) {
       trip.status = 'completed';
       dirty = true;
@@ -185,6 +197,7 @@ async function run() {
           const leaveHomeMs = revisedDepMs - (trip.leaveLeadMins || 45) * 60000;
 
           await sendEmail(
+            recipient,
             recovered
               ? `[On Time] Train ${trip.trainNo} recovered delay`
               : `[Delay Alert] Train ${trip.trainNo} running ${delayMins} min late`,

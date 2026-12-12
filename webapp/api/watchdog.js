@@ -11,6 +11,14 @@ function isValidPasscode(provided, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
+function normalizeEmails(input) {
+  return String(input || '')
+    .split(',')
+    .map((e) => e.trim())
+    .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+    .join(', ');
+}
+
 function addDaysISO(iso, deltaDays) {
   const [y, m, d] = String(iso).split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
@@ -18,7 +26,7 @@ function addDaysISO(iso, deltaDays) {
   return dt.toISOString().slice(0, 10);
 }
 
-function buildDualDateTrip(body) {
+function buildDualDateTrip(body, alertEmail) {
   const boardingDate = String(body.boardingDate || '').slice(0, 10);
   const boardingDayNumber = Math.max(1, Number(body.boardingDayNumber) || 1);
   const originDate = addDaysISO(boardingDate, -(boardingDayNumber - 1));
@@ -33,6 +41,7 @@ function buildDualDateTrip(body) {
     to: String(body.to || '').toUpperCase().trim(),
     travelClass,
     quota: String(body.quota || 'TATKAL').toUpperCase(), // 'ARP', 'TATKAL', or 'BOOKED'
+    alertEmail,
     boardingDate,
     boardingTime: String(body.boardingTime || '00:00').trim(), // HH:MM IST
     boardingDayNumber,
@@ -117,12 +126,24 @@ module.exports = async function handler(req, res) {
 
     if (req.method === 'POST') {
       const boardingDate = String(body.boardingDate || '').slice(0, 10);
+      const alertEmail = normalizeEmails(body.alertEmail || body.alertEmails);
+
       if (!body.trainNo || !/^\d{4}-\d{2}-\d{2}$/.test(boardingDate)) {
         return res.status(400).json({ error: { message: 'trainNo and valid YYYY-MM-DD boardingDate are required.' } });
       }
-      const trip = buildDualDateTrip(body);
+      if (!alertEmail) {
+        return res.status(400).json({ error: { message: 'A valid alertEmail is required to arm the watchdog.' } });
+      }
+
+      const trip = buildDualDateTrip(body, alertEmail);
       vault.trips = vault.trips.filter(
-        (t) => !(t.trainNo === trip.trainNo && t.boardingDate === trip.boardingDate && t.quota === trip.quota)
+        (t) =>
+          !(
+            t.trainNo === trip.trainNo &&
+            t.boardingDate === trip.boardingDate &&
+            t.quota === trip.quota &&
+            t.alertEmail === trip.alertEmail
+          )
       );
       vault.trips.unshift(trip);
       await writeVault(gistId, gistToken, vault);
