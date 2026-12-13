@@ -24,6 +24,34 @@ function fmtIST(ms) {
   }).format(new Date(ms));
 }
 
+function fmtDateOnly(iso) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || '--';
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  }).format(new Date(Date.UTC(y, m - 1, d)));
+}
+
+function getTatkalSlotInfo(tatkalTime) {
+  if (tatkalTime === '10:00') {
+    return {
+      label: 'Tatkal AC',
+      openLabel: '10:00 AM IST',
+      firstLabel: '09:00 AM IST',
+      secondLabel: '09:30 AM IST'
+    };
+  }
+  return {
+    label: 'Tatkal Sleeper / Non-AC',
+    openLabel: '11:00 AM IST',
+    firstLabel: '10:00 AM IST',
+    secondLabel: '10:30 AM IST'
+  };
+}
+
 function htmlToPlainText(html) {
   return String(html || '')
     .replace(/<li[^>]*>/gi, '\n- ')
@@ -90,7 +118,6 @@ async function fetchLiveDelayMins(trainNo, originDate, fromStation = '') {
   const inner = payload?.data || payload || {};
   const targetStn = String(fromStation || '').trim().toUpperCase();
 
-  // 1. Prefer delay at the user's boarding station if present in the live route array
   const stops = Array.isArray(inner.route)
     ? inner.route
     : Array.isArray(inner.stops)
@@ -119,7 +146,6 @@ async function fetchLiveDelayMins(trainNo, originDate, fromStation = '') {
     }
   }
 
-  // 2. Fall back to the train's current overall delay
   const candidates = [
     inner.delayMinutes,
     inner.delayMins,
@@ -204,48 +230,126 @@ async function run() {
 
     const isShifted = Number(trip.boardingDayNumber) > 1;
     const shiftNote = isShifted
-      ? `<p style="color:#b45309;"><strong>Date-Shift Notice (Day-${trip.boardingDayNumber} Train):</strong> You board at ${trip.from} on <strong>${trip.boardingDate}</strong>, so this train starts from its origin on <strong>${trip.originDate}</strong>. All IRCTC booking windows and live tracking follow ${trip.originDate}.</p>`
+      ? `<p style="color:#b45309;"><strong>Date-Shift Notice (Day-${trip.boardingDayNumber} Train):</strong> You board at ${trip.from} on <strong>${fmtDateOnly(trip.boardingDate)}</strong>, so this train starts from its origin on <strong>${fmtDateOnly(trip.originDate)}</strong>. All IRCTC booking windows and live tracking follow ${fmtDateOnly(trip.originDate)}.</p>`
       : '';
 
-    // 1. 60-Day ARP Reminder (within 30 mins before 08:00 IST on originDate - 60 days)
-    if (trip.quota === 'ARP' && !trip.arpAlertSent) {
-      const arpOpenMs = toISTMs(trip.arpDate, '08:00');
-      const minsLeft = (arpOpenMs - now) / 60000;
-      if (minsLeft > 0 && minsLeft <= 30) {
+    const arpOpenMs = toISTMs(trip.arpDate, '08:00');
+    const arpMinsLeft = (arpOpenMs - now) / 60000;
+    const tatkalOpenMs = toISTMs(trip.tatkalDate, trip.tatkalTime);
+    const tatkalMinsLeft = (tatkalOpenMs - now) / 60000;
+    const tatkalSlot = getTatkalSlotInfo(trip.tatkalTime);
+
+    const inLiveBookingWindow =
+      (trip.quota === 'ARP' && arpMinsLeft > 0 && arpMinsLeft <= 62) ||
+      (trip.quota === 'TATKAL' && tatkalMinsLeft > 0 && tatkalMinsLeft <= 62);
+
+    // 0. One-Time "Alert Armed" Confirmation Email (proves email & vault work immediately)
+    if (!trip.confirmationSent) {
+      if (inLiveBookingWindow) {
+        // Already inside the actual booking alert window — skip confirmation to avoid double email
+        trip.confirmationSent = true;
+        dirty = true;
+      } else {
+        let scheduleSummary = `<li><strong>Alert Type:</strong> Travel-Day Delay &amp; Leave-Home Monitor (starts ${fmtDateOnly(trip.originDate)})</li>`;
+        if (trip.quota === 'ARP') {
+          scheduleSummary = `
+            <li><strong>Alert Type:</strong> 60-Day ARP Booking + Travel-Day Delay</li>
+            <li><strong>ARP Booking Opens:</strong> ${fmtDateOnly(trip.arpDate)} at 08:00 AM IST</li>
+            <li><strong>1st Email Alert:</strong> ${fmtDateOnly(trip.arpDate)} at 07:00 AM IST</li>
+            <li><strong>2nd Email Alert:</strong> ${fmtDateOnly(trip.arpDate)} at 07:30 AM IST</li>`;
+        } else if (trip.quota === 'TATKAL') {
+          scheduleSummary = `
+            <li><strong>Alert Type:</strong> ${tatkalSlot.label} Booking + Travel-Day Delay</li>
+            <li><strong>Tatkal Booking Opens:</strong> ${fmtDateOnly(trip.tatkalDate)} at ${tatkalSlot.openLabel}</li>
+            <li><strong>1st Email Alert:</strong> ${fmtDateOnly(trip.tatkalDate)} at ${tatkalSlot.firstLabel}</li>
+            <li><strong>2nd Email Alert:</strong> ${fmtDateOnly(trip.tatkalDate)} at ${tatkalSlot.secondLabel}</li>`;
+        }
+
         await sendEmail(
           recipient,
-          `[ARP Alert] Train ${trip.trainNo} (${trip.from} -> ${trip.to}) opens at 8:00 AM IST`,
-          `<p><strong>60-Day ARP booking opens in ~${Math.round(minsLeft)} minutes!</strong></p>
+          `[Alert Armed] Train ${trip.trainNo} (${trip.from} -> ${trip.to}) · ${trip.quota} Watchdog Active`,
+          `<p><strong>Your Vande Sister Cloud Watchdog alert is confirmed and active.</strong></p>
            ${shiftNote}
            <ul>
-             <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName} (${trip.travelClass})</li>
-             <li><strong>Boarding:</strong> ${trip.from} on ${trip.boardingDate} (Day ${trip.boardingDayNumber})</li>
-             <li><strong>Train Origin Date:</strong> ${trip.originDate}</li>
+             <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName || ''} (${trip.travelClass})</li>
+             <li><strong>Route &amp; Boarding:</strong> ${trip.from} → ${trip.to} on ${fmtDateOnly(trip.boardingDate)} (${trip.boardingTime || '08:00'} IST)</li>
+             <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)}</li>
+             ${scheduleSummary}
            </ul>
-           <p>Open Chrome, verify your IRCTC login session, and confirm Vande Sister shows Extension Connected.</p>`
+           <p>You can disarm this alert anytime from the Active Cloud Alerts panel on Vande Sister.</p>`
         );
+        trip.confirmationSent = true;
+        dirty = true;
+      }
+    }
+
+    // 1. 60-Day ARP 2-Stage Reminders: 1st at 07:00 AM IST, 2nd at 07:30 AM IST (opens 08:00 AM IST)
+    if (trip.quota === 'ARP' && !trip.arpAlertSent) {
+      if (!trip.arpAlert1Sent && arpMinsLeft <= 62 && arpMinsLeft > 32) {
+        await sendEmail(
+          recipient,
+          `[ARP 1st Alert — 7:00 AM] Train ${trip.trainNo} (${trip.from} -> ${trip.to}) opens at 8:00 AM IST`,
+          `<p><strong>60-Day ARP booking opens in ~${Math.round(arpMinsLeft)} minutes (08:00 AM IST)!</strong></p>
+           ${shiftNote}
+           <ul>
+             <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName || ''} (${trip.travelClass})</li>
+             <li><strong>Boarding:</strong> ${trip.from} on ${fmtDateOnly(trip.boardingDate)} (Day ${trip.boardingDayNumber})</li>
+             <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)}</li>
+           </ul>
+           <p>Get ready now: check your IRCTC login, Aadhaar authentication, and Vande Sister extension connection. A final reminder will arrive at 7:30 AM IST.</p>`
+        );
+        trip.arpAlert1Sent = true;
+        dirty = true;
+      } else if (!trip.arpAlert2Sent && arpMinsLeft <= 32 && arpMinsLeft > 0) {
+        await sendEmail(
+          recipient,
+          `[ARP Final Alert — 7:30 AM] Train ${trip.trainNo} (${trip.from} -> ${trip.to}) opens in ~${Math.round(arpMinsLeft)} mins!`,
+          `<p><strong>Final Call: 60-Day ARP booking opens in ~${Math.round(arpMinsLeft)} minutes (08:00 AM IST)!</strong></p>
+           ${shiftNote}
+           <ul>
+             <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName || ''} (${trip.travelClass})</li>
+             <li><strong>Boarding:</strong> ${trip.from} on ${fmtDateOnly(trip.boardingDate)} (Day ${trip.boardingDayNumber})</li>
+             <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)}</li>
+           </ul>
+           <p>Open Chrome, verify your IRCTC session, and arm Vande Sister now so you are ready for 08:00 AM sharp.</p>`
+        );
+        trip.arpAlert2Sent = true;
         trip.arpAlertSent = true;
         dirty = true;
       }
     }
 
-    // 2. Tatkal Reminder (within 30 mins before 10:00/11:00 IST on originDate - 1 day)
+    // 2. Tatkal 2-Stage Reminders: AC at 09:00 & 09:30 AM IST; Sleeper/Non-AC at 10:00 & 10:30 AM IST
     if (trip.quota === 'TATKAL' && !trip.tatkalAlertSent) {
-      const tatkalOpenMs = toISTMs(trip.tatkalDate, trip.tatkalTime);
-      const minsLeft = (tatkalOpenMs - now) / 60000;
-      if (minsLeft > 0 && minsLeft <= 30) {
+      if (!trip.tatkalAlert1Sent && tatkalMinsLeft <= 62 && tatkalMinsLeft > 32) {
         await sendEmail(
           recipient,
-          `[Tatkal Alert] Train ${trip.trainNo} (${trip.travelClass}) opens at ${trip.tatkalTime} IST`,
-          `<p><strong>Tatkal opens in ~${Math.round(minsLeft)} minutes!</strong></p>
+          `[${tatkalSlot.label} 1st Alert — ${tatkalSlot.firstLabel}] Train ${trip.trainNo} (${trip.travelClass}) opens at ${tatkalSlot.openLabel}`,
+          `<p><strong>${tatkalSlot.label} booking opens in ~${Math.round(tatkalMinsLeft)} minutes (${tatkalSlot.openLabel})!</strong></p>
            ${shiftNote}
            <ul>
-             <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName} (${trip.travelClass})</li>
-             <li><strong>Boarding:</strong> ${trip.from} on ${trip.boardingDate} (Day ${trip.boardingDayNumber})</li>
-             <li><strong>Train Origin Date:</strong> ${trip.originDate} (Tatkal date: ${trip.tatkalDate})</li>
+             <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName || ''} (${trip.travelClass})</li>
+             <li><strong>Boarding:</strong> ${trip.from} on ${fmtDateOnly(trip.boardingDate)} (Day ${trip.boardingDayNumber})</li>
+             <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)} (Tatkal Date: ${fmtDateOnly(trip.tatkalDate)})</li>
            </ul>
-           <p>Open Vande Sister and log in to IRCTC now so you are ready before the window opens.</p>`
+           <p>Check your IRCTC account, payment balance, and Vande Sister form now. A final reminder will arrive at ${tatkalSlot.secondLabel}.</p>`
         );
+        trip.tatkalAlert1Sent = true;
+        dirty = true;
+      } else if (!trip.tatkalAlert2Sent && tatkalMinsLeft <= 32 && tatkalMinsLeft > 0) {
+        await sendEmail(
+          recipient,
+          `[${tatkalSlot.label} Final Alert — ${tatkalSlot.secondLabel}] Train ${trip.trainNo} (${trip.travelClass}) opens in ~${Math.round(tatkalMinsLeft)} mins!`,
+          `<p><strong>Final Call: ${tatkalSlot.label} opens in ~${Math.round(tatkalMinsLeft)} minutes (${tatkalSlot.openLabel})!</strong></p>
+           ${shiftNote}
+           <ul>
+             <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName || ''} (${trip.travelClass})</li>
+             <li><strong>Boarding:</strong> ${trip.from} on ${fmtDateOnly(trip.boardingDate)} (Day ${trip.boardingDayNumber})</li>
+             <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)} (Tatkal Date: ${fmtDateOnly(trip.tatkalDate)})</li>
+           </ul>
+           <p>Open Vande Sister and log in to IRCTC now so you are ready before ${tatkalSlot.openLabel}.</p>`
+        );
+        trip.tatkalAlert2Sent = true;
         trip.tatkalAlertSent = true;
         dirty = true;
       }
@@ -278,7 +382,7 @@ async function run() {
             recovered
               ? `[On Time] Train ${trip.trainNo} recovered delay`
               : `[Delay Alert] Train ${trip.trainNo} running ${delayMins} min late`,
-            `<p><strong>Live status for Train ${trip.trainNo} (originated ${trip.originDate}):</strong></p>
+            `<p><strong>Live status for Train ${trip.trainNo} (originated ${fmtDateOnly(trip.originDate)}):</strong></p>
              <ul>
                <li><strong>Current Delay:</strong> ${delayMins} minutes</li>
                <li><strong>Revised Departure at ${trip.from}:</strong> ${fmtIST(revisedDepMs)}</li>
