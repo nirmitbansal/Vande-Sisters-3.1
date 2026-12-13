@@ -20,7 +20,7 @@ function fmtIST(ms) {
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: true
+    hour12: false
   }).format(new Date(ms));
 }
 
@@ -39,16 +39,16 @@ function getTatkalSlotInfo(tatkalTime) {
   if (tatkalTime === '10:00') {
     return {
       label: 'Tatkal AC',
-      openLabel: '10:00 AM IST',
-      firstLabel: '09:00 AM IST',
-      secondLabel: '09:30 AM IST'
+      openLabel: '10:00 IST',
+      firstLabel: '09:00 IST',
+      secondLabel: '09:30 IST'
     };
   }
   return {
     label: 'Tatkal Sleeper / Non-AC',
-    openLabel: '11:00 AM IST',
-    firstLabel: '10:00 AM IST',
-    secondLabel: '10:30 AM IST'
+    openLabel: '11:00 IST',
+    firstLabel: '10:00 IST',
+    secondLabel: '10:30 IST'
   };
 }
 
@@ -243,10 +243,9 @@ async function run() {
       (trip.quota === 'ARP' && arpMinsLeft > 0 && arpMinsLeft <= 62) ||
       (trip.quota === 'TATKAL' && tatkalMinsLeft > 0 && tatkalMinsLeft <= 62);
 
-    // 0. One-Time "Alert Armed" Confirmation Email (proves email & vault work immediately)
+    // 0. One-Time "Alert Armed" Confirmation Email
     if (!trip.confirmationSent) {
       if (inLiveBookingWindow) {
-        // Already inside the actual booking alert window — skip confirmation to avoid double email
         trip.confirmationSent = true;
         dirty = true;
       } else {
@@ -254,9 +253,9 @@ async function run() {
         if (trip.quota === 'ARP') {
           scheduleSummary = `
             <li><strong>Alert Type:</strong> 60-Day ARP Booking + Travel-Day Delay</li>
-            <li><strong>ARP Booking Opens:</strong> ${fmtDateOnly(trip.arpDate)} at 08:00 AM IST</li>
-            <li><strong>1st Email Alert:</strong> ${fmtDateOnly(trip.arpDate)} at 07:00 AM IST</li>
-            <li><strong>2nd Email Alert:</strong> ${fmtDateOnly(trip.arpDate)} at 07:30 AM IST</li>`;
+            <li><strong>ARP Booking Opens:</strong> ${fmtDateOnly(trip.arpDate)} at 08:00 IST</li>
+            <li><strong>1st Email Alert:</strong> ${fmtDateOnly(trip.arpDate)} at 07:00 IST</li>
+            <li><strong>2nd Email Alert:</strong> ${fmtDateOnly(trip.arpDate)} at 07:30 IST</li>`;
         } else if (trip.quota === 'TATKAL') {
           scheduleSummary = `
             <li><strong>Alert Type:</strong> ${tatkalSlot.label} Booking + Travel-Day Delay</li>
@@ -272,7 +271,7 @@ async function run() {
            ${shiftNote}
            <ul>
              <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName || ''} (${trip.travelClass})</li>
-             <li><strong>Route &amp; Boarding:</strong> ${trip.from} → ${trip.to} on ${fmtDateOnly(trip.boardingDate)} (${trip.boardingTime || '08:00'} IST)</li>
+             <li><strong>Route &amp; Boarding:</strong> ${trip.from} → ${trip.to} on ${fmtDateOnly(trip.boardingDate)} (${trip.boardingTime || '00:00'} IST)</li>
              <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)}</li>
              ${scheduleSummary}
            </ul>
@@ -283,35 +282,35 @@ async function run() {
       }
     }
 
-    // 1. 60-Day ARP 2-Stage Reminders: 1st at 07:00 AM IST, 2nd at 07:30 AM IST (opens 08:00 AM IST)
+    // 1. 60-Day ARP 2-Stage Reminders: 1st at 07:00 IST, 2nd at 07:30 IST (opens 08:00 IST)
     if (trip.quota === 'ARP' && !trip.arpAlertSent) {
       if (!trip.arpAlert1Sent && arpMinsLeft <= 62 && arpMinsLeft > 32) {
         await sendEmail(
           recipient,
-          `[ARP 1st Alert — 7:00 AM] Train ${trip.trainNo} (${trip.from} -> ${trip.to}) opens at 8:00 AM IST`,
-          `<p><strong>60-Day ARP booking opens in ~${Math.round(arpMinsLeft)} minutes (08:00 AM IST)!</strong></p>
+          `[ARP 1st Alert — 07:00 IST] Train ${trip.trainNo} (${trip.from} -> ${trip.to}) opens at 08:00 IST`,
+          `<p><strong>60-Day ARP booking opens in ~${Math.round(arpMinsLeft)} minutes (08:00 IST)!</strong></p>
            ${shiftNote}
            <ul>
              <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName || ''} (${trip.travelClass})</li>
              <li><strong>Boarding:</strong> ${trip.from} on ${fmtDateOnly(trip.boardingDate)} (Day ${trip.boardingDayNumber})</li>
              <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)}</li>
            </ul>
-           <p>Get ready now: check your IRCTC login, Aadhaar authentication, and Vande Sister extension connection. A final reminder will arrive at 7:30 AM IST.</p>`
+           <p>Get ready now: check your IRCTC login, Aadhaar authentication, and Vande Sister extension connection. A final reminder will arrive at 07:30 IST.</p>`
         );
         trip.arpAlert1Sent = true;
         dirty = true;
       } else if (!trip.arpAlert2Sent && arpMinsLeft <= 32 && arpMinsLeft > 0) {
         await sendEmail(
           recipient,
-          `[ARP Final Alert — 7:30 AM] Train ${trip.trainNo} (${trip.from} -> ${trip.to}) opens in ~${Math.round(arpMinsLeft)} mins!`,
-          `<p><strong>Final Call: 60-Day ARP booking opens in ~${Math.round(arpMinsLeft)} minutes (08:00 AM IST)!</strong></p>
+          `[ARP Final Alert — 07:30 IST] Train ${trip.trainNo} (${trip.from} -> ${trip.to}) opens in ~${Math.round(arpMinsLeft)} mins!`,
+          `<p><strong>Final Call: 60-Day ARP booking opens in ~${Math.round(arpMinsLeft)} minutes (08:00 IST)!</strong></p>
            ${shiftNote}
            <ul>
              <li><strong>Train:</strong> ${trip.trainNo} ${trip.trainName || ''} (${trip.travelClass})</li>
              <li><strong>Boarding:</strong> ${trip.from} on ${fmtDateOnly(trip.boardingDate)} (Day ${trip.boardingDayNumber})</li>
              <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)}</li>
            </ul>
-           <p>Open Chrome, verify your IRCTC session, and arm Vande Sister now so you are ready for 08:00 AM sharp.</p>`
+           <p>Open Chrome, verify your IRCTC session, and arm Vande Sister now so you are ready for 08:00 IST sharp.</p>`
         );
         trip.arpAlert2Sent = true;
         trip.arpAlertSent = true;
@@ -319,7 +318,7 @@ async function run() {
       }
     }
 
-    // 2. Tatkal 2-Stage Reminders: AC at 09:00 & 09:30 AM IST; Sleeper/Non-AC at 10:00 & 10:30 AM IST
+    // 2. Tatkal 2-Stage Reminders: AC at 09:00 & 09:30 IST; Sleeper/Non-AC at 10:00 & 10:30 IST
     if (trip.quota === 'TATKAL' && !trip.tatkalAlertSent) {
       if (!trip.tatkalAlert1Sent && tatkalMinsLeft <= 62 && tatkalMinsLeft > 32) {
         await sendEmail(
@@ -385,8 +384,8 @@ async function run() {
             `<p><strong>Live status for Train ${trip.trainNo} (originated ${fmtDateOnly(trip.originDate)}):</strong></p>
              <ul>
                <li><strong>Current Delay:</strong> ${delayMins} minutes</li>
-               <li><strong>Revised Departure at ${trip.from}:</strong> ${fmtIST(revisedDepMs)}</li>
-               <li><strong>Suggested Time to Leave Home:</strong> ${fmtIST(leaveHomeMs)}</li>
+               <li><strong>Revised Departure at ${trip.from}:</strong> ${fmtIST(revisedDepMs)} IST</li>
+               <li><strong>Suggested Time to Leave Home:</strong> ${fmtIST(leaveHomeMs)} IST</li>
              </ul>`
           );
           trip.lastAlertedDelayMins = delayMins;

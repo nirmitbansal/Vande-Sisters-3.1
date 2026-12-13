@@ -1,5 +1,6 @@
 (function initVandeWatchdogUI() {
   const WATCHDOG_EMAIL_STORAGE = 'vande_watchdog_email_v31';
+  const TRAIN_META_CACHE_STORAGE = 'vande_watchdog_train_meta_v31';
   const FAMILY_PASSCODE_STORAGE = 'vande_family_passcode_v31';
   const AC_CLASSES = new Set(['1A', '2A', '3A', '3E', 'CC', 'EC', 'EV']);
   const IS_LOCAL_DEV =
@@ -9,10 +10,24 @@
   let selectedTrainMeta = {
     trainNumber: '',
     trainName: '',
+    fromStation: '',
     depTime: '',
     boardingDayNumber: 1
   };
   let activeCloudTrips = [];
+
+  function getTodayIstIso() {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year').value;
+    const m = parts.find((p) => p.type === 'month').value;
+    const d = parts.find((p) => p.type === 'day').value;
+    return `${y}-${m}-${d}`;
+  }
 
   function addDaysISO(iso, deltaDays) {
     if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
@@ -34,6 +49,26 @@
     }).format(dt);
   }
 
+  function normalize24HourTime(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    let hh = NaN;
+    let mm = NaN;
+    const colon = s.match(/^(\d{1,2}):(\d{1,2})$/);
+    if (colon) {
+      hh = parseInt(colon[1], 10);
+      mm = parseInt(colon[2], 10);
+    } else if (/^\d{3,4}$/.test(s)) {
+      const padded = s.padStart(4, '0');
+      hh = parseInt(padded.slice(0, 2), 10);
+      mm = parseInt(padded.slice(2, 4), 10);
+    }
+    if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+      return '';
+    }
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  }
+
   function isOutsideArpWindow(arpDateIso) {
     if (!arpDateIso || !/^\d{4}-\d{2}-\d{2}$/.test(arpDateIso)) return false;
     const arpOpenMs = Date.parse(`${arpDateIso}T08:00:00+05:30`);
@@ -41,7 +76,7 @@
   }
 
   function getTatkalAlertSlotLabel(tatkalTime) {
-    return tatkalTime === '10:00' ? '09:00 & 09:30 AM IST' : '10:00 & 10:30 AM IST';
+    return tatkalTime === '10:00' ? '09:00 & 09:30 IST' : '10:00 & 10:30 IST';
   }
 
   function computeDualDate(boardingIso, boardingDayNumber, travelClass) {
@@ -50,6 +85,9 @@
     const cls = String(travelClass || '3A').toUpperCase();
     const isAC = AC_CLASSES.has(cls);
     const arpDate = addDaysISO(originDate, -60);
+    const todayIst = getTodayIstIso();
+    const tomorrowIst = addDaysISO(todayIst, 1);
+
     return {
       boardingDate: boardingIso,
       boardingDayNumber: dayNum,
@@ -58,8 +96,95 @@
       arpDate,
       isOutsideArp: isOutsideArpWindow(arpDate),
       tatkalDate: addDaysISO(originDate, -1),
-      tatkalTime: isAC ? '10:00' : '11:00'
+      tatkalTime: isAC ? '10:00' : '11:00',
+      isTatkalWindow: originDate === tomorrowIst
     };
+  }
+
+  function readTrainMetaCache() {
+    try {
+      const raw = localStorage.getItem(TRAIN_META_CACHE_STORAGE);
+      return raw ? JSON.parse(raw) : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function writeTrainMetaCache(trainNumber, fromStation, meta) {
+    const tr = String(trainNumber || '').trim();
+    if (!tr) return;
+    try {
+      const map = readTrainMetaCache();
+      const entry = {
+        trainNumber: tr,
+        trainName: String(meta.trainName || ''),
+        fromStation: String(fromStation || '').trim().toUpperCase(),
+        depTime: normalize24HourTime(meta.depTime),
+        boardingDayNumber: Math.max(1, Number(meta.boardingDayNumber) || 1),
+        savedAt: Date.now()
+      };
+      map[tr] = entry;
+      if (entry.fromStation) map[`${tr}|${entry.fromStation}`] = entry;
+      const keys = Object.keys(map);
+      if (keys.length > 60) {
+        keys.sort((a, b) => (map[a].savedAt || 0) - (map[b].savedAt || 0));
+        for (const k of keys.slice(0, keys.length - 60)) delete map[k];
+      }
+      localStorage.setItem(TRAIN_META_CACHE_STORAGE, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  function lookupTrainMeta(trainNumber, fromStation) {
+    const tr = String(trainNumber || '').trim();
+    const from = String(fromStation || '').trim().toUpperCase();
+    if (!tr) return null;
+
+    const map = readTrainMetaCache();
+    if (from && map[`${tr}|${from}`]) return map[`${tr}|${from}`];
+    if (map[tr]) return map[tr];
+
+    const cloudMatch = activeCloudTrips.find(
+      (t) =>
+        String(t.trainNo || '').trim() === tr &&
+        (!from || String(t.from || '').trim().toUpperCase() === from)
+    );
+    if (cloudMatch) {
+      return {
+        trainNumber: tr,
+        trainName: cloudMatch.trainName || '',
+        fromStation: cloudMatch.from || from,
+        depTime: normalize24HourTime(cloudMatch.boardingTime),
+        boardingDayNumber: Math.max(1, Number(cloudMatch.boardingDayNumber) || 1)
+      };
+    }
+    return null;
+  }
+
+  function syncMetaFromFormTrain() {
+    const tr = (document.getElementById('trainInput')?.value || '').trim();
+    const from = (document.getElementById('fromInput')?.value || '').trim().toUpperCase();
+    const timeInp = document.getElementById('wdBoardingTimeInput');
+    const daySel = document.getElementById('wdBoardingDaySelect');
+    if (!timeInp || !daySel) return;
+
+    const cached = lookupTrainMeta(tr, from);
+    if (cached) {
+      selectedTrainMeta = { ...cached };
+      if (cached.depTime) timeInp.value = cached.depTime;
+      daySel.value = String(Math.min(4, cached.boardingDayNumber || 1));
+      renderDualDateCard();
+    } else if (selectedTrainMeta.trainNumber && selectedTrainMeta.trainNumber !== tr) {
+      selectedTrainMeta = {
+        trainNumber: tr,
+        trainName: '',
+        fromStation: from,
+        depTime: '',
+        boardingDayNumber: 1
+      };
+      timeInp.value = '';
+      daySel.value = '1';
+      renderDualDateCard();
+    }
   }
 
   function getSavedEmail() {
@@ -105,6 +230,11 @@
           grid-template-columns: 1fr;
         }
       }
+      #wdBoardingTimeInput {
+        font-family: var(--font-mono);
+        font-weight: 700;
+        letter-spacing: 0.05em;
+      }
       .wd-dual-box {
         border-radius: 11px;
         padding: 11px 12px;
@@ -133,13 +263,12 @@
       }
       .wd-dual-grid {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
         gap: 8px;
         margin-top: 8px;
         font-family: var(--font-mono);
         font-size: 11px;
       }
-      @media (max-width: 520px) { .wd-dual-grid { grid-template-columns: 1fr; } }
       .wd-dual-pill {
         background: rgba(4, 10, 24, 0.48);
         border: 1px solid rgba(255, 255, 255, 0.16);
@@ -165,6 +294,11 @@
         color: #a7f3d0;
         font-size: 11px;
         font-weight: 600;
+      }
+      .wd-open-note {
+        margin-top: 6px;
+        font-size: 11.5px;
+        color: #cbd5e1;
       }
       .wd-alerts-head {
         display: flex;
@@ -304,8 +438,15 @@
 
       <div class="wd-row-2col">
         <div class="field">
-          <label for="wdBoardingTimeInput">Dep. Time (IST)</label>
-          <input id="wdBoardingTimeInput" type="time" value="08:00" />
+          <label for="wdBoardingTimeInput">Dep. Time (24-hr IST)</label>
+          <input
+            id="wdBoardingTimeInput"
+            type="text"
+            inputmode="numeric"
+            maxlength="5"
+            placeholder="HH:MM (e.g. 14:00)"
+            autocomplete="off"
+          />
         </div>
         <div class="field">
           <label for="wdLeadMinsSelect">Leave Home</label>
@@ -318,7 +459,7 @@
         </div>
       </div>
 
-      <div id="wdDualDateBox" class="wd-dual-box">Select a journey date to calculate exact ARP &amp; Tatkal windows.</div>
+      <div id="wdDualDateBox" class="wd-dual-box">Select a journey date to calculate exact booking windows.</div>
 
       <div class="wd-row-full">
         <div class="field">
@@ -332,7 +473,7 @@
           <label for="wdAlertTypeSelect">Watchdog Alert Type</label>
           <select id="wdAlertTypeSelect">
             <option value="AUTO">Auto (Outside-ARP → ARP, else Quota)</option>
-            <option value="ARP">60-Day ARP (07:00 &amp; 07:30 AM) + Delay</option>
+            <option value="ARP">60-Day ARP (07:00 &amp; 07:30 IST) + Delay</option>
             <option value="TATKAL">Tatkal (09:00/09:30 AC · 10:00/10:30 SL) + Delay</option>
             <option value="BOOKED">Booked (Travel-Day Delay Only)</option>
           </select>
@@ -355,21 +496,59 @@
     emailInp.value = getSavedEmail();
     emailInp.addEventListener('change', () => saveEmail(emailInp.value));
 
-    ['dateInput', 'classSelect', 'quotaSelect', 'modeSelect', 'fromInput', 'trainInput', 'wdBoardingDaySelect'].forEach(
-      (id) => {
-        const el = document.getElementById(id);
-        if (el) {
-          el.addEventListener('input', renderDualDateCard);
-          el.addEventListener('change', renderDualDateCard);
+    const timeInp = document.getElementById('wdBoardingTimeInput');
+    timeInp.addEventListener('blur', () => {
+      const raw = timeInp.value.trim();
+      if (!raw) return;
+      const norm = normalize24HourTime(raw);
+      if (norm) {
+        timeInp.value = norm;
+        const tr = (document.getElementById('trainInput')?.value || '').trim();
+        const from = (document.getElementById('fromInput')?.value || '').trim().toUpperCase();
+        if (tr) {
+          writeTrainMetaCache(tr, from, {
+            trainName: selectedTrainMeta.trainNumber === tr ? selectedTrainMeta.trainName : '',
+            depTime: norm,
+            boardingDayNumber: Number(document.getElementById('wdBoardingDaySelect')?.value || 1)
+          });
         }
+      } else if (typeof showToast === 'function') {
+        showToast('Use 24-hr HH:MM format for Dep. Time (e.g. 00:18 or 14:00).', true);
       }
-    );
+    });
+
+    ['trainInput', 'fromInput'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('change', syncMetaFromFormTrain);
+        el.addEventListener('input', syncMetaFromFormTrain);
+      }
+    });
+
+    [
+      'dateInput',
+      'classSelect',
+      'quotaSelect',
+      'modeSelect',
+      'fromInput',
+      'trainInput',
+      'wdBoardingDaySelect',
+      'wdAlertTypeSelect'
+    ].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('input', renderDualDateCard);
+        el.addEventListener('change', renderDualDateCard);
+      }
+    });
 
     document.getElementById('wdArmCloudBtn').addEventListener('click', armCurrentFormTrip);
     document.getElementById('wdRefreshBtn').addEventListener('click', () => refreshCloudTrips(true));
 
+    syncMetaFromFormTrain();
     renderDualDateCard();
     refreshCloudTrips(false);
+    setTimeout(syncMetaFromFormTrain, 600);
   }
 
   function renderDualDateCard() {
@@ -378,22 +557,32 @@
 
     const dateEl = document.getElementById('dateInput');
     const classEl = document.getElementById('classSelect');
+    const quotaEl = document.getElementById('quotaSelect');
+    const modeEl = document.getElementById('modeSelect');
+    const alertTypeEl = document.getElementById('wdAlertTypeSelect');
     const fromEl = document.getElementById('fromInput');
     const dayEl = document.getElementById('wdBoardingDaySelect');
 
     const boardingIso = (dateEl && dateEl.value) || '';
     const travelClass = (classEl && classEl.value) || '3A';
+    const formQuota = ((quotaEl && quotaEl.value) || 'GENERAL').toUpperCase();
+    const formMode = ((modeEl && modeEl.value) || 'NORMAL').toUpperCase();
+    const alertType = ((alertTypeEl && alertTypeEl.value) || 'AUTO').toUpperCase();
     const fromCode = ((fromEl && fromEl.value) || 'your station').trim().toUpperCase() || 'your station';
     const dayNum = Number((dayEl && dayEl.value) || 1);
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(boardingIso)) {
       box.className = 'wd-dual-box';
-      box.textContent = 'Select a journey date to calculate exact IRCTC 60-Day ARP & Tatkal windows.';
+      box.textContent = 'Select a journey date to calculate exact IRCTC booking windows.';
       return;
     }
 
     const d = computeDualDate(boardingIso, dayNum, travelClass);
     box.className = d.isShifted ? 'wd-dual-box shifted' : 'wd-dual-box';
+
+    const showArpPill = d.isOutsideArp || formMode === 'ARP' || alertType === 'ARP';
+    const showTatkalPill =
+      d.isTatkalWindow || formQuota.includes('TATKAL') || alertType === 'TATKAL';
 
     const headerHtml = d.isShifted
       ? `<div class="wd-dual-title">
@@ -406,20 +595,29 @@
            <span style="font-family:var(--font-mono); font-size:11px; color:#93c5fd;">Origin: ${formatPrettyISO(d.originDate)}</span>
          </div>`;
 
+    const pills = [];
+    if (showArpPill) {
+      pills.push(
+        `<div class="wd-dual-pill"><strong>60-Day ARP (Alerts 07:00 &amp; 07:30 IST)</strong>${formatPrettyISO(d.arpDate)} · 08:00 IST</div>`
+      );
+    }
+    if (showTatkalPill) {
+      const tatkalSlots = getTatkalAlertSlotLabel(d.tatkalTime);
+      pills.push(
+        `<div class="wd-dual-pill"><strong>Tatkal ${travelClass} (Alerts ${tatkalSlots})</strong>${formatPrettyISO(d.tatkalDate)} · ${d.tatkalTime} IST</div>`
+      );
+    }
+
+    const pillsHtml =
+      pills.length > 0
+        ? `<div class="wd-dual-grid">${pills.join('')}</div>`
+        : `<div class="wd-open-note">Standard booking is open (within 60-day ARP). Auto Watchdog will monitor live delays from <strong>${formatPrettyISO(d.originDate)}</strong>.</div>`;
+
     const arpNoteHtml = d.isOutsideArp
-      ? `<div class="wd-arp-auto-note">🔔 Outside 60-Day ARP — Auto Watchdog will arm <strong>ARP Alerts</strong> (07:00 &amp; 07:30 AM IST on ${formatPrettyISO(d.arpDate)}) + confirmation email.</div>`
+      ? `<div class="wd-arp-auto-note">🔔 Outside 60-Day ARP — Auto Watchdog will arm <strong>ARP Alerts</strong> (07:00 &amp; 07:30 IST on ${formatPrettyISO(d.arpDate)}) + confirmation email.</div>`
       : '';
 
-    const tatkalSlots = getTatkalAlertSlotLabel(d.tatkalTime);
-
-    box.innerHTML = `
-      ${headerHtml}
-      <div class="wd-dual-grid">
-        <div class="wd-dual-pill"><strong>60-Day ARP (Alerts 07:00 &amp; 07:30)</strong>${formatPrettyISO(d.arpDate)} · 08:00 IST</div>
-        <div class="wd-dual-pill"><strong>Tatkal ${travelClass} (Alerts ${tatkalSlots.replace(' AM IST', '')})</strong>${formatPrettyISO(d.tatkalDate)} · ${d.tatkalTime} IST</div>
-      </div>
-      ${arpNoteHtml}
-    `;
+    box.innerHTML = `${headerHtml}${pillsHtml}${arpNoteHtml}`;
   }
 
   function resolveAlertEmailOrPrompt() {
@@ -466,7 +664,7 @@
     const formMode = (document.getElementById('modeSelect')?.value || 'NORMAL').toUpperCase();
     const dual = computeDualDate(boardingDate, boardingDayNumber, travelClass);
 
-    if (formQuota.includes('TATKAL')) return 'TATKAL';
+    if (formQuota.includes('TATKAL') || dual.isTatkalWindow) return 'TATKAL';
     if (formMode === 'ARP' || dual.isOutsideArp) return 'ARP';
     return defaultWhenInsideArp;
   }
@@ -482,9 +680,17 @@
     const travelClass = (document.getElementById('classSelect')?.value || '3A').toUpperCase();
     const boardingDayNumber = Number(document.getElementById('wdBoardingDaySelect')?.value || 1);
     const alertType = document.getElementById('wdAlertTypeSelect')?.value || 'AUTO';
+    const rawTime = (document.getElementById('wdBoardingTimeInput')?.value || '').trim();
+    const boardingTime = normalize24HourTime(rawTime);
 
     if (!trainNo || !from || !to || !/^\d{4}-\d{2}-\d{2}$/.test(boardingDate)) {
       if (typeof showToast === 'function') showToast('Fill From, To, Journey Date, and Train No. before arming Cloud Watchdog.', true);
+      return;
+    }
+
+    if (rawTime && !boardingTime) {
+      if (typeof showToast === 'function') showToast('Enter Dep. Time in 24-hr HH:MM format (e.g. 14:00).', true);
+      document.getElementById('wdBoardingTimeInput')?.focus();
       return;
     }
 
@@ -507,15 +713,23 @@
         quota,
         alertEmail: email,
         boardingDate,
-        boardingTime: (document.getElementById('wdBoardingTimeInput')?.value || '08:00').trim(),
+        boardingTime: boardingTime || '00:00',
         boardingDayNumber,
         leaveLeadMins: Number(document.getElementById('wdLeadMinsSelect')?.value || 45)
       });
 
+      if (boardingTime) {
+        writeTrainMetaCache(trainNo, from, {
+          trainName: trip.trainName || '',
+          depTime: boardingTime,
+          boardingDayNumber
+        });
+      }
+
       if (typeof showToast === 'function') {
         const extra =
           trip.quota === 'ARP'
-            ? ` (ARP alerts on ${trip.arpDate} at 07:00 & 07:30 AM IST)`
+            ? ` (ARP alerts on ${trip.arpDate} at 07:00 & 07:30 IST)`
             : trip.quota === 'TATKAL'
             ? ` (Tatkal alerts on ${trip.tatkalDate} at ${getTatkalAlertSlotLabel(trip.tatkalTime)})`
             : ' (Travel-day delay watch)';
@@ -536,8 +750,17 @@
 
     const travelClass = (opts.travelClass || document.getElementById('classSelect')?.value || '3A').toUpperCase();
     const boardingDayNumber = Number(opts.boardingDayNumber) || 1;
+    const normDep = normalize24HourTime(opts.depTime);
     const inferredQuota =
-      opts.quota || resolveAutoQuota(opts.boardingDate, boardingDayNumber, travelClass, 'TATKAL');
+      opts.quota || resolveAutoQuota(opts.boardingDate, boardingDayNumber, travelClass, 'BOOKED');
+
+    setSelectedTrainMeta({
+      trainNumber: opts.trainNumber,
+      trainName: opts.trainName || '',
+      fromStation: opts.fromStation || '',
+      depTime: normDep,
+      boardingDayNumber
+    });
 
     const trip = await postWatchdogTrip({
       trainNo: opts.trainNumber,
@@ -548,7 +771,7 @@
       quota: inferredQuota,
       alertEmail: email,
       boardingDate: opts.boardingDate,
-      boardingTime: opts.depTime && opts.depTime !== '--:--' ? opts.depTime : '08:00',
+      boardingTime: normDep || '00:00',
       boardingDayNumber,
       leaveLeadMins: Number(document.getElementById('wdLeadMinsSelect')?.value || 45)
     });
@@ -635,14 +858,14 @@
 
       const windowNote =
         t.quota === 'ARP'
-          ? `ARP Emails: ${formatPrettyISO(t.arpDate)} at 07:00 & 07:30 AM IST (Opens 08:00)`
+          ? `ARP Emails: ${formatPrettyISO(t.arpDate)} at 07:00 & 07:30 IST (Opens 08:00)`
           : t.quota === 'TATKAL'
-          ? `Tatkal Emails: ${formatPrettyISO(t.tatkalDate)} at ${getTatkalAlertSlotLabel(t.tatkalTime)} (Opens ${t.tatkalTime})`
+          ? `Tatkal Emails: ${formatPrettyISO(t.tatkalDate)} at ${getTatkalAlertSlotLabel(t.tatkalTime)} (Opens ${t.tatkalTime} IST)`
           : `Delay Watch: ${formatPrettyISO(t.originDate)} onwards`;
 
       info.innerHTML = `
         <div class="wd-trip-title">${t.trainNo} · ${t.from} → ${t.to} (${t.travelClass} · ${t.quota})${shiftTag}${confBadge}</div>
-        <div class="wd-trip-sub">Board ${formatPrettyISO(t.boardingDate)} ${t.boardingTime || ''} · ${windowNote} · ✉ ${t.alertEmail || 'default'}</div>
+        <div class="wd-trip-sub">Board ${formatPrettyISO(t.boardingDate)} ${t.boardingTime || ''} IST · ${windowNote} · ✉ ${t.alertEmail || 'default'}</div>
       `;
 
       const delBtn = document.createElement('button');
@@ -682,25 +905,36 @@
       const data = await resp.json().catch(() => ({}));
       activeCloudTrips = Array.isArray(data.trips) ? data.trips : [];
       renderCloudTripsList();
+      syncMetaFromFormTrain();
     } catch (err) {
       if (showErrorToast && typeof showToast === 'function') showToast(err.message, true);
     }
   }
 
   function setSelectedTrainMeta(meta) {
+    const normDep = normalize24HourTime(meta?.depTime);
+    const fromCode = String(
+      meta?.fromStation || document.getElementById('fromInput')?.value || ''
+    )
+      .trim()
+      .toUpperCase();
+
     selectedTrainMeta = {
-      trainNumber: String(meta?.trainNumber || ''),
+      trainNumber: String(meta?.trainNumber || '').trim(),
       trainName: String(meta?.trainName || ''),
-      depTime: String(meta?.depTime || ''),
+      fromStation: fromCode,
+      depTime: normDep,
       boardingDayNumber: Math.max(1, Number(meta?.boardingDayNumber) || 1)
     };
+
+    if (selectedTrainMeta.trainNumber) {
+      writeTrainMetaCache(selectedTrainMeta.trainNumber, fromCode, selectedTrainMeta);
+    }
 
     const daySel = document.getElementById('wdBoardingDaySelect');
     const timeInp = document.getElementById('wdBoardingTimeInput');
     if (daySel) daySel.value = String(Math.min(4, selectedTrainMeta.boardingDayNumber));
-    if (timeInp && /^\d{2}:\d{2}$/.test(selectedTrainMeta.depTime)) {
-      timeInp.value = selectedTrainMeta.depTime;
-    }
+    if (timeInp) timeInp.value = normDep;
     renderDualDateCard();
   }
 
