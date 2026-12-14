@@ -2,6 +2,9 @@
   const WATCHDOG_EMAIL_STORAGE = 'vande_watchdog_email_v31';
   const TRAIN_META_CACHE_STORAGE = 'vande_watchdog_train_meta_v31';
   const FAMILY_PASSCODE_STORAGE = 'vande_family_passcode_v31';
+  const LOCAL_RAILRADAR_KEY_STORAGE = 'vande_railradar_api_key_v31';
+  const LOCAL_RAILRADAR_QUOTA_STORAGE = 'vande_railradar_quota_v31';
+  const RAILRADAR_BASE = 'https://api.railradar.in/v1';
   const AC_CLASSES = new Set(['1A', '2A', '3A', '3E', 'CC', 'EC', 'EV']);
   const IS_LOCAL_DEV =
     window.location.protocol === 'file:' ||
@@ -11,6 +14,7 @@
     trainNumber: '',
     trainName: '',
     fromStation: '',
+    toStation: '',
     depTime: '',
     boardingDayNumber: 1
   };
@@ -40,6 +44,61 @@
       daySel.title = 'Schedule unavailable — you can select the boarding day manually';
       if (dayLbl) dayLbl.textContent = `Train Boarding Day (at From Station · ${unlockedNote})`;
     }
+  }
+
+  function getLocalRailRadarKey() {
+    return (localStorage.getItem(LOCAL_RAILRADAR_KEY_STORAGE) || '').trim();
+  }
+
+  function syncQuotaBadgeFromHeader(resp) {
+    const rem = resp && resp.headers && resp.headers.get('X-RateLimit-Remaining-Month');
+    if (rem !== null && rem !== undefined && String(rem).trim() !== '') {
+      const clean = String(rem).trim();
+      localStorage.setItem(LOCAL_RAILRADAR_QUOTA_STORAGE, clean);
+      const badge = document.getElementById('railQuotaBadge');
+      if (badge) {
+        badge.textContent = `RailRadar: ${clean} left`;
+        badge.classList.remove('hidden');
+      }
+    }
+  }
+
+  async function fetchRailRadarSchedule(params) {
+    if (IS_LOCAL_DEV) {
+      const apiKey = getLocalRailRadarKey();
+      if (!apiKey) return null;
+      let url = '';
+      if (params.trainNo) {
+        url = `${RAILRADAR_BASE}/trains/${encodeURIComponent(params.trainNo)}?haltsOnly=true`;
+      } else {
+        const qs = new URLSearchParams();
+        if (params.date) qs.set('date', params.date);
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        url = `${RAILRADAR_BASE}/trains/between/${encodeURIComponent(params.src)}/${encodeURIComponent(params.dst)}${suffix}`;
+      }
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: 'application/json'
+        }
+      });
+      syncQuotaBadgeFromHeader(resp);
+      return resp;
+    }
+
+    const passcode = getPasscode();
+    if (!passcode) return null;
+    const qs = new URLSearchParams(params);
+    const resp = await fetch(`/api/railradar?${qs.toString()}`, {
+      method: 'GET',
+      headers: {
+        'x-family-passcode': passcode,
+        Accept: 'application/json'
+      }
+    });
+    syncQuotaBadgeFromHeader(resp);
+    return resp;
   }
 
   function getTodayIstIso() {
@@ -253,6 +312,7 @@
       status: 'OK',
       trainName: routeData.trainName || '',
       fromStation: getStopCode(stop) || fromCode,
+      toStation: toCode,
       depTime,
       boardingDayNumber: extractDayFromStop(stop, rawDepMinutes)
     };
@@ -377,28 +437,34 @@
     }
   }
 
-  function writeTrainMetaCache(trainNumber, fromStation, meta) {
+  function writeTrainMetaCache(trainNumber, fromStation, toStation, meta) {
     const tr = String(trainNumber || '').trim();
     if (!tr) return;
     try {
       const map = readTrainMetaCache();
+      const from = String(fromStation || '').trim().toUpperCase();
+      const to = String(toStation || '').trim().toUpperCase();
       const entry = {
         trainNumber: tr,
         trainName: String(meta.trainName || ''),
-        fromStation: String(fromStation || '').trim().toUpperCase(),
+        fromStation: from,
+        toStation: to,
         depTime: normalize24HourTime(meta.depTime),
         boardingDayNumber: Math.max(1, Number(meta.boardingDayNumber) || 1),
         savedAt: Date.now()
       };
-      if (entry.fromStation) {
-        map[`${tr}|${entry.fromStation}`] = entry;
+      if (from && to) {
+        map[`${tr}|${from}|${to}`] = entry;
+        map[`${tr}|${from}`] = entry;
+      } else if (from) {
+        map[`${tr}|${from}`] = entry;
       } else {
         map[tr] = entry;
       }
       const keys = Object.keys(map);
-      if (keys.length > 60) {
+      if (keys.length > 80) {
         keys.sort((a, b) => (map[a].savedAt || 0) - (map[b].savedAt || 0));
-        for (const k of keys.slice(0, keys.length - 60)) delete map[k];
+        for (const k of keys.slice(0, keys.length - 80)) delete map[k];
       }
       localStorage.setItem(TRAIN_META_CACHE_STORAGE, JSON.stringify(map));
     } catch (_) {}
@@ -410,6 +476,7 @@
     const to = String(toStation || '').trim().toUpperCase();
     if (!tr) return null;
 
+    // 1. Full route in memory always wins (validates stop order & direction)
     if (trainRouteCache.has(tr)) {
       const resolved = resolveStopFromRoute(trainRouteCache.get(tr), from, to);
       if (resolved) {
@@ -417,15 +484,46 @@
       }
     }
 
-    // When To Code is filled, require full route validation rather than trusting a From-only cache
-    if (to) return null;
+    // 2. Currently selected train in memory (preserves AI card selection across STATE_SYNC)
+    if (
+      selectedTrainMeta.trainNumber === tr &&
+      selectedTrainMeta.depTime &&
+      (!from || selectedTrainMeta.fromStation === from) &&
+      (!to || (selectedTrainMeta.toStation && selectedTrainMeta.toStation === to))
+    ) {
+      return { status: 'OK', ...selectedTrainMeta };
+    }
 
+    // 3. Persistent localStorage cache (requires exact From+To match whenever To is filled)
     const map = readTrainMetaCache();
-    if (from) {
+    if (to) {
+      if (from && map[`${tr}|${from}|${to}`] && map[`${tr}|${from}|${to}`].depTime) {
+        return { status: 'OK', ...map[`${tr}|${from}|${to}`] };
+      }
+    } else if (from) {
       if (map[`${tr}|${from}`] && map[`${tr}|${from}`].depTime) return { status: 'OK', ...map[`${tr}|${from}`] };
       if (map[tr] && map[tr].fromStation === from && map[tr].depTime) return { status: 'OK', ...map[tr] };
     } else if (map[tr] && map[tr].depTime) {
       return { status: 'OK', ...map[tr] };
+    }
+
+    // 4. Active Cloud Watchdog trips matching the exact route
+    const cloudMatch = activeCloudTrips.find(
+      (t) =>
+        String(t.trainNo || '').trim() === tr &&
+        (!from || String(t.from || '').trim().toUpperCase() === from) &&
+        (!to || String(t.to || '').trim().toUpperCase() === to)
+    );
+    if (cloudMatch && normalize24HourTime(cloudMatch.boardingTime)) {
+      return {
+        status: 'OK',
+        trainNumber: tr,
+        trainName: cloudMatch.trainName || '',
+        fromStation: String(cloudMatch.from || from).trim().toUpperCase(),
+        toStation: String(cloudMatch.to || to).trim().toUpperCase(),
+        depTime: normalize24HourTime(cloudMatch.boardingTime),
+        boardingDayNumber: Math.max(1, Number(cloudMatch.boardingDayNumber) || 1)
+      };
     }
 
     return null;
@@ -442,6 +540,7 @@
         trainNumber,
         trainName: resolved.trainName || '',
         fromStation: resolved.fromStation || fromStation,
+        toStation: resolved.toStation !== undefined ? resolved.toStation : toStation,
         depTime: resolved.depTime,
         boardingDayNumber: resolved.boardingDayNumber || 1
       });
@@ -452,6 +551,7 @@
       trainNumber,
       trainName: '',
       fromStation,
+      toStation,
       depTime: '',
       boardingDayNumber: 1
     };
@@ -474,9 +574,11 @@
     const daySel = document.getElementById('wdBoardingDaySelect');
     if (!timeInp || !daySel) return;
 
-    const passcode = getPasscode();
-    if (IS_LOCAL_DEV || !passcode) {
-      timeInp.placeholder = 'Auto-fills on live portal';
+    const hasAuth = IS_LOCAL_DEV ? Boolean(getLocalRailRadarKey()) : Boolean(getPasscode());
+    if (!hasAuth) {
+      timeInp.placeholder = IS_LOCAL_DEV
+        ? 'Add RailRadar key in API Keys'
+        : 'Auto-fills on live portal';
       if (IS_LOCAL_DEV) setBoardingDayLock(false, 'Local Manual');
       return;
     }
@@ -488,12 +590,9 @@
     try {
       let routeData = trainRouteCache.get(trainNumber);
       if (!routeData) {
-        const resp = await fetch(`/api/railradar?trainNo=${encodeURIComponent(trainNumber)}`, {
-          method: 'GET',
-          headers: { 'x-family-passcode': passcode }
-        });
+        const resp = await fetchRailRadarSchedule({ trainNo: trainNumber });
         if (seq !== scheduleLookupSeq) return;
-        if (resp.ok) {
+        if (resp && resp.ok) {
           const payload = await resp.json().catch(() => ({}));
           const parsed = extractRouteFromPayload(payload);
           if (parsed.stops.length > 0) {
@@ -516,14 +615,11 @@
       // Fallback: if /trains/{no} lacked stops and both From & To are present, check trains-between
       const dateIso = (document.getElementById('dateInput')?.value || '').trim();
       if (fromStation && toStation && fromStation !== toStation) {
-        const qs = new URLSearchParams({ src: fromStation, dst: toStation });
-        if (/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) qs.set('date', dateIso);
-        const fbResp = await fetch(`/api/railradar?${qs.toString()}`, {
-          method: 'GET',
-          headers: { 'x-family-passcode': passcode }
-        });
+        const fbParams = { src: fromStation, dst: toStation };
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) fbParams.date = dateIso;
+        const fbResp = await fetchRailRadarSchedule(fbParams);
         if (seq !== scheduleLookupSeq) return;
-        if (fbResp.ok) {
+        if (fbResp && fbResp.ok) {
           const fbPayload = await fbResp.json().catch(() => ({}));
           const list = extractTrainArrayFromBetween(fbPayload);
           const match = list.find((item) => {
@@ -567,6 +663,7 @@
                 status: 'OK',
                 trainName: tName,
                 fromStation,
+                toStation,
                 depTime,
                 boardingDayNumber: dayNum
               });
@@ -575,14 +672,11 @@
           }
 
           // Not found on from -> to: check reverse direction (to -> from)
-          const revQs = new URLSearchParams({ src: toStation, dst: fromStation });
-          if (/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) revQs.set('date', dateIso);
-          const revResp = await fetch(`/api/railradar?${revQs.toString()}`, {
-            method: 'GET',
-            headers: { 'x-family-passcode': passcode }
-          });
+          const revParams = { src: toStation, dst: fromStation };
+          if (/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) revParams.date = dateIso;
+          const revResp = await fetchRailRadarSchedule(revParams);
           if (seq !== scheduleLookupSeq) return;
-          if (revResp.ok) {
+          if (revResp && revResp.ok) {
             const revPayload = await revResp.json().catch(() => ({}));
             const revList = extractTrainArrayFromBetween(revPayload);
             const revMatch = revList.some((item) => {
@@ -615,7 +709,6 @@
       if (seq !== scheduleLookupSeq) return;
       timeInp.value = '';
       timeInp.placeholder = 'Train schedule unavailable';
-      // Smart Lock fallback: unlock Boarding Day only when RailRadar has no timetable
       setBoardingDayLock(false, 'Manual — Schedule Unavailable');
     } catch (_) {
       if (seq !== scheduleLookupSeq) return;
@@ -645,6 +738,7 @@
         trainNumber: tr,
         trainName: '',
         fromStation: from,
+        toStation: to,
         depTime: '',
         boardingDayNumber: 1
       };
@@ -668,6 +762,7 @@
       trainNumber: tr,
       trainName: '',
       fromStation: from,
+      toStation: to,
       depTime: '',
       boardingDayNumber: 1
     };
@@ -1055,6 +1150,13 @@
       });
     }
 
+    const saveKeyBtnEl = document.getElementById('saveKeyBtn');
+    if (saveKeyBtnEl) {
+      saveKeyBtnEl.addEventListener('click', () => {
+        setTimeout(() => syncMetaFromFormTrain(true), 100);
+      });
+    }
+
     window.addEventListener('message', (event) => {
       if (event.source !== window || !event.data || event.data.source !== 'VANDE_EXT_31') return;
       if (event.data.type === 'STATE_SYNC') {
@@ -1257,7 +1359,7 @@
       });
 
       if (boardingTime) {
-        writeTrainMetaCache(trainNo, from, {
+        writeTrainMetaCache(trainNo, from, to, {
           trainName: trip.trainName || '',
           depTime: boardingTime,
           boardingDayNumber
@@ -1296,6 +1398,7 @@
       trainNumber: opts.trainNumber,
       trainName: opts.trainName || '',
       fromStation: opts.fromStation || '',
+      toStation: opts.toStation || '',
       depTime: normDep,
       boardingDayNumber
     });
@@ -1450,9 +1553,22 @@
   }
 
   function setSelectedTrainMeta(meta) {
+    if (scheduleLookupTimer) {
+      clearTimeout(scheduleLookupTimer);
+      scheduleLookupTimer = null;
+    }
+    scheduleLookupSeq++;
+
     const normDep = normalize24HourTime(meta?.depTime);
     const fromCode = String(
       meta?.fromStation || document.getElementById('fromInput')?.value || ''
+    )
+      .trim()
+      .toUpperCase();
+    const toCode = String(
+      meta?.toStation !== undefined
+        ? meta.toStation
+        : document.getElementById('toInput')?.value || ''
     )
       .trim()
       .toUpperCase();
@@ -1461,12 +1577,13 @@
       trainNumber: String(meta?.trainNumber || '').trim(),
       trainName: String(meta?.trainName || ''),
       fromStation: fromCode,
+      toStation: toCode,
       depTime: normDep,
       boardingDayNumber: Math.max(1, Number(meta?.boardingDayNumber) || 1)
     };
 
     if (selectedTrainMeta.trainNumber && normDep) {
-      writeTrainMetaCache(selectedTrainMeta.trainNumber, fromCode, selectedTrainMeta);
+      writeTrainMetaCache(selectedTrainMeta.trainNumber, fromCode, toCode, selectedTrainMeta);
     }
 
     setRouteValidation({ error: '' });
@@ -1482,6 +1599,10 @@
       timeInp.placeholder = 'Auto-fills from Train No.';
     }
     renderDualDateCard();
+
+    if (!normDep && /^\d{5}$/.test(selectedTrainMeta.trainNumber)) {
+      syncMetaFromFormTrain(true);
+    }
   }
 
   window.VandeWatchdogUI = {

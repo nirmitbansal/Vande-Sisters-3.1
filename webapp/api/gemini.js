@@ -32,16 +32,25 @@ module.exports = async function handler(req, res) {
       return res.status(400).json({ error: { message: 'Invalid Gemini model name.' } });
     }
 
+    const upstreamPayload = {
+      systemInstruction: body.systemInstruction,
+      contents: body.contents,
+      generationConfig: body.generationConfig
+    };
+
+    if (Array.isArray(body.tools) && body.tools.length > 0) {
+      upstreamPayload.tools = body.tools;
+    }
+    if (body.toolConfig && typeof body.toolConfig === 'object') {
+      upstreamPayload.toolConfig = body.toolConfig;
+    }
+
     const upstream = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: body.systemInstruction,
-          contents: body.contents,
-          generationConfig: body.generationConfig
-        })
+        body: JSON.stringify(upstreamPayload)
       }
     );
 

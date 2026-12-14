@@ -44,6 +44,7 @@ jobs:
           FAMILY_ALERT_EMAILS: ${{ secrets.FAMILY_ALERT_EMAILS }}
           RAILRADAR_API_KEY: ${{ secrets.RAILRADAR_API_KEY }}
           RAILRADAR_LIVE_URL: ${{ secrets.RAILRADAR_LIVE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SEND_TEST_EMAIL: ${{ inputs.send_test_email || 'false' }}
           TEST_EMAIL: ${{ inputs.test_email || '' }}
         run: node scripts/run-watchdog.mjs

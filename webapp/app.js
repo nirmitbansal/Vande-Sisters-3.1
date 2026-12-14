@@ -60,6 +60,22 @@ const RESERVATION_CHOICES = {
   }
 };
 
+const DEFAULT_PLAN = {
+  mode: 'NORMAL',
+  quota: 'GENERAL',
+  fromStation: '',
+  toStation: '',
+  travelDate: '',
+  trainNumber: '',
+  travelClass: 'SL',
+  backupClass: '',
+  paymentMethod: 'QR_SCAN',
+  netbankingBank: '',
+  foodPreference: 'WANT_FOOD',
+  reservationChoice: '',
+  passengers: []
+};
+
 let extConnected = false;
 let initialSyncDone = false;
 let lastLocalEditAt = 0;
@@ -337,6 +353,26 @@ function fillFormFromPlan(plan) {
   refreshPassengerLabels();
 }
 
+function resetFormToDefault() {
+  aliasNicknameInput.value = '';
+  aliasMasterNameInput.value = '';
+  tripNameInput.value = '';
+  savedTripsSelect.value = '';
+  deleteTripBtn.disabled = true;
+  fillFormFromPlan(DEFAULT_PLAN);
+
+  if (window.VandeWatchdogUI && typeof window.VandeWatchdogUI.setSelectedTrainMeta === 'function') {
+    window.VandeWatchdogUI.setSelectedTrainMeta({
+      trainNumber: '',
+      trainName: '',
+      fromStation: '',
+      toStation: '',
+      depTime: '',
+      boardingDayNumber: 1
+    });
+  }
+}
+
 function queueDraftSave() {
   lastLocalEditAt = Date.now();
   syncScheduleAndPaymentUI();
@@ -508,12 +544,25 @@ window.addEventListener('message', (event) => {
 
   renderAgentStatusUI(data.armed, data.agentAlert);
 
-  const recentlyEdited = Date.now() - lastLocalEditAt < 900;
-  if (data.bookingPlan && (!initialSyncDone || !recentlyEdited)) {
-    fillFormFromPlan(data.bookingPlan);
+  if (!initialSyncDone) {
     initialSyncDone = true;
-  } else if (!initialSyncDone) {
-    initialSyncDone = true;
+    if (lastLocalEditAt === 0) {
+      resetFormToDefault();
+      if (!data.armed) {
+        sendToExtension({
+          action: 'SAVE_DATA',
+          storagePatch: { bookingPlan: readFormAsPlan() }
+        });
+      }
+    }
+  }
+});
+
+// Reset form if restored from browser back/forward cache
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) {
+    lastLocalEditAt = 0;
+    resetFormToDefault();
   }
 });
 
@@ -618,11 +667,8 @@ stopBtn.addEventListener('click', () => {
   showToast('Agent STOPPED.');
 });
 
-// --- Default Form Init + Bridge Handshake ---
-syncBackupClassOptions('');
-syncScheduleAndPaymentUI();
-addPassengerRow('', true);
-syncReservationChoices('');
+// --- Clean Default Form Init + Bridge Handshake ---
+resetFormToDefault();
 renderAliasesUI();
 
 if (document.documentElement.dataset.vandeSisterExt) {
