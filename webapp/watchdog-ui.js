@@ -26,6 +26,22 @@
     to: ''
   };
 
+  function setBoardingDayLock(locked, unlockedNote = 'Manual Fallback') {
+    const daySel = document.getElementById('wdBoardingDaySelect');
+    const dayLbl = document.querySelector('label[for="wdBoardingDaySelect"]');
+    if (!daySel) return;
+    daySel.disabled = Boolean(locked);
+    if (locked) {
+      daySel.setAttribute('tabindex', '-1');
+      daySel.title = 'Auto-updated from Train No. & From Station (locked)';
+      if (dayLbl) dayLbl.textContent = 'Train Boarding Day (at From Station · Auto)';
+    } else {
+      daySel.removeAttribute('tabindex');
+      daySel.title = 'Schedule unavailable — you can select the boarding day manually';
+      if (dayLbl) dayLbl.textContent = `Train Boarding Day (at From Station · ${unlockedNote})`;
+    }
+  }
+
   function getTodayIstIso() {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Kolkata',
@@ -442,6 +458,7 @@
     timeInp.value = '';
     timeInp.placeholder = (resolved && resolved.placeholder) || 'Route mismatch';
     daySel.value = '1';
+    setBoardingDayLock(true);
     setRouteValidation({
       error: (resolved && resolved.error) || `Does not run from ${fromStation} to ${toStation}.`,
       canSwap: Boolean(resolved && resolved.canSwap),
@@ -460,11 +477,13 @@
     const passcode = getPasscode();
     if (IS_LOCAL_DEV || !passcode) {
       timeInp.placeholder = 'Auto-fills on live portal';
+      if (IS_LOCAL_DEV) setBoardingDayLock(false, 'Local Manual');
       return;
     }
 
     timeInp.value = '';
     timeInp.placeholder = 'Checking route...';
+    setBoardingDayLock(true);
 
     try {
       let routeData = trainRouteCache.get(trainNumber);
@@ -596,10 +615,13 @@
       if (seq !== scheduleLookupSeq) return;
       timeInp.value = '';
       timeInp.placeholder = 'Train schedule unavailable';
+      // Smart Lock fallback: unlock Boarding Day only when RailRadar has no timetable
+      setBoardingDayLock(false, 'Manual — Schedule Unavailable');
     } catch (_) {
       if (seq !== scheduleLookupSeq) return;
       timeInp.value = '';
       timeInp.placeholder = 'Schedule lookup failed';
+      setBoardingDayLock(false, 'Manual — Schedule Unavailable');
     }
   }
 
@@ -629,6 +651,7 @@
       timeInp.value = '';
       timeInp.placeholder = 'Auto-fills from Train No.';
       daySel.value = '1';
+      setBoardingDayLock(true);
       renderDualDateCard();
       return;
     }
@@ -650,6 +673,7 @@
     };
     timeInp.value = '';
     daySel.value = '1';
+    setBoardingDayLock(true);
     renderDualDateCard();
 
     if (!allowRemoteFetch) return;
@@ -708,14 +732,17 @@
         font-weight: 700;
         letter-spacing: 0.05em;
       }
-      #wdBoardingTimeInput[readonly] {
+      #wdBoardingTimeInput[readonly],
+      #wdBoardingDaySelect:disabled {
         background: rgba(15, 23, 42, 0.56);
         color: #93c5fd;
         border-color: rgba(96, 165, 250, 0.28);
         cursor: not-allowed;
         user-select: none;
+        opacity: 1;
       }
-      #wdBoardingTimeInput[readonly]:focus {
+      #wdBoardingTimeInput[readonly]:focus,
+      #wdBoardingDaySelect:disabled:focus {
         outline: none;
         box-shadow: none;
         border-color: rgba(96, 165, 250, 0.28);
@@ -937,8 +964,13 @@
 
       <div class="wd-row-full">
         <div class="field">
-          <label for="wdBoardingDaySelect">Train Boarding Day (at From Station)</label>
-          <select id="wdBoardingDaySelect">
+          <label for="wdBoardingDaySelect">Train Boarding Day (at From Station · Auto)</label>
+          <select
+            id="wdBoardingDaySelect"
+            disabled
+            tabindex="-1"
+            title="Auto-updated from Train No. & From Station (locked)"
+          >
             <option value="1">Day 1 — Train starts same day</option>
             <option value="2">Day 2 — Train started 1 day earlier</option>
             <option value="3">Day 3 — Train started 2 days earlier</option>
@@ -1441,7 +1473,10 @@
 
     const daySel = document.getElementById('wdBoardingDaySelect');
     const timeInp = document.getElementById('wdBoardingTimeInput');
-    if (daySel) daySel.value = String(Math.min(4, selectedTrainMeta.boardingDayNumber));
+    if (daySel) {
+      daySel.value = String(Math.min(4, selectedTrainMeta.boardingDayNumber));
+      setBoardingDayLock(true);
+    }
     if (timeInp) {
       timeInp.value = normDep;
       timeInp.placeholder = 'Auto-fills from Train No.';
