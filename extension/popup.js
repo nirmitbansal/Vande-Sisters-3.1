@@ -14,7 +14,9 @@ function renderMiniStatus(data) {
   const armed = Boolean(data.armed);
   const plan = data.bookingPlan || null;
   const alertObj = data.agentAlert && data.agentAlert.message ? data.agentAlert : null;
-  if (data.dashboardUrl) savedDashboardUrl = data.dashboardUrl;
+  if (data.dashboardUrl && /^https:\/\//i.test(data.dashboardUrl)) {
+    savedDashboardUrl = data.dashboardUrl;
+  }
 
   if (armed) {
     statusPill.textContent = 'ARMED';
@@ -39,9 +41,10 @@ function renderMiniStatus(data) {
 
   if (plan && (plan.fromStation || plan.trainNumber)) {
     const psgnCount = Array.isArray(plan.passengers) ? plan.passengers.length : 0;
+    const quotaLabel = plan.mode === 'ARP' && plan.quota === 'GENERAL' ? 'GENERAL (ARP)' : (plan.quota || 'GENERAL');
     planSummary.innerHTML =
       `<strong>Train ${plan.trainNumber || '--'}</strong> · ${plan.fromStation || '?'} → ${plan.toStation || '?'}<br>` +
-      `${plan.travelDate || '--'} · ${plan.travelClass || '--'} · ${plan.quota || 'GENERAL'} · ${psgnCount} passenger(s)`;
+      `${plan.travelDate || '--'} · ${plan.travelClass || '--'} · ${quotaLabel} · ${psgnCount} passenger(s)`;
   } else {
     planSummary.textContent = 'No booking loaded yet. Open the Web Dashboard to plan a trip.';
   }
