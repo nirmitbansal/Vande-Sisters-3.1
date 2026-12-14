@@ -2,7 +2,7 @@ name: Vande Sister Rail Watchdog
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '*/15 * * * *' # Change to '*/30 * * * *' if your GitHub repo is Private
   workflow_dispatch:
     inputs:
       send_test_email:
@@ -15,6 +15,10 @@ on:
         required: false
         default: ''
         type: string
+
+concurrency:
+  group: vande-sister-watchdog
+  cancel-in-progress: false
 
 jobs:
   check-trips:

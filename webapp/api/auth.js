@@ -18,7 +18,15 @@ module.exports = async function handler(req, res) {
     return res.status(500).json({ error: 'FAMILY_PASSCODE is not set in Vercel Environment Variables.' });
   }
 
-  const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
+  let body = req.body || {};
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body || '{}');
+    } catch (_) {
+      body = {};
+    }
+  }
+
   const provided = req.headers['x-family-passcode'] || body.passcode || '';
 
   if (!isValidPasscode(provided, expected)) {
