@@ -24,21 +24,32 @@ module.exports = async function handler(req, res) {
     return res.status(500).json({ error: { message: 'RAILRADAR_API_KEY is missing in Vercel settings.' } });
   }
 
-  const src = String(req.query.src || '').trim().toUpperCase();
-  const dst = String(req.query.dst || '').trim().toUpperCase();
-  const date = String(req.query.date || '').trim();
-  const byCity = String(req.query.byCity || '').toLowerCase() === 'true';
+  const trainNo = String(req.query.trainNo || '').trim().toUpperCase();
+  let url = '';
 
-  if (!/^[A-Z0-9]{1,10}$/.test(src) || !/^[A-Z0-9]{1,10}$/.test(dst)) {
-    return res.status(400).json({ error: { message: 'Invalid station code.' } });
-  }
+  if (trainNo) {
+    if (!/^[0-9A-Z_-]{4,10}$/.test(trainNo)) {
+      return res.status(400).json({ error: { message: 'Invalid train number.' } });
+    }
+    url = `https://api.railradar.in/v1/trains/${encodeURIComponent(trainNo)}?haltsOnly=true`;
+  } else {
+    const src = String(req.query.src || '').trim().toUpperCase();
+    const dst = String(req.query.dst || '').trim().toUpperCase();
+    const date = String(req.query.date || '').trim();
+    const byCity = String(req.query.byCity || '').toLowerCase() === 'true';
 
-  try {
+    if (!/^[A-Z0-9]{1,10}$/.test(src) || !/^[A-Z0-9]{1,10}$/.test(dst)) {
+      return res.status(400).json({ error: { message: 'Invalid station code.' } });
+    }
+
     const params = new URLSearchParams();
     if (/^\d{4}-\d{2}-\d{2}$/.test(date)) params.set('date', date);
     if (byCity) params.set('byCity', 'true');
+    const qs = params.toString();
+    url = `https://api.railradar.in/v1/trains/between/${encodeURIComponent(src)}/${encodeURIComponent(dst)}${qs ? `?${qs}` : ''}`;
+  }
 
-    const url = `https://api.railradar.in/v1/trains/between/${encodeURIComponent(src)}/${encodeURIComponent(dst)}?${params.toString()}`;
+  try {
     const upstream = await fetch(url, {
       method: 'GET',
       headers: {
