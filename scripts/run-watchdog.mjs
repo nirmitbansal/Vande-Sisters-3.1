@@ -105,7 +105,7 @@ async function sendEmail(to, subject, html) {
     throw new Error('No recipient email provided.');
   }
   await mailer.sendMail({
-    from: `"Vande Sister Rail Agent" <${GMAIL_USER}>`,
+    from: `"Vande Sisters Rail Agent" <${GMAIL_USER}>`,
     to,
     subject,
     text: htmlToPlainText(html),
@@ -191,14 +191,14 @@ function extractLiveLocationSummary(inner) {
   return parts.join(' — ').slice(0, 120);
 }
 
-const WATCHDOG_AI_SYSTEM_PROMPT = `You are Vande Sister 3.1's Cloud Rail Watchdog Concierge writing a short, practical advisor note embedded inside an automated Indian Railways family email alert.
+const WATCHDOG_AI_SYSTEM_PROMPT = `You are Vande Sisters 3.1's Cloud Rail Watchdog Concierge writing a short, practical advisor note embedded inside an automated Indian Railways family email alert.
 Strict Rules:
 1. Write 2 concise sentences (maximum 48 words total). Plain text only — NO markdown bullets, NO bold asterisks, NO headings, NO greetings, and NO sign-offs.
 2. Never invent train numbers, station codes, fares, seat availability, or timestamps; use ONLY the facts in the JSON context.
 3. Critical IRCTC Day-Shift Rule: When boardingDayNumber > 1, IRCTC opens 60-day ARP and Tatkal based on trainOriginDate, BUT on IRCTC search the passenger must still enter their actual boarding station (from) and boardingDate. Mention this clearly on Day-shifted ARP/Tatkal alerts so family members never book the wrong date.
 4. For DELAY_ALERT or DELAY_RECOVERED: note whether the delay grew, shrank, or recovered versus previousDelayMins, advise waiting until suggestedLeaveHomeIst (while keeping a small buffer on heavy delays in case the train makes up 10-15 mins on slack sections), and highlight any junction impact if pairedConnection is present.
-5. For ARP or TATKAL reminders: give sharp readiness advice for that quota/class (e.g., Tatkal allows max 4 passengers per PNR with backup class disabled; keep Vande Sister extension armed and QR/UPI ready 2 minutes before opening; note if a pairedConnection leg opens on a different date).
-6. For CONFIRMATION or TEST: briefly summarize how Vande Sister will protect this trip next.`;
+5. For ARP or TATKAL reminders: give sharp readiness advice for that quota/class (e.g., Tatkal allows max 4 passengers per PNR with backup class disabled; keep Vande Sisters extension armed and QR/UPI ready 2 minutes before opening; note if a pairedConnection leg opens on a different date).
+6. For CONFIRMATION or TEST: briefly summarize how Vande Sisters will protect this trip next.`;
 
 async function generateAiWatchdogBriefing(eventContext) {
   if (!GEMINI_API_KEY || geminiDisabledForRun) return '';
@@ -275,7 +275,7 @@ async function buildAiBriefingHtml(eventContext) {
   if (!briefing) return '';
   return `
     <div style="margin:14px 0;padding:12px 14px;border-radius:8px;background-color:#fff7ed;border-left:4px solid #ea580c;color:#1e293b;font-size:13.5px;line-height:1.55;">
-      <strong style="display:block;color:#c2410c;font-size:11.5px;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:4px;">Vande Sister AI Concierge Briefing</strong>
+      <strong style="display:block;color:#c2410c;font-size:11.5px;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:4px;">Vande Sisters AI Concierge Briefing</strong>
       ${escHtml(briefing)}
     </div>`;
 }
@@ -425,8 +425,8 @@ async function run() {
 
     await sendEmail(
       testRecipient,
-      '[Vande Sister] Cloud Watchdog Test Successful',
-      `<p>Your automatic Vande Sister Rail Watchdog is connected and working.</p>
+      '[Vande Sisters] Cloud Watchdog Test Successful',
+      `<p>Your automatic Vande Sisters Rail Watchdog is connected and working.</p>
        <ul>
          <li><strong>Secret Gist Vault:</strong> Connected (${activeCount} active trip(s))</li>
          <li><strong>AI Concierge Briefings:</strong> ${aiStatusLabel}</li>
@@ -525,7 +525,7 @@ async function run() {
           await sendEmail(
             recipient,
             `[Alert Armed] Train ${trip.trainNo} (${trip.from} -> ${trip.to}) · ${trip.quota} Watchdog Active`,
-            `<p><strong>Your Vande Sister Cloud Watchdog alert is confirmed and active.</strong></p>
+            `<p><strong>Your Vande Sisters Cloud Watchdog alert is confirmed and active.</strong></p>
              ${shiftNote}
              <ul>
                <li><strong>Train:</strong> ${safeTrainNo} ${safeTrainName} (${safeClass})</li>
@@ -534,7 +534,7 @@ async function run() {
                ${scheduleSummary}
              </ul>
              ${aiBriefingHtml}
-             <p>You can disarm this alert anytime from the Active Cloud Alerts panel on Vande Sister.</p>`
+             <p>You can disarm this alert anytime from the Active Cloud Alerts panel on Vande Sisters.</p>`
           );
           trip.confirmationSent = true;
           dirty = true;
@@ -563,7 +563,7 @@ async function run() {
                <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)}</li>
              </ul>
              ${aiBriefingHtml}
-             <p>Get ready now: check your IRCTC login, Aadhaar authentication, and Vande Sister extension connection. A final reminder will arrive at 07:30 IST.</p>`
+             <p>Get ready now: check your IRCTC login, Aadhaar authentication, and Vande Sisters extension connection. A final reminder will arrive at 07:30 IST.</p>`
           );
           trip.arpAlert1Sent = true;
           dirty = true;
@@ -587,7 +587,7 @@ async function run() {
                <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)}</li>
              </ul>
              ${aiBriefingHtml}
-             <p>Open Chrome, verify your IRCTC session, and arm Vande Sister now so you are ready for 08:00 IST sharp.</p>`
+             <p>Open Chrome, verify your IRCTC session, and arm Vande Sisters now so you are ready for 08:00 IST sharp.</p>`
           );
           trip.arpAlert2Sent = true;
           trip.arpAlertSent = true;
@@ -618,7 +618,7 @@ async function run() {
                <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)} (Tatkal Date: ${fmtDateOnly(trip.tatkalDate)})</li>
              </ul>
              ${aiBriefingHtml}
-             <p>Check your IRCTC account, payment balance, and Vande Sister form now. A final reminder will arrive at ${tatkalSlot.secondLabel}.</p>`
+             <p>Check your IRCTC account, payment balance, and Vande Sisters form now. A final reminder will arrive at ${tatkalSlot.secondLabel}.</p>`
           );
           trip.tatkalAlert1Sent = true;
           dirty = true;
@@ -643,7 +643,7 @@ async function run() {
                <li><strong>Train Origin Date:</strong> ${fmtDateOnly(trip.originDate)} (Tatkal Date: ${fmtDateOnly(trip.tatkalDate)})</li>
              </ul>
              ${aiBriefingHtml}
-             <p>Open Vande Sister and log in to IRCTC now so you are ready before ${tatkalSlot.openLabel}.</p>`
+             <p>Open Vande Sisters and log in to IRCTC now so you are ready before ${tatkalSlot.openLabel}.</p>`
           );
           trip.tatkalAlert2Sent = true;
           trip.tatkalAlertSent = true;

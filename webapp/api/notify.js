@@ -105,10 +105,10 @@ module.exports = async function handler(req, res) {
         return res.status(400).json({ error: { message: 'Feedback message is required.' } });
       }
 
-      const subject = `[Vande Sister Feedback] ${category} — ${name}`;
+      const subject = `[Vande Sisters Feedback] ${category} — ${name}`;
       const html = `
         <div style="font-family:system-ui,-apple-system,sans-serif;max-width:560px;line-height:1.55;color:#0f172a;">
-          <h2 style="margin:0 0 10px;color:#ea580c;">New Vande Sister 3.1 Feedback</h2>
+          <h2 style="margin:0 0 10px;color:#ea580c;">New Vande Sisters 3.1 Feedback</h2>
           <ul>
             <li><strong>From:</strong> ${escHtml(name)}</li>
             <li><strong>Category:</strong> ${escHtml(category)}</li>
@@ -119,7 +119,7 @@ module.exports = async function handler(req, res) {
       `;
 
       await mailer.sendMail({
-        from: `"Vande Sister Portal" <${gmailUser}>`,
+        from: `"Vande Sisters Portal" <${gmailUser}>`,
         to: TARGET_ALERT_EMAIL,
         subject,
         text: htmlToText(html),
@@ -128,7 +128,7 @@ module.exports = async function handler(req, res) {
 
       return res.status(200).json({ ok: true, sentTo: TARGET_ALERT_EMAIL });
     }
-    
+
     if (kind === 'booking_success') {
       const pnr = String(body.pnr || '').trim();
       const trainNo = String(body.trainNumber || '').trim();
@@ -150,10 +150,10 @@ module.exports = async function handler(req, res) {
             .join(', ')
         : String(body.passengers || '').trim();
 
-      const subject = `[Vande Sister Ticket Booked] ${pnr ? `PNR ${pnr} · ` : ''}Train ${trainNo || '--'} (${fromStn || '--'} -> ${toStn || '--'})`;
+      const subject = `[Vande Sisters Ticket Booked] ${pnr ? `PNR ${pnr} · ` : ''}Train ${trainNo || '--'} (${fromStn || '--'} -> ${toStn || '--'})`;
       const html = `
         <div style="font-family:system-ui,-apple-system,sans-serif;max-width:580px;line-height:1.55;color:#0f172a;">
-          <h2 style="margin:0 0 10px;color:#059669;">Ticket Booked Successfully via Vande Sister 3.1</h2>
+          <h2 style="margin:0 0 10px;color:#059669;">Ticket Booked Successfully via Vande Sisters 3.1</h2>
           <ul>
             <li><strong>PNR Number:</strong> ${escHtml(pnr || 'Generated on IRCTC (check ERS)')}</li>
             <li><strong>Status / Berths:</strong> ${escHtml(bookingStatus)}</li>
@@ -171,7 +171,7 @@ module.exports = async function handler(req, res) {
       `;
 
       await mailer.sendMail({
-        from: `"Vande Sister Rail Agent" <${gmailUser}>`,
+        from: `"Vande Sisters Rail Agent" <${gmailUser}>`,
         to: TARGET_ALERT_EMAIL,
         subject,
         text: htmlToText(html),

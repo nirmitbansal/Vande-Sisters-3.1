@@ -152,12 +152,15 @@
       .vande-fb-close {
         width: 32px;
         height: 32px;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
         border-radius: 8px;
         border: 1px solid rgba(148, 163, 184, 0.25);
         background: rgba(30, 41, 59, 0.7);
         color: #cbd5e1;
-        font-size: 18px;
-        line-height: 1;
         cursor: pointer;
       }
       .vande-fb-close:hover { color: #ffffff; border-color: rgba(248, 250, 252, 0.4); }
@@ -259,7 +262,12 @@
             <h3 id="vandeFbHeading" class="vande-fb-title">Send Feedback</h3>
             <p class="vande-fb-sub">Sent directly to vandesister.alerts@gmail.com</p>
           </div>
-          <button type="button" class="vande-fb-close" id="vandeFbClose" aria-label="Close">&times;</button>
+          <button type="button" class="vande-fb-close" id="vandeFbClose" aria-label="Close">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
         </div>
 
         <form id="vandeFbForm">

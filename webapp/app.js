@@ -502,7 +502,7 @@ function validatePlan(plan) {
 
 function armFromDashboard(openIrctcTab = false) {
   if (!extConnected) {
-    showToast('Extension bridge not connected yet — make sure Vande Sister 3.1 is enabled in Chrome.', true);
+    showToast('Extension bridge not connected yet — make sure Vande Sisters 3.1 is enabled in Chrome.', true);
     return;
   }
   const plan = readFormAsPlan();

@@ -1264,7 +1264,7 @@
     const inp = document.getElementById('wdAlertEmailInput');
     let email = ((inp && inp.value) || getSavedEmail()).trim();
     if (!email) {
-      email = (window.prompt('Enter your email address for Vande Sister cloud alerts (remembered on this device):') || '').trim();
+      email = (window.prompt('Enter your email address for Vande Sisters cloud alerts (remembered on this device):') || '').trim();
     }
     if (!email || !/@/.test(email)) {
       if (typeof showToast === 'function') showToast('Enter a valid alert email first.', true);

@@ -568,7 +568,7 @@ function ensurePasscodeGateDom() {
   gateOverlayEl.innerHTML = `
     <div class="vande-gate-card" role="dialog" aria-modal="true" aria-labelledby="vandeGateTitle">
       <div class="vande-gate-badge" aria-hidden="true">🔒</div>
-      <h2 id="vandeGateTitle">Vande Sister 3.1</h2>
+      <h2 id="vandeGateTitle">Vande Sisters 3.1</h2>
       <p>Private Family Rail Portal. Enter your family passcode to unlock the AI concierge.</p>
       <input
         id="vandeGateInput"
@@ -2571,7 +2571,7 @@ ${JSON.stringify(currentPlan)}`
     : `Current Form State on Dashboard:
 ${JSON.stringify(currentPlan)}`;
 
-  return `You are Vande Sister 3.1, an agentic Indian Railways IRCTC AI Concierge equipped with live RailRadar schedule, route-verification, Dual-Date window, and Family Nickname tools.
+  return `You are Vande Sisters 3.1, an agentic Indian Railways IRCTC AI Concierge equipped with live RailRadar schedule, route-verification, Dual-Date window, and Family Nickname tools.
 Current IST Date Context:
 - Today (IST): ${dates.todayIst}
 - Tomorrow (IST): ${dates.tomorrowIst}
@@ -2646,7 +2646,7 @@ After calling any needed tools (or immediately if no tools are needed), respond 
 
 function buildTrainAnalystInstruction() {
   const dates = getIstDatesContext();
-  return `You are Vande Sister 3.1's Live Train Analyst.
+  return `You are Vande Sisters 3.1's Live Train Analyst.
 Given the user's request, requestedClass ("NONE_SPECIFIED" if the user has not chosen a class yet), travelDate, and live Indian Railways trains returned (Today IST: ${dates.todayIst}, 60-Day ARP cutoff: ${dates.arp60DayIst}), compare the options concisely:
 1. Pick "topTrainNo" (exact trainNumber from the list) balancing travel duration, convenient departure/arrival hours, class availability, and reliability (prefer regular daily/superfast expresses over 0xxxx Special trains unless a Special is clearly better).
 2. In "verdict" (2 concise sentences max), name the top pick with timings/duration, explain WHY it beats the main alternative(s), and warn if "day" > 1 (Day-2/Day-3 boarding means IRCTC ARP & Tatkal open 1-2 days earlier). If requestedClass is "NONE_SPECIFIED", mention the best available classes on the top pick instead of assuming a class; otherwise warn if requestedClass is missing on any train.
