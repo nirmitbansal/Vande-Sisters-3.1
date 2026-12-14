@@ -1,5 +1,6 @@
 const attachedTabs = new Set();
 const userCanceledTabs = new Set();
+const inFlightBookingKeys = new Set();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const randInt = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
@@ -219,6 +220,68 @@ async function handleCdpTypeText(tabId, text) {
   return true;
 }
 
+async function handleBookingConfirmedAlert(ticket) {
+  if (!ticket || typeof ticket !== 'object') return { ok: false };
+
+  const dedupeKey =
+    ticket.dedupeKey ||
+    ticket.pnr ||
+    `${ticket.trainNumber || ''}|${ticket.travelDate || ''}|${ticket.fromStation || ''}|${ticket.toStation || ''}`;
+
+  if (inFlightBookingKeys.has(dedupeKey)) return { ok: true, deduped: true };
+  inFlightBookingKeys.add(dedupeKey);
+
+  try {
+    const store = await chrome.storage.local.get(['notifyConfig', 'sentBookingKeys', 'dashboardUrl']);
+    const sentList = Array.isArray(store.sentBookingKeys) ? store.sentBookingKeys : [];
+    if (sentList.includes(dedupeKey)) {
+      return { ok: true, deduped: true };
+    }
+
+    const cfg = store.notifyConfig || {};
+    let apiOrigin = cfg.apiOrigin || '';
+    if (!apiOrigin && store.dashboardUrl) {
+      try {
+        apiOrigin = new URL(store.dashboardUrl).origin;
+      } catch (_) {}
+    }
+
+    if (apiOrigin && cfg.familyPasscode && !apiOrigin.includes('localhost') && !apiOrigin.includes('127.0.0.1')) {
+      try {
+        const resp = await fetch(`${apiOrigin}/api/notify`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-family-passcode': cfg.familyPasscode
+          },
+          body: JSON.stringify({
+            kind: 'booking_success',
+            ...ticket,
+            dedupeKey
+          })
+        });
+
+        if (resp.ok) {
+          sentList.push(dedupeKey);
+          await chrome.storage.local.set({
+            pendingBookingAlert: null,
+            sentBookingKeys: sentList.slice(-40)
+          });
+          return { ok: true, sentDirect: true };
+        }
+      } catch (_) {}
+    }
+
+    // Queue fallback so the web portal sends it automatically when open
+    await chrome.storage.local.set({
+      pendingBookingAlert: { ...ticket, dedupeKey }
+    });
+    return { ok: true, queuedForWebTab: true };
+  } finally {
+    inFlightBookingKeys.delete(dedupeKey);
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const tabId = sender && sender.tab ? sender.tab.id : null;
   if (!msg || !msg.type) return false;
@@ -245,6 +308,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'CDP_TYPE_TEXT') {
     handleCdpTypeText(tabId, msg.text).then((ok) => sendResponse({ ok }));
+    return true;
+  }
+
+  if (msg.type === 'BOOKING_CONFIRMED') {
+    handleBookingConfirmedAlert(msg.ticket).then((res) => sendResponse(res));
     return true;
   }
 

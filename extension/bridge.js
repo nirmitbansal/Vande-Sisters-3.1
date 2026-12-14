@@ -20,7 +20,15 @@ function rememberDashboardUrl() {
 function broadcastStateToWebApp() {
   try {
     chrome.storage.local.get(
-      ['armed', 'bookingPlan', 'agentAlert', 'paymentStarted', 'savedTrips', 'familyAliases'],
+      [
+        'armed',
+        'bookingPlan',
+        'agentAlert',
+        'paymentStarted',
+        'savedTrips',
+        'familyAliases',
+        'pendingBookingAlert'
+      ],
       (data) => {
         if (chrome.runtime.lastError) return;
         window.postMessage(
@@ -39,12 +47,37 @@ function broadcastStateToWebApp() {
 
 window.addEventListener('message', (event) => {
   if (event.source !== window || !event.data || event.data.source !== 'VANDE_WEB_31') return;
-  const { action, plan, storagePatch } = event.data;
+  const { action, plan, storagePatch, apiOrigin, familyPasscode, dedupeKey } = event.data;
 
   try {
     if (action === 'GET_STATE') {
       rememberDashboardUrl();
       broadcastStateToWebApp();
+      return;
+    }
+
+    if (action === 'SYNC_NOTIFY_AUTH' && apiOrigin && familyPasscode) {
+      chrome.storage.local.set({
+        notifyConfig: {
+          apiOrigin: String(apiOrigin).replace(/\/+$/, ''),
+          familyPasscode: String(familyPasscode).trim()
+        }
+      });
+      return;
+    }
+
+    if (action === 'ACK_BOOKING_ALERT') {
+      chrome.storage.local.get(['sentBookingKeys'], (d) => {
+        const list = Array.isArray(d.sentBookingKeys) ? d.sentBookingKeys : [];
+        if (dedupeKey && !list.includes(dedupeKey)) list.push(dedupeKey);
+        chrome.storage.local.set(
+          {
+            pendingBookingAlert: null,
+            sentBookingKeys: list.slice(-40)
+          },
+          () => broadcastStateToWebApp()
+        );
+      });
       return;
     }
 

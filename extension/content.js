@@ -3868,3 +3868,169 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   return true;
 });
 // === END OF content.js ===
+// === STAGE 7: POST-PAYMENT PNR & BOOKING CONFIRMATION NOTIFIER ===
+(function initVandeBookingConfirmationWatcher() {
+  const ATTEMPT_TTL_MS = 30 * 60 * 1000;
+  let resultWatchTimer = null;
+  let localHandledKey = '';
+
+  function snapshotActiveVandeAttempt() {
+    if (!state.plan) return;
+    chrome.storage.local.set({
+      vandeActiveAttempt: {
+        planSnapshot: JSON.parse(JSON.stringify(state.plan)),
+        startedAt: Date.now()
+      }
+    });
+  }
+
+  function isIrctcPreConfirmationUrl(u) {
+    return (
+      u.includes('/train-search') ||
+      u.includes('/train-list') ||
+      u.includes('/psgninput') ||
+      u.includes('/reviewBooking') ||
+      u.includes('/bkgPaymentOptions')
+    );
+  }
+
+  function extractBookingOutcomeFromDom() {
+    const raw = (document.body && document.body.innerText) || '';
+    if (!raw || raw.length < 40) return null;
+
+    const pnrMatch = raw.match(/\bpnr(?:\s*(?:no\.?|number))?[\s:\-]{0,15}(\d{10}|\d{3}[\s\-]\d{7})\b/i);
+    const pnr = pnrMatch ? pnrMatch[1].replace(/\D/g, '') : '';
+
+    const hasExplicitFail =
+      /\b(transaction\s+failed|payment\s+failed|booking\s+failed|ticket\s+not\s+booked)\b/i.test(raw);
+    const hasExplicitSuccess =
+      /\b(booking\s+confirmed|ticket\s+booked\s+successfully|congratulations!?\s+you\s+have\s+successfully\s+booked|thank\s+you\s+for\s+booking|electronic\s+reservation\s+slip)\b/i.test(
+        raw
+      );
+
+    if (!pnr && hasExplicitFail) {
+      return { outcome: 'failed' };
+    }
+    if (!pnr && !hasExplicitSuccess) {
+      return null;
+    }
+
+    const txnMatch = raw.match(/\btransaction\s*id[\s:\-]{0,10}([A-Z0-9]{8,24})\b/i);
+    const fareMatch = raw.match(/total\s*(?:fare|amount)[^\n₹]{0,25}(₹\s*[\d,]+(?:\.\d{1,2})?)/i);
+    const berthMatches = Array.from(
+      raw.matchAll(/\b((?:CNF|RAC|WL|GNWL|RLWL|PQWL|TQWL)\s*\/[A-Z0-9\s\/\-]{1,22})/gi)
+    )
+      .map((m) => m[1].replace(/\s+/g, '').toUpperCase())
+      .filter((v, idx, arr) => arr.indexOf(v) === idx)
+      .slice(0, 6);
+
+    return {
+      outcome: 'confirmed',
+      pnr,
+      transactionId: txnMatch ? txnMatch[1] : '',
+      totalFare: fareMatch ? fareMatch[1].replace(/\s+/g, '') : '',
+      bookingStatus: berthMatches.length > 0 ? berthMatches.join(', ') : 'Confirmed on IRCTC'
+    };
+  }
+
+  function monitorPostPaymentResultPage() {
+    if (!window.location.hostname.includes('irctc.co.in')) return;
+    if (isIrctcPreConfirmationUrl(window.location.href)) return;
+
+    chrome.storage.local.get(['vandeActiveAttempt', 'bookingPlan'], (data) => {
+      const attempt = data && data.vandeActiveAttempt;
+      if (!attempt || !attempt.startedAt || Date.now() - attempt.startedAt > ATTEMPT_TTL_MS) return;
+
+      if (resultWatchTimer) clearInterval(resultWatchTimer);
+      let checks = 0;
+
+      resultWatchTimer = setInterval(() => {
+        checks++;
+        if (isIrctcPreConfirmationUrl(window.location.href) || checks > 35) {
+          clearInterval(resultWatchTimer);
+          resultWatchTimer = null;
+          return;
+        }
+        if (isLoadingOverlayVisible()) return;
+
+        const res = extractBookingOutcomeFromDom();
+        if (!res) return;
+
+        clearInterval(resultWatchTimer);
+        resultWatchTimer = null;
+
+        if (res.outcome === 'failed') {
+          chrome.storage.local.remove('vandeActiveAttempt');
+          return;
+        }
+
+        const plan = attempt.planSnapshot || data.bookingPlan || state.plan || {};
+        const dedupeKey =
+          res.pnr ||
+          `${plan.trainNumber || ''}|${plan.travelDate || ''}|${plan.fromStation || ''}|${plan.toStation || ''}|${attempt.startedAt}`;
+
+        if (localHandledKey === dedupeKey) return;
+        localHandledKey = dedupeKey;
+
+        const ticket = {
+          dedupeKey,
+          pnr: res.pnr,
+          transactionId: res.transactionId,
+          totalFare: res.totalFare,
+          bookingStatus: res.bookingStatus,
+          trainNumber: plan.trainNumber || '',
+          fromStation: plan.fromStation || '',
+          toStation: plan.toStation || '',
+          travelDate: plan.travelDate || '',
+          travelClass: getActiveTravelClass(plan) || plan.travelClass || '',
+          quota: plan.quota || 'GENERAL',
+          mode: plan.mode || 'NORMAL',
+          paymentMethod: plan.paymentMethod || '',
+          passengers: plan.passengers || []
+        };
+
+        chrome.storage.local.remove('vandeActiveAttempt');
+        updateBadge(
+          res.pnr ? `Ticket Booked! PNR ${res.pnr} · Alert Sent` : 'Ticket Booked! Alert Sent',
+          '#137333'
+        );
+
+        try {
+          chrome.runtime.sendMessage({ type: 'BOOKING_CONFIRMED', ticket });
+        } catch (_) {}
+      }, 450);
+    });
+  }
+
+  setInterval(() => {
+    const u = window.location.href;
+    if (
+      state.armed &&
+      state.plan &&
+      (state.paymentStarted || u.includes('/reviewBooking') || u.includes('/bkgPaymentOptions'))
+    ) {
+      snapshotActiveVandeAttempt();
+    }
+    if (!resultWatchTimer && window.location.hostname.includes('irctc.co.in') && !isIrctcPreConfirmationUrl(u)) {
+      monitorPostPaymentResultPage();
+    }
+  }, 900);
+
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!window.location.href.includes('/bkgPaymentOptions') || !state.plan) return;
+      const btn = e.target && e.target.closest && e.target.closest('button, a, [role="button"], input');
+      if (btn && /pay\s*&\s*book/i.test(btn.textContent || btn.value || '')) {
+        snapshotActiveVandeAttempt();
+      }
+    },
+    true
+  );
+
+  chrome.storage.onChanged.addListener((changes) => {
+    if (changes.paymentStarted && changes.paymentStarted.newValue) {
+      snapshotActiveVandeAttempt();
+    }
+  });
+})();

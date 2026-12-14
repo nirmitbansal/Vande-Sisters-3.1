@@ -1,6 +1,84 @@
-(function initVandeFeedback() {
-  // Replace YOUR_FORM_ID with your real Formspree ID (e.g., https://formspree.io/f/xabcdefg)
-  const FORMSPREE_ENDPOINT = 'https://formspree.io/f/https://formspree.io/f/mgayaldn';
+(function initVandeFeedbackAndBookingSync() {
+  const FAMILY_PASSCODE_STORAGE = 'vande_family_passcode_v31';
+  let lastSyncedToken = '';
+  let fallbackSendingKey = '';
+
+  function getPasscode() {
+    return (localStorage.getItem(FAMILY_PASSCODE_STORAGE) || '').trim();
+  }
+
+  function syncNotifyAuthToExtension() {
+    if (window.location.protocol === 'file:') return;
+    const passcode = getPasscode();
+    if (!passcode) return;
+    const token = `${window.location.origin}|${passcode}`;
+    if (token === lastSyncedToken) return;
+    lastSyncedToken = token;
+
+    window.postMessage(
+      {
+        source: 'VANDE_WEB_31',
+        action: 'SYNC_NOTIFY_AUTH',
+        apiOrigin: window.location.origin,
+        familyPasscode: passcode
+      },
+      window.location.origin
+    );
+  }
+
+  async function sendPendingBookingAlertFallback(pending) {
+    if (!pending || typeof pending !== 'object') return;
+    const passcode = getPasscode();
+    if (!passcode) return;
+
+    const key = pending.dedupeKey || pending.pnr || `${pending.trainNumber}|${pending.travelDate}`;
+    if (!key || fallbackSendingKey === key) return;
+    fallbackSendingKey = key;
+
+    try {
+      const resp = await fetch('/api/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-family-passcode': passcode
+        },
+        body: JSON.stringify({
+          kind: 'booking_success',
+          ...pending
+        })
+      });
+
+      if (resp.ok) {
+        window.postMessage(
+          {
+            source: 'VANDE_WEB_31',
+            action: 'ACK_BOOKING_ALERT',
+            dedupeKey: key
+          },
+          window.location.origin
+        );
+        if (typeof showToast === 'function') {
+          showToast(`Ticket booked alert sent${pending.pnr ? ` (PNR ${pending.pnr})` : ''}!`);
+        }
+      }
+    } catch (_) {
+    } finally {
+      setTimeout(() => {
+        if (fallbackSendingKey === key) fallbackSendingKey = '';
+      }, 4000);
+    }
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window || !event.data || event.data.source !== 'VANDE_EXT_31') return;
+    if (event.data.type !== 'STATE_SYNC') return;
+
+    syncNotifyAuthToExtension();
+    const payload = event.data.payload || {};
+    if (payload.pendingBookingAlert) {
+      sendPendingBookingAlertFallback(payload.pendingBookingAlert);
+    }
+  });
 
   function injectFeedbackStyles() {
     if (document.getElementById('vandeFbStyles')) return;
@@ -46,9 +124,7 @@
         backdrop-filter: blur(6px);
         -webkit-backdrop-filter: blur(6px);
       }
-      .vande-fb-backdrop.open {
-        display: flex;
-      }
+      .vande-fb-backdrop.open { display: flex; }
       .vande-fb-modal {
         width: 100%;
         max-width: 440px;
@@ -71,17 +147,8 @@
         gap: 12px;
         margin-bottom: 14px;
       }
-      .vande-fb-title {
-        margin: 0;
-        font-size: 16px;
-        font-weight: 800;
-        color: #ffffff;
-      }
-      .vande-fb-sub {
-        margin: 2px 0 0;
-        font-size: 12px;
-        color: #94a3b8;
-      }
+      .vande-fb-title { margin: 0; font-size: 16px; font-weight: 800; color: #ffffff; }
+      .vande-fb-sub { margin: 2px 0 0; font-size: 12px; color: #94a3b8; }
       .vande-fb-close {
         width: 32px;
         height: 32px;
@@ -93,16 +160,8 @@
         line-height: 1;
         cursor: pointer;
       }
-      .vande-fb-close:hover {
-        color: #ffffff;
-        border-color: rgba(248, 250, 252, 0.4);
-      }
-      .vande-fb-field {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        margin-bottom: 12px;
-      }
+      .vande-fb-close:hover { color: #ffffff; border-color: rgba(248, 250, 252, 0.4); }
+      .vande-fb-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
       .vande-fb-field label {
         font-size: 11.5px;
         font-weight: 700;
@@ -126,13 +185,8 @@
       }
       .vande-fb-field input:focus,
       .vande-fb-field select:focus,
-      .vande-fb-field textarea:focus {
-        border-color: rgba(96, 165, 250, 0.75);
-      }
-      .vande-fb-field textarea {
-        min-height: 96px;
-        resize: vertical;
-      }
+      .vande-fb-field textarea:focus { border-color: rgba(96, 165, 250, 0.75); }
+      .vande-fb-field textarea { min-height: 96px; resize: vertical; }
       .vande-fb-status {
         display: none;
         margin-bottom: 12px;
@@ -153,12 +207,7 @@
         border: 1px solid rgba(248, 113, 113, 0.45);
         color: #fee2e2;
       }
-      .vande-fb-actions {
-        display: flex;
-        justify-content: flex-end;
-        gap: 8px;
-        margin-top: 6px;
-      }
+      .vande-fb-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
       .vande-fb-submit {
         height: 38px;
         padding: 0 18px;
@@ -170,13 +219,8 @@
         font-weight: 800;
         cursor: pointer;
       }
-      .vande-fb-submit:hover:not(:disabled) {
-        background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
-      }
-      .vande-fb-submit:disabled {
-        opacity: 0.6;
-        cursor: not-allowed;
-      }
+      .vande-fb-submit:hover:not(:disabled) { background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%); }
+      .vande-fb-submit:disabled { opacity: 0.6; cursor: not-allowed; }
       .vande-fb-cancel {
         height: 38px;
         padding: 0 14px;
@@ -213,7 +257,7 @@
         <div class="vande-fb-head">
           <div>
             <h3 id="vandeFbHeading" class="vande-fb-title">Send Feedback</h3>
-            <p class="vande-fb-sub">Report an IRCTC bug or suggest an improvement.</p>
+            <p class="vande-fb-sub">Sent directly to vandesisters.alert@gmail.com</p>
           </div>
           <button type="button" class="vande-fb-close" id="vandeFbClose" aria-label="Close">&times;</button>
         </div>
@@ -285,18 +329,20 @@
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (FORMSPREE_ENDPOINT.includes('YOUR_FORM_ID')) {
-        setStatus('error', 'Formspree ID not set yet. Replace YOUR_FORM_ID inside webapp/feedback.js.');
+      const passcode = getPasscode();
+      if (!passcode) {
+        setStatus('error', 'Unlock the family portal first before sending feedback.');
         return;
       }
 
       const extBadge = document.getElementById('extConnBadge');
       const payload = {
+        kind: 'feedback',
         name: form.name.value.trim(),
         category: form.category.value,
         message: form.message.value.trim(),
-        extension_status: extBadge ? extBadge.textContent.trim() : 'Unknown',
-        page_url: window.location.href
+        extensionStatus: extBadge ? extBadge.textContent.trim() : 'Unknown',
+        pageUrl: window.location.href
       };
 
       submitBtn.disabled = true;
@@ -304,29 +350,25 @@
       setStatus('', '');
 
       try {
-        const res = await fetch(FORMSPREE_ENDPOINT, {
+        const res = await fetch('/api/notify', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Accept: 'application/json'
+            'x-family-passcode': passcode
           },
           body: JSON.stringify(payload)
         });
 
-        if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
           form.reset();
-          setStatus('success', 'Feedback sent! Thank you.');
+          setStatus('success', 'Feedback sent directly to vandesisters.alert@gmail.com!');
           setTimeout(closeModal, 1600);
         } else {
-          const data = await res.json().catch(() => ({}));
-          const errMsg =
-            Array.isArray(data.errors) && data.errors.length
-              ? data.errors.map((err) => err.message).join(', ')
-              : 'Could not send feedback. Please try again.';
-          setStatus('error', errMsg);
+          setStatus('error', (data.error && data.error.message) || 'Could not send feedback. Please try again.');
         }
       } catch (_) {
-        setStatus('error', 'Network error. Check your internet connection and try again.');
+        setStatus('error', 'Network error. Make sure you are on the hosted Vercel site and try again.');
       } finally {
         submitBtn.disabled = false;
         submitBtn.textContent = 'Send Feedback';
@@ -334,10 +376,42 @@
     });
   }
 
+  window.VandeNotify = {
+    syncNotifyAuthToExtension,
+    async sendTestBookingAlert() {
+      const passcode = getPasscode();
+      const res = await fetch('/api/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-family-passcode': passcode
+        },
+        body: JSON.stringify({
+          kind: 'booking_success',
+          pnr: 'TEST123456',
+          trainNumber: document.getElementById('trainInput')?.value || '12956',
+          fromStation: document.getElementById('fromInput')?.value || 'JP',
+          toStation: document.getElementById('toInput')?.value || 'MMCT',
+          travelDate: document.getElementById('dateInput')?.value || '2027-02-12',
+          travelClass: document.getElementById('classSelect')?.value || '3A',
+          quota: document.getElementById('quotaSelect')?.value || 'GENERAL',
+          bookingStatus: 'CNF/B2/36/LB (Test Verification)',
+          passengers: ['TEST PASSENGER']
+        })
+      });
+      return res.json();
+    }
+  };
+
   injectFeedbackStyles();
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', buildFeedbackUI);
+    document.addEventListener('DOMContentLoaded', () => {
+      buildFeedbackUI();
+      syncNotifyAuthToExtension();
+    });
   } else {
     buildFeedbackUI();
+    syncNotifyAuthToExtension();
   }
+  setInterval(syncNotifyAuthToExtension, 4000);
 })();
