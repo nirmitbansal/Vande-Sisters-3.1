@@ -100,8 +100,6 @@ module.exports = async function handler(req, res) {
       const name = String(body.name || 'Family Member').trim();
       const category = String(body.category || 'General Feedback').trim();
       const message = String(body.message || '').trim();
-      const extStatus = String(body.extensionStatus || 'Unknown').trim();
-      const pageUrl = String(body.pageUrl || '').trim();
 
       if (!message) {
         return res.status(400).json({ error: { message: 'Feedback message is required.' } });
@@ -114,9 +112,7 @@ module.exports = async function handler(req, res) {
           <ul>
             <li><strong>From:</strong> ${escHtml(name)}</li>
             <li><strong>Category:</strong> ${escHtml(category)}</li>
-            <li><strong>Extension Status:</strong> ${escHtml(extStatus)}</li>
             <li><strong>Submitted At:</strong> ${escHtml(timestampIst)}</li>
-            ${pageUrl ? `<li><strong>Page:</strong> ${escHtml(pageUrl)}</li>` : ''}
           </ul>
           <div style="margin-top:12px;padding:12px 14px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;white-space:pre-wrap;">${escHtml(message)}</div>
         </div>
@@ -132,7 +128,7 @@ module.exports = async function handler(req, res) {
 
       return res.status(200).json({ ok: true, sentTo: TARGET_ALERT_EMAIL });
     }
-
+    
     if (kind === 'booking_success') {
       const pnr = String(body.pnr || '').trim();
       const trainNo = String(body.trainNumber || '').trim();
