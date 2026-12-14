@@ -475,6 +475,14 @@ function armFromDashboard(openIrctcTab = false) {
     showToast(`Please fill: ${missing.join(', ')}`, true);
     return;
   }
+  const routeErr =
+    window.VandeWatchdogUI && typeof window.VandeWatchdogUI.getRouteValidationError === 'function'
+      ? window.VandeWatchdogUI.getRouteValidationError()
+      : '';
+  if (routeErr) {
+    showToast(routeErr, true);
+    return;
+  }
 
   sendToExtension({ action: 'ARM_AGENT', plan });
   showToast(openIrctcTab ? 'Agent ARMED — opening IRCTC!' : 'Agent ARMED in Chrome!');

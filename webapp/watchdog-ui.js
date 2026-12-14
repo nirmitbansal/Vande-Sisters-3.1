@@ -18,6 +18,13 @@
   const trainRouteCache = new Map();
   let scheduleLookupTimer = null;
   let scheduleLookupSeq = 0;
+  let routeValidationState = {
+    error: '',
+    canSwap: false,
+    trainNo: '',
+    from: '',
+    to: ''
+  };
 
   function getTodayIstIso() {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -109,6 +116,23 @@
     return 1;
   }
 
+  function getStopCode(stop) {
+    return String(
+      stop?.stationCode || stop?.station_code || stop?.code || stop?.stnCode || stop?.station?.code || ''
+    )
+      .trim()
+      .toUpperCase();
+  }
+
+  function getStopOrderValue(stop) {
+    for (const v of [stop?.sequence, stop?.seq, stop?.stopNumber, stop?.stop_number, stop?.serialNo]) {
+      if (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) {
+        return Number(v);
+      }
+    }
+    return null;
+  }
+
   function extractRouteFromPayload(payload) {
     const inner = payload && payload.data !== undefined ? payload.data : payload;
     if (!inner || typeof inner !== 'object') return { trainName: '', stops: [] };
@@ -128,29 +152,65 @@
       trainObj.stations,
       trainObj.schedule
     ];
-    const stops = candidates.find((arr) => Array.isArray(arr) && arr.length > 0) || [];
+    const rawStops = candidates.find((arr) => Array.isArray(arr) && arr.length > 0) || [];
+    const stops = rawStops.slice();
+    const orderVals = stops.map(getStopOrderValue);
+    if (stops.length > 1 && orderVals.every((v) => v !== null)) {
+      stops.sort((a, b) => getStopOrderValue(a) - getStopOrderValue(b));
+    }
     return { trainName, stops };
   }
 
-  function resolveStopFromRoute(routeData, fromStation) {
+  function resolveStopFromRoute(routeData, fromStation, toStation) {
     if (!routeData || !Array.isArray(routeData.stops) || routeData.stops.length === 0) return null;
-    const target = String(fromStation || '').trim().toUpperCase();
-    let stop = null;
+    const fromCode = String(fromStation || '').trim().toUpperCase();
+    const toCode = String(toStation || '').trim().toUpperCase();
+    const stops = routeData.stops;
 
-    if (target) {
-      stop = routeData.stops.find((s) => {
-        const code = String(
-          s?.stationCode || s?.station_code || s?.code || s?.station?.code || ''
-        )
-          .trim()
-          .toUpperCase();
-        return code === target;
-      });
-      if (!stop) return { notHalting: true };
-    } else {
-      stop = routeData.stops[0];
+    const fromIdx = fromCode ? stops.findIndex((s) => getStopCode(s) === fromCode) : 0;
+    const toIdx = toCode ? stops.findIndex((s) => getStopCode(s) === toCode) : -1;
+
+    if (fromCode && fromIdx === -1) {
+      return {
+        status: 'NO_HALT_FROM',
+        error: `Train does not halt at ${fromCode}.`,
+        placeholder: `No halt at ${fromCode}`
+      };
     }
 
+    if (toCode && toIdx === -1) {
+      return {
+        status: 'NO_HALT_TO',
+        error: `Train does not halt at ${toCode}.`,
+        placeholder: `No halt at ${toCode}`
+      };
+    }
+
+    if (fromCode && toCode && fromIdx >= toIdx) {
+      if (fromIdx === toIdx) {
+        return {
+          status: 'SAME_STATION',
+          error: `From (${fromCode}) and To (${toCode}) cannot be the same station.`,
+          placeholder: 'Same From & To station'
+        };
+      }
+      return {
+        status: 'WRONG_DIRECTION',
+        canSwap: true,
+        error: `Runs ${toCode} → ${fromCode}, never ${fromCode} → ${toCode}.`,
+        placeholder: `Wrong direction (${toCode} → ${fromCode})`
+      };
+    }
+
+    if (fromCode && fromIdx === stops.length - 1) {
+      return {
+        status: 'TERMINATES_AT_FROM',
+        error: `Train terminates at ${fromCode} (cannot board here).`,
+        placeholder: `Terminates at ${fromCode}`
+      };
+    }
+
+    const stop = stops[fromIdx];
     const depCandidates = [
       stop.departureMinutes,
       stop.departure_minutes,
@@ -173,16 +233,10 @@
       }
     }
 
-    const stopCode = String(
-      stop?.stationCode || stop?.station_code || stop?.code || stop?.station?.code || target
-    )
-      .trim()
-      .toUpperCase();
-
     return {
-      notHalting: false,
+      status: 'OK',
       trainName: routeData.trainName || '',
-      fromStation: stopCode,
+      fromStation: getStopCode(stop) || fromCode,
       depTime,
       boardingDayNumber: extractDayFromStop(stop, rawDepMinutes)
     };
@@ -201,6 +255,69 @@
       inner.list
     ];
     return known.find((arr) => Array.isArray(arr)) || [];
+  }
+
+  function setRouteValidation(state) {
+    routeValidationState = {
+      error: (state && state.error) || '',
+      canSwap: Boolean(state && state.canSwap),
+      trainNo: (state && state.trainNo) || '',
+      from: (state && state.from) || '',
+      to: (state && state.to) || ''
+    };
+    renderRouteErrorBanner();
+  }
+
+  function renderRouteErrorBanner() {
+    const trainEl = document.getElementById('trainInput');
+    const hostBox = trainEl && trainEl.closest('.form-section-box');
+    if (!hostBox) return;
+
+    let banner = document.getElementById('wdRouteErrorBanner');
+    if (!routeValidationState.error) {
+      if (banner) banner.remove();
+      return;
+    }
+
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'wdRouteErrorBanner';
+      banner.className = 'wd-route-err';
+      hostBox.appendChild(banner);
+    }
+
+    banner.replaceChildren();
+
+    const msg = document.createElement('span');
+    const trainLabel = routeValidationState.trainNo ? `Train ${routeValidationState.trainNo}: ` : '';
+    msg.textContent = `⚠️ Route mismatch — ${trainLabel}${routeValidationState.error}`;
+    banner.appendChild(msg);
+
+    if (routeValidationState.canSwap && routeValidationState.from && routeValidationState.to) {
+      const swapBtn = document.createElement('button');
+      swapBtn.type = 'button';
+      swapBtn.className = 'btn-sm wd-swap-btn';
+      swapBtn.textContent = `⇄ Swap to ${routeValidationState.to} → ${routeValidationState.from}`;
+      swapBtn.addEventListener('click', () => {
+        const fromEl = document.getElementById('fromInput');
+        const toEl = document.getElementById('toInput');
+        if (!fromEl || !toEl) return;
+        const oldFrom = fromEl.value;
+        fromEl.value = toEl.value;
+        toEl.value = oldFrom;
+        fromEl.dispatchEvent(new Event('input', { bubbles: true }));
+        fromEl.dispatchEvent(new Event('change', { bubbles: true }));
+        toEl.dispatchEvent(new Event('input', { bubbles: true }));
+        toEl.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      banner.appendChild(swapBtn);
+    }
+  }
+
+  function getRouteValidationError() {
+    if (!routeValidationState.error) return '';
+    const prefix = routeValidationState.trainNo ? `Train ${routeValidationState.trainNo}: ` : '';
+    return `${prefix}${routeValidationState.error}`;
   }
 
   function isOutsideArpWindow(arpDateIso) {
@@ -271,53 +388,71 @@
     } catch (_) {}
   }
 
-  function lookupTrainMeta(trainNumber, fromStation) {
+  function lookupTrainMeta(trainNumber, fromStation, toStation) {
     const tr = String(trainNumber || '').trim();
     const from = String(fromStation || '').trim().toUpperCase();
+    const to = String(toStation || '').trim().toUpperCase();
     if (!tr) return null;
 
     if (trainRouteCache.has(tr)) {
-      const resolved = resolveStopFromRoute(trainRouteCache.get(tr), from);
-      if (resolved && !resolved.notHalting && resolved.depTime) {
-        return {
-          trainNumber: tr,
-          trainName: resolved.trainName,
-          fromStation: resolved.fromStation,
-          depTime: resolved.depTime,
-          boardingDayNumber: resolved.boardingDayNumber
-        };
-      }
-      if (resolved && resolved.notHalting) {
-        return { notHalting: true, trainNumber: tr, fromStation: from };
+      const resolved = resolveStopFromRoute(trainRouteCache.get(tr), from, to);
+      if (resolved) {
+        return { ...resolved, trainNumber: tr, fromStation: resolved.fromStation || from, toStation: to };
       }
     }
+
+    // When To Code is filled, require full route validation rather than trusting a From-only cache
+    if (to) return null;
 
     const map = readTrainMetaCache();
     if (from) {
-      if (map[`${tr}|${from}`] && map[`${tr}|${from}`].depTime) return map[`${tr}|${from}`];
-      if (map[tr] && map[tr].fromStation === from && map[tr].depTime) return map[tr];
+      if (map[`${tr}|${from}`] && map[`${tr}|${from}`].depTime) return { status: 'OK', ...map[`${tr}|${from}`] };
+      if (map[tr] && map[tr].fromStation === from && map[tr].depTime) return { status: 'OK', ...map[tr] };
     } else if (map[tr] && map[tr].depTime) {
-      return map[tr];
+      return { status: 'OK', ...map[tr] };
     }
 
-    const cloudMatch = activeCloudTrips.find(
-      (t) =>
-        String(t.trainNo || '').trim() === tr &&
-        (!from || String(t.from || '').trim().toUpperCase() === from)
-    );
-    if (cloudMatch && normalize24HourTime(cloudMatch.boardingTime)) {
-      return {
-        trainNumber: tr,
-        trainName: cloudMatch.trainName || '',
-        fromStation: cloudMatch.from || from,
-        depTime: normalize24HourTime(cloudMatch.boardingTime),
-        boardingDayNumber: Math.max(1, Number(cloudMatch.boardingDayNumber) || 1)
-      };
-    }
     return null;
   }
 
-  async function fetchTrainDepTimeFromApi(trainNumber, fromStation, seq) {
+  function applyRouteValidationResult(trainNumber, fromStation, toStation, resolved) {
+    const timeInp = document.getElementById('wdBoardingTimeInput');
+    const daySel = document.getElementById('wdBoardingDaySelect');
+    if (!timeInp || !daySel) return;
+
+    if (resolved && resolved.status === 'OK' && resolved.depTime) {
+      setRouteValidation({ error: '' });
+      setSelectedTrainMeta({
+        trainNumber,
+        trainName: resolved.trainName || '',
+        fromStation: resolved.fromStation || fromStation,
+        depTime: resolved.depTime,
+        boardingDayNumber: resolved.boardingDayNumber || 1
+      });
+      return;
+    }
+
+    selectedTrainMeta = {
+      trainNumber,
+      trainName: '',
+      fromStation,
+      depTime: '',
+      boardingDayNumber: 1
+    };
+    timeInp.value = '';
+    timeInp.placeholder = (resolved && resolved.placeholder) || 'Route mismatch';
+    daySel.value = '1';
+    setRouteValidation({
+      error: (resolved && resolved.error) || `Does not run from ${fromStation} to ${toStation}.`,
+      canSwap: Boolean(resolved && resolved.canSwap),
+      trainNo: trainNumber,
+      from: fromStation,
+      to: toStation
+    });
+    renderDualDateCard();
+  }
+
+  async function fetchTrainDepTimeFromApi(trainNumber, fromStation, toStation, seq) {
     const timeInp = document.getElementById('wdBoardingTimeInput');
     const daySel = document.getElementById('wdBoardingDaySelect');
     if (!timeInp || !daySel) return;
@@ -329,7 +464,7 @@
     }
 
     timeInp.value = '';
-    timeInp.placeholder = 'Fetching time...';
+    timeInp.placeholder = 'Checking route...';
 
     try {
       let routeData = trainRouteCache.get(trainNumber);
@@ -352,36 +487,14 @@
       if (seq !== scheduleLookupSeq) return;
 
       if (routeData) {
-        const resolved = resolveStopFromRoute(routeData, fromStation);
-        if (resolved && resolved.notHalting) {
-          selectedTrainMeta = {
-            trainNumber,
-            trainName: routeData.trainName || '',
-            fromStation,
-            depTime: '',
-            boardingDayNumber: 1
-          };
-          timeInp.value = '';
-          timeInp.placeholder = `No halt at ${fromStation}`;
-          daySel.value = '1';
-          renderDualDateCard();
-          return;
-        }
-        if (resolved && resolved.depTime) {
-          setSelectedTrainMeta({
-            trainNumber,
-            trainName: resolved.trainName,
-            fromStation: resolved.fromStation,
-            depTime: resolved.depTime,
-            boardingDayNumber: resolved.boardingDayNumber
-          });
-          timeInp.placeholder = 'Auto-fills from Train No.';
+        const resolved = resolveStopFromRoute(routeData, fromStation, toStation);
+        if (resolved) {
+          applyRouteValidationResult(trainNumber, fromStation, toStation, resolved);
           return;
         }
       }
 
-      // Fallback: if route endpoint lacked stops and both From & To are present, check trains-between
-      const toStation = (document.getElementById('toInput')?.value || '').trim().toUpperCase();
+      // Fallback: if /trains/{no} lacked stops and both From & To are present, check trains-between
       const dateIso = (document.getElementById('dateInput')?.value || '').trim();
       if (fromStation && toStation && fromStation !== toStation) {
         const qs = new URLSearchParams({ src: fromStation, dst: toStation });
@@ -431,17 +544,52 @@
               const tName = String(
                 match.train?.trainName || match.trainName || match.train_name || ''
               ).trim();
-              setSelectedTrainMeta({
-                trainNumber,
+              applyRouteValidationResult(trainNumber, fromStation, toStation, {
+                status: 'OK',
                 trainName: tName,
                 fromStation,
                 depTime,
                 boardingDayNumber: dayNum
               });
-              timeInp.placeholder = 'Auto-fills from Train No.';
               return;
             }
           }
+
+          // Not found on from -> to: check reverse direction (to -> from)
+          const revQs = new URLSearchParams({ src: toStation, dst: fromStation });
+          if (/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) revQs.set('date', dateIso);
+          const revResp = await fetch(`/api/railradar?${revQs.toString()}`, {
+            method: 'GET',
+            headers: { 'x-family-passcode': passcode }
+          });
+          if (seq !== scheduleLookupSeq) return;
+          if (revResp.ok) {
+            const revPayload = await revResp.json().catch(() => ({}));
+            const revList = extractTrainArrayFromBetween(revPayload);
+            const revMatch = revList.some((item) => {
+              const nested = item?.train && typeof item.train === 'object' ? item.train : {};
+              const num = String(
+                nested.trainNumber || item?.trainNumber || item?.train_number || item?.number || ''
+              ).trim();
+              return num === trainNumber;
+            });
+            if (revMatch) {
+              applyRouteValidationResult(trainNumber, fromStation, toStation, {
+                status: 'WRONG_DIRECTION',
+                canSwap: true,
+                error: `Runs ${toStation} → ${fromStation}, never ${fromStation} → ${toStation}.`,
+                placeholder: `Wrong direction (${toStation} → ${fromStation})`
+              });
+              return;
+            }
+          }
+
+          applyRouteValidationResult(trainNumber, fromStation, toStation, {
+            status: 'NOT_ON_ROUTE',
+            error: `Does not run from ${fromStation} to ${toStation}.`,
+            placeholder: `Not on ${fromStation} → ${toStation}`
+          });
+          return;
         }
       }
 
@@ -458,6 +606,7 @@
   function syncMetaFromFormTrain(allowRemoteFetch = true) {
     const tr = (document.getElementById('trainInput')?.value || '').trim();
     const from = (document.getElementById('fromInput')?.value || '').trim().toUpperCase();
+    const to = (document.getElementById('toInput')?.value || '').trim().toUpperCase();
     const timeInp = document.getElementById('wdBoardingTimeInput');
     const daySel = document.getElementById('wdBoardingDaySelect');
     if (!timeInp || !daySel) return;
@@ -469,6 +618,7 @@
 
     if (!/^\d{5}$/.test(tr)) {
       scheduleLookupSeq++;
+      setRouteValidation({ error: '' });
       selectedTrainMeta = {
         trainNumber: tr,
         trainName: '',
@@ -483,33 +633,14 @@
       return;
     }
 
-    const cached = lookupTrainMeta(tr, from);
-    if (cached && cached.notHalting) {
+    const cached = lookupTrainMeta(tr, from, to);
+    if (cached) {
       scheduleLookupSeq++;
-      selectedTrainMeta = {
-        trainNumber: tr,
-        trainName: '',
-        fromStation: from,
-        depTime: '',
-        boardingDayNumber: 1
-      };
-      timeInp.value = '';
-      timeInp.placeholder = `No halt at ${from}`;
-      daySel.value = '1';
-      renderDualDateCard();
+      applyRouteValidationResult(tr, from, to, cached);
       return;
     }
 
-    if (cached && cached.depTime) {
-      scheduleLookupSeq++;
-      selectedTrainMeta = { ...cached };
-      timeInp.value = cached.depTime;
-      timeInp.placeholder = 'Auto-fills from Train No.';
-      daySel.value = String(Math.min(4, cached.boardingDayNumber || 1));
-      renderDualDateCard();
-      return;
-    }
-
+    setRouteValidation({ error: '' });
     selectedTrainMeta = {
       trainNumber: tr,
       trainName: '',
@@ -525,7 +656,7 @@
 
     const seq = ++scheduleLookupSeq;
     scheduleLookupTimer = setTimeout(() => {
-      fetchTrainDepTimeFromApi(tr, from, seq);
+      fetchTrainDepTimeFromApi(tr, from, to, seq);
     }, 450);
   }
 
@@ -588,6 +719,32 @@
         outline: none;
         box-shadow: none;
         border-color: rgba(96, 165, 250, 0.28);
+      }
+      .wd-route-err {
+        margin-top: 10px;
+        padding: 9px 11px;
+        border-radius: 9px;
+        background: rgba(153, 27, 27, 0.55);
+        border: 1px solid rgba(248, 113, 113, 0.55);
+        color: #fee2e2;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1.45;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .wd-swap-btn {
+        background: rgba(249, 115, 22, 0.92);
+        color: #ffffff;
+        border: 1px solid rgba(253, 186, 116, 0.65);
+        font-weight: 800;
+        cursor: pointer;
+      }
+      .wd-swap-btn:hover {
+        background: #ea580c;
       }
       .wd-dual-box {
         border-radius: 11px;
@@ -851,7 +1008,7 @@
     emailInp.value = getSavedEmail();
     emailInp.addEventListener('change', () => saveEmail(emailInp.value));
 
-    ['trainInput', 'fromInput'].forEach((id) => {
+    ['trainInput', 'fromInput', 'toInput'].forEach((id) => {
       const el = document.getElementById(id);
       if (el) {
         el.addEventListener('change', () => syncMetaFromFormTrain(true));
@@ -879,6 +1036,7 @@
       'quotaSelect',
       'modeSelect',
       'fromInput',
+      'toInput',
       'trainInput',
       'wdBoardingDaySelect',
       'wdAlertTypeSelect'
@@ -1018,6 +1176,12 @@
   }
 
   async function armCurrentFormTrip() {
+    const routeErr = getRouteValidationError();
+    if (routeErr) {
+      if (typeof showToast === 'function') showToast(routeErr, true);
+      return;
+    }
+
     const email = resolveAlertEmailOrPrompt();
     if (!email) return;
 
@@ -1273,6 +1437,8 @@
       writeTrainMetaCache(selectedTrainMeta.trainNumber, fromCode, selectedTrainMeta);
     }
 
+    setRouteValidation({ error: '' });
+
     const daySel = document.getElementById('wdBoardingDaySelect');
     const timeInp = document.getElementById('wdBoardingTimeInput');
     if (daySel) daySel.value = String(Math.min(4, selectedTrainMeta.boardingDayNumber));
@@ -1286,6 +1452,7 @@
   window.VandeWatchdogUI = {
     computeDualDate,
     setSelectedTrainMeta,
+    getRouteValidationError,
     armSingleTrip,
     armConnectingJourney,
     refreshCloudTrips
