@@ -1,14 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Vande Sister 3.1",
-  "version": "3.1.2",
+  "version": "3.1.3",
   "permissions": ["storage", "debugger", "tabs"],
   "host_permissions": [
     "https://timeapi.io/*",
     "https://worldtimeapi.org/*",
     "https://www.irctc.co.in/*",
     "https://raw.githubusercontent.com/*",
-    "https://formspree.io/*"
+    "https://vande-sisters-31-webapp.vercel.app/*"
   ],
   "background": {
     "service_worker": "background.js"

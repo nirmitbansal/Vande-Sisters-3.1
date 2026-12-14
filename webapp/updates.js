@@ -1,4 +1,5 @@
-(function initVandeHeaderTicker() {
+(function initVandeHeaderTickerAndVersionCheck() {
+  const LATEST_EXT_VERSION = '3.1.3';
   const TICKER_LABEL = 'IRCTC RULE';
   const TICKER_MESSAGE =
     'Aadhaar authentication on your IRCTC account is mandatory for booking opening-day ARP (60-day advance) and Tatkal train tickets — verify in IRCTC under My Account → Authenticate User before booking.';
@@ -62,6 +63,48 @@
       color: #fb923c;
       font-weight: 800;
     }
+    .vande-ext-update-bar {
+      width: 100%;
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 8px 20px;
+      background: linear-gradient(90deg, rgba(15, 23, 42, 0.96) 0%, rgba(30, 58, 138, 0.86) 50%, rgba(15, 23, 42, 0.96) 100%);
+      border-bottom: 1px solid rgba(96, 165, 250, 0.45);
+      color: #e2e8f0;
+      font-size: 12.5px;
+      font-weight: 600;
+      z-index: 89;
+    }
+    .vande-ext-update-btn {
+      padding: 4px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(147, 197, 253, 0.65);
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .vande-ext-update-btn:hover {
+      background: #1d4ed8;
+    }
+    .vande-ext-update-dismiss {
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+      padding: 2px 6px;
+    }
+    .vande-ext-update-dismiss:hover {
+      color: #ffffff;
+    }
     @keyframes vandeHeaderSlide {
       from { transform: translateX(0); }
       to { transform: translateX(-50%); }
@@ -103,6 +146,68 @@
   viewport.appendChild(track);
   bar.append(pill, viewport);
 
+  function isVersionOlder(installed, latest) {
+    const a = String(installed || '').split('.').map((n) => parseInt(n, 10) || 0);
+    const b = String(latest || '').split('.').map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(a.length, b.length);
+    for (let i = 0; i < len; i++) {
+      if ((a[i] || 0) < (b[i] || 0)) return true;
+      if ((a[i] || 0) > (b[i] || 0)) return false;
+    }
+    return false;
+  }
+
+  function findExtensionDownloadHref() {
+    const link = document.querySelector(
+      'a[href*="Vande-Sisters-3.1-extension.zip"], a[href*="releases/download/latest-extension"]'
+    );
+    return link ? link.getAttribute('href') : '';
+  }
+
+  function renderUpdateBanner(installedVersion) {
+    const existing = document.getElementById('vandeExtUpdateBar');
+    if (!installedVersion || !isVersionOlder(installedVersion, LATEST_EXT_VERSION)) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing || sessionStorage.getItem('vande_ext_update_dismissed') === LATEST_EXT_VERSION) return;
+
+    const upd = document.createElement('div');
+    upd.id = 'vandeExtUpdateBar';
+    upd.className = 'vande-ext-update-bar';
+
+    const text = document.createElement('span');
+    text.textContent = `Extension update available: You have v${installedVersion}, latest is v${LATEST_EXT_VERSION} (includes automatic ticket-booked email alerts).`;
+
+    const downloadHref = findExtensionDownloadHref();
+    let actionEl;
+    if (downloadHref) {
+      actionEl = document.createElement('a');
+      actionEl.href = downloadHref;
+      actionEl.target = '_blank';
+      actionEl.rel = 'noopener noreferrer';
+      actionEl.className = 'vande-ext-update-btn';
+      actionEl.textContent = `Download v${LATEST_EXT_VERSION} ZIP`;
+    } else {
+      actionEl = document.createElement('span');
+      actionEl.className = 'vande-ext-update-btn';
+      actionEl.textContent = `Re-download Extension ZIP (v${LATEST_EXT_VERSION})`;
+    }
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'vande-ext-update-dismiss';
+    closeBtn.setAttribute('aria-label', 'Dismiss update banner');
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => {
+      sessionStorage.setItem('vande_ext_update_dismissed', LATEST_EXT_VERSION);
+      upd.remove();
+    });
+
+    upd.append(text, actionEl, closeBtn);
+    bar.insertAdjacentElement('afterend', upd);
+  }
+
   function mountUnderHeader() {
     const extBadge = document.getElementById('extConnBadge');
     if (extBadge) {
@@ -117,11 +222,24 @@
       }
       if (topBar.parentNode) {
         topBar.insertAdjacentElement('afterend', bar);
+        if (document.documentElement.dataset.vandeSisterExt) {
+          renderUpdateBanner(document.documentElement.dataset.vandeSisterExt);
+        }
         return;
       }
     }
     document.body.prepend(bar);
+    if (document.documentElement.dataset.vandeSisterExt) {
+      renderUpdateBanner(document.documentElement.dataset.vandeSisterExt);
+    }
   }
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window || !event.data || event.data.source !== 'VANDE_EXT_31') return;
+    if (event.data.type === 'STATE_SYNC' && event.data.version) {
+      renderUpdateBanner(event.data.version);
+    }
+  });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', mountUnderHeader);
