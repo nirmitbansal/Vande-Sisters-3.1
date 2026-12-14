@@ -257,7 +257,7 @@
         <div class="vande-fb-head">
           <div>
             <h3 id="vandeFbHeading" class="vande-fb-title">Send Feedback</h3>
-            <p class="vande-fb-sub">Sent directly to vandesisters.alert@gmail.com</p>
+            <p class="vande-fb-sub">Sent directly to vandesister.alerts@gmail.com</p>
           </div>
           <button type="button" class="vande-fb-close" id="vandeFbClose" aria-label="Close">&times;</button>
         </div>
@@ -362,7 +362,7 @@
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.ok) {
           form.reset();
-          setStatus('success', 'Feedback sent directly to vandesisters.alert@gmail.com!');
+          setStatus('success', 'Feedback sent directly to vandesister.alerts@gmail.com!');
           setTimeout(closeModal, 1600);
         } else {
           setStatus('error', (data.error && data.error.message) || 'Could not send feedback. Please try again.');

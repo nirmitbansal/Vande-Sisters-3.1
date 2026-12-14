@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 
-const TARGET_ALERT_EMAIL = (process.env.ADMIN_ALERT_EMAIL || 'vandesisters.alert@gmail.com').trim();
+const TARGET_ALERT_EMAIL = (process.env.ADMIN_ALERT_EMAIL || 'vandesister.alert@gmail.com').trim();
 
 function isValidPasscode(provided, expected) {
   if (!provided || !expected) return false;
