@@ -29,7 +29,7 @@ let payBookRetries = 0;
 let postPaymentSeenAt = 0;
 
 let psgnPageEnteredAt = 0;
-let psgnMinDwellMs = 3000;
+let psgnMinDwellMs = 250;
 let reviewPageEnteredAt = 0;
 let paymentPageEnteredAt = 0;
 
@@ -76,7 +76,7 @@ const MASTER_LIST_OPTION_SELECTORS = [
 
 const randInt = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
 const randFloat = (min, max) => min + Math.random() * (max - min);
-const fastDelay = () => randInt(25, 45);
+const fastDelay = () => randInt(6, 12);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- Browser-Level Trusted Input Bridge (via background.js chrome.debugger) ---
@@ -391,6 +391,24 @@ async function dispatchZeroScrollClick(el) {
   return humanClick(el, { scrollMode: 'none', holdMin: 0, holdMax: 0, skipApproachMove: true });
 }
 
+async function fastFillClick(el) {
+  return humanClick(el, { scrollMode: 'ifNeeded', holdMin: 5, holdMax: 12, skipApproachMove: true });
+}
+
+async function fastFillFocusClick(el) {
+  return humanClick(el, { scrollMode: 'ifNeeded', holdMin: 5, holdMax: 12, focusOnPress: true, skipApproachMove: true });
+}
+
+async function fastWaitForMatch(fn, timeoutMs = 1500, intervalMs = 10) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const res = fn();
+    if (res) return res;
+    await sleep(intervalMs);
+  }
+  return null;
+}
+
 function setNativeValueOnly(input, value) {
   const proto = Object.getPrototypeOf(input);
   const desc =
@@ -406,7 +424,7 @@ async function typeTextForAutocomplete(input, text, appendOnly = false) {
   if (!appendOnly && (input.value || '').length > 0) {
     if (input.select) input.select();
     await sendCdpMessage({ type: 'CDP_KEY', key: 'Backspace', code: 'Backspace', keyCode: 8 });
-    await sleep(randInt(20, 35));
+    await sleep(8);
     if ((input.value || '').length > 0) {
       setNativeValueOnly(input, '');
       input.dispatchEvent(
@@ -414,7 +432,7 @@ async function typeTextForAutocomplete(input, text, appendOnly = false) {
           ? new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'deleteContentBackward', data: null })
           : new Event('input', { bubbles: true })
       );
-      await sleep(randInt(18, 32));
+      await sleep(8);
     }
   } else if (appendOnly && input.setSelectionRange) {
     const len = (input.value || '').length;
@@ -424,7 +442,7 @@ async function typeTextForAutocomplete(input, text, appendOnly = false) {
   const beforeVal = input.value || '';
   const cdpTyped = await sendCdpMessage({ type: 'CDP_TYPE_TEXT', text });
   if (cdpTyped) {
-    await sleep(25);
+    await sleep(10);
     const afterVal = input.value || '';
     if (afterVal !== beforeVal && normalize(afterVal).includes(normalize(text))) {
       return;
@@ -447,9 +465,8 @@ async function typeTextForAutocomplete(input, text, appendOnly = false) {
         ? new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: ch })
         : new Event('input', { bubbles: true })
     );
-    await sleep(randInt(12, 24));
     input.dispatchEvent(new KeyboardEvent('keyup', keyOpts));
-    await sleep(randInt(18, 36));
+    await sleep(3);
   }
 }
 
@@ -931,8 +948,8 @@ async function fillStationAutocomplete(containerSelector, fallbackIndex, station
   if (!code) return false;
   if (isStationAlreadySelected(input, code)) return true;
 
-  await humanClick(input, { scrollMode: 'comfortable', focusOnPress: true });
-  await sleep(randInt(30, 60));
+  await fastFillFocusClick(input);
+  await sleep(10);
   await typeTextForAutocomplete(input, code, false);
 
   const needle = normalize(code);
@@ -949,7 +966,7 @@ async function fillStationAutocomplete(containerSelector, fallbackIndex, station
     '[role="option"]'
   ].join(', ');
 
-  const firstOption = await waitForMatch(() => {
+  const firstOption = await fastWaitForMatch(() => {
     const inputRect = input.getBoundingClientRect();
     const items = Array.from(document.querySelectorAll(itemSelectors)).filter((el) => {
       if (!isVisible(el)) return false;
@@ -963,18 +980,17 @@ async function fillStationAutocomplete(containerSelector, fallbackIndex, station
     if (items.length === 0) return null;
     items.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
     return items[0];
-  }, 2500, 30);
+  }, 2500, 12);
 
   if (firstOption) {
-    await sleep(randInt(35, 70));
     await dispatchZeroScrollClick(firstOption);
-    await sleep(randInt(65, 105));
+    await fastWaitForMatch(() => (isStationAlreadySelected(input, code) ? true : null), 160, 10);
 
     if (!isStationAlreadySelected(input, code)) {
       await sendTrustedKey(input, 'ArrowDown', 'ArrowDown', 40);
-      await sleep(randInt(35, 65));
+      await sleep(15);
       await sendTrustedKey(input, 'Enter', 'Enter', 13);
-      await sleep(randInt(65, 105));
+      await fastWaitForMatch(() => (isStationAlreadySelected(input, code) ? true : null), 160, 10);
     }
 
     if (isStationAlreadySelected(input, code)) return true;
@@ -1078,14 +1094,14 @@ async function openCalendarPopup(dateInput) {
 
   if (document.activeElement && document.activeElement !== dateInput && document.activeElement.blur) {
     document.activeElement.blur();
-    await sleep(randInt(20, 45));
+    await sleep(8);
   }
 
-  await humanClick(dateInput, { scrollMode: 'ifNeeded', focusOnPress: true });
+  await fastFillFocusClick(dateInput);
 
-  popup = await waitForMatch(findCalendarPopup, 900, 25);
+  popup = await fastWaitForMatch(findCalendarPopup, 900, 10);
   if (popup) {
-    await sleep(randInt(40, 75));
+    await sleep(10);
     return popup;
   }
 
@@ -1095,9 +1111,9 @@ async function openCalendarPopup(dateInput) {
     dateInput.parentElement;
 
   if (fallbackTarget && isVisible(fallbackTarget)) {
-    await clickWithoutScrollJump(fallbackTarget);
-    popup = await waitForMatch(findCalendarPopup, 900, 25);
-    if (popup) await sleep(randInt(40, 75));
+    await fastFillClick(fallbackTarget);
+    popup = await fastWaitForMatch(findCalendarPopup, 900, 10);
+    if (popup) await sleep(10);
   }
 
   return popup;
@@ -1234,27 +1250,27 @@ async function fillTravelDate(ddmmyyyy) {
     const prevTotal = info.total;
     await dispatchZeroScrollClick(navBtn);
 
-    let advanced = await waitForMatch(() => {
+    let advanced = await fastWaitForMatch(() => {
       const p = findCalendarPopup();
       const updated = readCalendarMonthYear(p);
       return updated && updated.total !== prevTotal ? updated : null;
-    }, 550, 25);
+    }, 550, 10);
 
     if (!advanced) {
       const innerIcon = navBtn.querySelector('span, i, svg');
       if (innerIcon && isVisible(innerIcon)) await dispatchZeroScrollClick(innerIcon);
       else navBtn.click();
 
-      advanced = await waitForMatch(() => {
+      advanced = await fastWaitForMatch(() => {
         const p = findCalendarPopup();
         const updated = readCalendarMonthYear(p);
         return updated && updated.total !== prevTotal ? updated : null;
-      }, 550, 25);
+      }, 550, 10);
 
       if (!advanced) return false;
     }
 
-    await sleep(randInt(40, 80));
+    await sleep(10);
   }
 
   popup = findCalendarPopup();
@@ -1263,15 +1279,14 @@ async function fillTravelDate(ddmmyyyy) {
     return false;
   }
 
-  await sleep(randInt(30, 60));
   if (!(await clickCalendarDay(popup, target.day))) return false;
 
-  let updated = await waitForMatch(() => isSameInputDate(dateInput.value, target), 700, 25);
+  let updated = await fastWaitForMatch(() => isSameInputDate(dateInput.value, target), 700, 10);
   if (!updated) {
     const retryPopup = findCalendarPopup();
     if (retryPopup) {
       await clickCalendarDay(retryPopup, target.day);
-      updated = await waitForMatch(() => isSameInputDate(dateInput.value, target), 600, 25);
+      updated = await fastWaitForMatch(() => isSameInputDate(dateInput.value, target), 600, 10);
     }
   }
 
@@ -1306,9 +1321,9 @@ async function selectQuota(quotaName) {
   if (normalize(labelEl.textContent) === target) return true;
 
   const trigger = quotaWrap.querySelector('.ui-dropdown, .p-dropdown, [role="button"]') || quotaWrap;
-  await clickWithoutScrollJump(trigger);
+  await fastFillClick(trigger);
 
-  const option = await waitForMatch(() => {
+  const option = await fastWaitForMatch(() => {
     const items = Array.from(
       document.querySelectorAll('li.ui-dropdown-item, li.p-dropdown-item, p-dropdownitem li, [role="option"]')
     ).filter(isVisible);
@@ -1316,12 +1331,11 @@ async function selectQuota(quotaName) {
       items.find((li) => normalize(li.textContent) === target) ||
       items.find((li) => normalize(li.textContent).includes(target))
     );
-  }, 1800, 30);
+  }, 1800, 12);
 
   if (option) {
-    await sleep(randInt(30, 65));
     await dispatchZeroScrollClick(option);
-    await sleep(fastDelay());
+    await fastWaitForMatch(() => (normalize(labelEl.textContent) === target ? true : null), 120, 10);
     return true;
   }
   return false;
@@ -1402,19 +1416,19 @@ async function applyUpdatedSearchOnTrainList(plan, targetDate) {
   let ok = true;
   if (fromChanged) {
     ok = (await fillStationAutocomplete('#origin', 0, plan.fromStation)) && ok;
-    await sleep(randInt(45, 85));
+    await sleep(12);
   }
   if (toChanged) {
     ok = (await fillStationAutocomplete('#destination', 1, plan.toStation)) && ok;
-    await sleep(randInt(45, 85));
+    await sleep(12);
   }
   if (dateChanged) {
     ok = (await fillTravelDate(plan.travelDate)) && ok;
-    await sleep(randInt(45, 85));
+    await sleep(12);
   }
   if (quotaChanged) {
     ok = (await selectQuota(plan.quota)) && ok;
-    await sleep(randInt(45, 85));
+    await sleep(12);
   }
 
   if (!ok) {
@@ -1817,42 +1831,42 @@ async function tickOtherPrefCheckbox(item) {
   if (isOtherPrefCheckboxChecked(item)) return true;
 
   if (item.primeBox && isVisuallyRenderedBox(item.primeBox)) {
-    await clickWithoutScrollJump(item.primeBox);
-    await sleep(randInt(30, 55));
+    await fastFillClick(item.primeBox);
+    await sleep(10);
     if (isOtherPrefCheckboxChecked(item)) return true;
 
     if (canSafelyClickLabelForInput(item.label, item.input)) {
-      await clickWithoutScrollJump(item.label);
-      await sleep(randInt(30, 55));
+      await fastFillClick(item.label);
+      await sleep(10);
       if (isOtherPrefCheckboxChecked(item)) return true;
     }
     if (item.pChk && isVisuallyRenderedBox(item.pChk)) {
-      await clickWithoutScrollJump(item.pChk);
-      await sleep(randInt(30, 55));
+      await fastFillClick(item.pChk);
+      await sleep(10);
     }
     return isOtherPrefCheckboxChecked(item);
   }
 
   if (item.input && isVisuallyRenderedBox(item.input)) {
-    await clickWithoutScrollJump(item.input);
-    await sleep(randInt(25, 50));
+    await fastFillClick(item.input);
+    await sleep(10);
     if (isOtherPrefCheckboxChecked(item)) return true;
   }
   if (canSafelyClickLabelForInput(item.label, item.input)) {
-    await clickWithoutScrollJump(item.label);
-    await sleep(randInt(30, 55));
+    await fastFillClick(item.label);
+    await sleep(10);
     if (isOtherPrefCheckboxChecked(item)) return true;
   }
   if (item.input && !item.input.checked) {
     item.input.click();
-    await sleep(randInt(25, 50));
+    await sleep(10);
     if (isOtherPrefCheckboxChecked(item)) return true;
   }
 
   const wrapper = item.pChk || item.roleEl;
   if (wrapper && isVisuallyRenderedBox(wrapper)) {
-    await clickWithoutScrollJump(wrapper);
-    await sleep(randInt(25, 50));
+    await fastFillClick(wrapper);
+    await sleep(10);
     if (isOtherPrefCheckboxChecked(item)) return true;
   }
 
@@ -1860,7 +1874,7 @@ async function tickOtherPrefCheckbox(item) {
     item.input.checked = true;
     item.input.dispatchEvent(new Event('input', { bubbles: true }));
     item.input.dispatchEvent(new Event('change', { bubbles: true }));
-    await sleep(25);
+    await sleep(10);
   }
 
   return isOtherPrefCheckboxChecked(item);
@@ -1905,15 +1919,15 @@ async function applyFoodPreferenceOnPsgn(plan) {
   if (wantNoFood) {
     if (!isOtherPrefCheckboxChecked(foodItem)) {
       await tickOtherPrefCheckbox(foodItem);
-      await sleep(randInt(45, 80));
+      await sleep(18);
     }
     await confirmNoFoodDialogIfOpen();
     return true;
   }
 
   if (isOtherPrefCheckboxChecked(foodItem)) {
-    await clickWithoutScrollJump(foodItem.anchorEl);
-    await sleep(randInt(40, 75));
+    await fastFillClick(foodItem.anchorEl);
+    await sleep(12);
   }
   return true;
 }
@@ -2035,14 +2049,14 @@ function findOtherPreferencesCheckboxes() {
 async function selectAllOtherPreferencesCheckboxes() {
   const sec = findOtherPreferencesSection();
   if (sec && sec.collapsedToggle && isVisible(sec.collapsedToggle)) {
-    await clickWithoutScrollJump(sec.collapsedToggle);
-    await sleep(randInt(35, 65));
+    await fastFillClick(sec.collapsedToggle);
+    await sleep(15);
   }
 
-  const initialBoxes = await waitForMatch(() => {
+  const initialBoxes = await fastWaitForMatch(() => {
     const found = findOtherPreferencesCheckboxes();
     return found.length > 0 ? found : null;
-  }, 600, 30);
+  }, 180, 10);
 
   if (!initialBoxes || initialBoxes.length === 0) return 0;
 
@@ -2055,11 +2069,11 @@ async function selectAllOtherPreferencesCheckboxes() {
       if (isOtherPrefCheckboxChecked(item)) continue;
       clickedAny = true;
       await tickOtherPrefCheckbox(item);
-      await sleep(randInt(25, 50));
+      await sleep(10);
     }
 
-    if (!clickedAny && checkboxes.every(isOtherPrefCheckboxChecked)) break;
-    await sleep(randInt(25, 45));
+    if (checkboxes.every(isOtherPrefCheckboxChecked) || !clickedAny) break;
+    await sleep(12);
   }
 
   return findOtherPreferencesCheckboxes().filter(isOtherPrefCheckboxChecked).length;
@@ -2133,7 +2147,7 @@ async function selectReservationChoice(choiceText) {
   const desired = (choiceText || '').trim();
   if (!desired) return true;
 
-  const ctrl = await waitForMatch(findReservationChoiceControl, 800, 30);
+  const ctrl = await fastWaitForMatch(findReservationChoiceControl, 350, 10);
   if (!ctrl) return false;
 
   if (ctrl.kind === 'select') {
@@ -2147,7 +2161,7 @@ async function selectReservationChoice(choiceText) {
     sel.value = matchOpt.value;
     sel.dispatchEvent(new Event('input', { bubbles: true }));
     sel.dispatchEvent(new Event('change', { bubbles: true }));
-    await sleep(randInt(25, 50));
+    await sleep(10);
     return true;
   }
 
@@ -2156,19 +2170,18 @@ async function selectReservationChoice(choiceText) {
   if (matchesReservationChoiceText(getCleanText(labelEl), desired)) return true;
 
   const trigger = dd.querySelector('.ui-dropdown, .p-dropdown, [role="button"]') || dd;
-  await clickWithoutScrollJump(trigger);
+  await fastFillClick(trigger);
 
-  const option = await waitForMatch(() => {
+  const option = await fastWaitForMatch(() => {
     const items = Array.from(
       document.querySelectorAll('li.ui-dropdown-item, li.p-dropdown-item, p-dropdownitem li, [role="option"]')
     ).filter(isVisible);
     return items.find((li) => matchesReservationChoiceText(getCleanText(li), desired)) || null;
-  }, 1200, 30);
+  }, 700, 12);
 
   if (option) {
-    await sleep(randInt(25, 55));
     await dispatchZeroScrollClick(option);
-    await sleep(randInt(35, 65));
+    await sleep(12);
     return true;
   }
 
@@ -2201,16 +2214,16 @@ async function selectPaymentModeRadioOnPsgn(wantBhimUpi) {
       if (radio.checked) return true;
 
       const primeBox = row ? row.querySelector('.ui-radiobutton-box, .p-radiobutton-box') : null;
-      if (primeBox && isVisible(primeBox)) await clickWithoutScrollJump(primeBox);
-      else if (linkedLabel && isVisible(linkedLabel)) await clickWithoutScrollJump(linkedLabel);
-      else await clickWithoutScrollJump(radio);
+      if (primeBox && isVisible(primeBox)) await fastFillClick(primeBox);
+      else if (linkedLabel && isVisible(linkedLabel)) await fastFillClick(linkedLabel);
+      else await fastFillClick(radio);
 
-      await sleep(randInt(25, 45));
+      await sleep(10);
       if (!radio.checked) {
         radio.click();
         radio.dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(10);
       }
-      await sleep(randInt(20, 40));
       if (radio.checked) return true;
     }
   }
@@ -2228,9 +2241,9 @@ async function selectPaymentModeRadioOnPsgn(wantBhimUpi) {
   if (textEl) {
     const row = textEl.closest('div, label, tr, li') || textEl;
     const box = row.querySelector('.ui-radiobutton-box, .p-radiobutton-box, input[type="radio"]');
-    if (box && isVisible(box)) await clickWithoutScrollJump(box);
-    else await clickWithoutScrollJump(textEl);
-    await sleep(randInt(25, 45));
+    if (box && isVisible(box)) await fastFillClick(box);
+    else await fastFillClick(textEl);
+    await sleep(10);
     return true;
   }
 
@@ -2357,12 +2370,24 @@ function scrollOptionInsidePanelOnly(optionEl) {
   else if (optBottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = optBottom - panel.clientHeight;
 }
 
+function hasAnyVisibleMasterOption(nameInput) {
+  const inputRect = nameInput.getBoundingClientRect();
+  return Array.from(document.querySelectorAll(MASTER_LIST_OPTION_SELECTORS)).some((el) => {
+    if (!isVisible(el)) return false;
+    if (el.closest('select, p-dropdown, .ui-dropdown-panel, .p-dropdown-panel, #journeyQuota')) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 40 || r.height < 14 || r.height > 140) return false;
+    if (r.left < inputRect.left - 140 || r.left > inputRect.right + 120) return false;
+    return getCleanText(el).length > 0;
+  });
+}
+
 async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawName) {
   if (!found || !found.item) return false;
 
   scrollOptionInsidePanelOnly(found.item);
   await dispatchZeroScrollClick(found.item);
-  if (await waitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 360, 20)) {
+  if (await fastWaitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 260, 10)) {
     return true;
   }
 
@@ -2371,7 +2396,7 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
     Array.from(found.item.querySelectorAll('span, div, a, strong')).find((el) => isVisible(el) && getCleanText(el).length > 0) ||
     found.item;
   await dispatchZeroScrollClick(innerTarget);
-  if (await waitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 320, 20)) {
+  if (await fastWaitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 220, 10)) {
     return true;
   }
 
@@ -2383,24 +2408,50 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
   const maxSteps = Math.min(15, found.index + 2);
   for (let step = 0; step < maxSteps && !isHighlighted(found.item); step++) {
     await sendTrustedKey(nameInput, 'ArrowDown', 'ArrowDown', 40);
-    await sleep(25);
+    await sleep(12);
   }
 
   await sendTrustedKey(nameInput, 'Enter', 'Enter', 13);
 
-  return Boolean(await waitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 360, 20));
+  return Boolean(await fastWaitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 260, 10));
 }
 
 async function selectDirectFromMasterListWithoutTyping(nameInput, rowContainer, rawName) {
-  await humanClick(nameInput, { scrollMode: 'none', focusOnPress: true, skipApproachMove: true });
+  await humanClick(nameInput, { scrollMode: 'none', holdMin: 5, holdMax: 12, focusOnPress: true, skipApproachMove: true });
 
   const autoWrap = nameInput.closest('p-autocomplete, .ui-autocomplete, .p-autocomplete');
   const dropBtn = autoWrap ? autoWrap.querySelector('.ui-autocomplete-dropdown, .p-autocomplete-dropdown') : null;
 
-  let found = await waitForMatch(() => findMasterListOption(nameInput, rawName), 750, 25);
+  let outcome = await fastWaitForMatch(() => {
+    const match = findMasterListOption(nameInput, rawName);
+    if (match) return { found: match };
+    if (hasAnyVisibleMasterOption(nameInput)) return { panelOpenNoMatch: true };
+    return null;
+  }, 240, 10);
+
+  if (outcome && outcome.panelOpenNoMatch) {
+    await sleep(15);
+    const recheck = findMasterListOption(nameInput, rawName);
+    if (!recheck) return false;
+    return clickMasterOptionAtomically(recheck, nameInput, rowContainer, rawName);
+  }
+
+  let found = outcome && outcome.found ? outcome.found : null;
+
   if (!found && dropBtn && isVisible(dropBtn)) {
     await dispatchZeroScrollClick(dropBtn);
-    found = await waitForMatch(() => findMasterListOption(nameInput, rawName), 850, 25);
+    const dropOutcome = await fastWaitForMatch(() => {
+      const match = findMasterListOption(nameInput, rawName);
+      if (match) return { found: match };
+      if (hasAnyVisibleMasterOption(nameInput)) return { panelOpenNoMatch: true };
+      return null;
+    }, 280, 10);
+    if (dropOutcome && dropOutcome.panelOpenNoMatch) {
+      await sleep(15);
+      found = findMasterListOption(nameInput, rawName);
+    } else {
+      found = dropOutcome && dropOutcome.found ? dropOutcome.found : null;
+    }
   }
 
   if (!found) return false;
@@ -2413,11 +2464,11 @@ async function selectFromMasterListViaShortPrefix(nameInput, rowContainer, rawNa
   const shortPrefix = firstWord.length >= 3 ? firstWord.slice(0, 3) : firstWord;
 
   await typeTextForAutocomplete(nameInput, shortPrefix, false);
-  let found = await waitForMatch(() => findMasterListOption(nameInput, rawName), 1100, 25);
+  let found = await fastWaitForMatch(() => findMasterListOption(nameInput, rawName), 420, 10);
 
   if (!found && shortPrefix.length < upperName.length) {
     await typeTextForAutocomplete(nameInput, upperName.slice(shortPrefix.length), true);
-    found = await waitForMatch(() => findMasterListOption(nameInput, rawName), 900, 25);
+    found = await fastWaitForMatch(() => findMasterListOption(nameInput, rawName), 320, 10);
   }
 
   if (!found) return false;
@@ -2443,9 +2494,9 @@ async function fillSinglePassenger(rowIndex, passengerObj) {
       return t.includes('add passenger') && !t.includes('without berth');
     });
     if (addLinks.length > 0) {
-      await clickWithoutScrollJump(addLinks[0]);
-      await waitForMatch(() => getPassengerNameInputs().length > rowIndex, 1800, 25);
-      await sleep(randInt(30, 55));
+      await fastFillClick(addLinks[0]);
+      await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 1200, 10);
+      await sleep(10);
     }
   }
 
@@ -2454,7 +2505,6 @@ async function fillSinglePassenger(rowIndex, passengerObj) {
 
   const rowContainer = findPassengerRowContainer(nameInput);
   scrollIntoViewIfNeeded(nameInput, 20);
-  await sleep(randInt(15, 30));
 
   if (isMasterPassengerPopulated(nameInput, rowContainer, rawName)) return true;
 
@@ -2467,7 +2517,7 @@ async function fillSinglePassenger(rowIndex, passengerObj) {
 
   if (masterSelected || isMasterPassengerPopulated(nameInput, rowContainer, rawName)) {
     if (berthSelect && p.berth) setSelectByText(berthSelect, p.berth);
-    await sleep(fastDelay());
+    await sleep(8);
     return true;
   }
 
@@ -2482,7 +2532,7 @@ async function fillSinglePassenger(rowIndex, passengerObj) {
   if (genderSelect && p.gender) setSelectByText(genderSelect, p.gender);
   if (berthSelect && p.berth) setSelectByText(berthSelect, p.berth);
 
-  await sleep(fastDelay());
+  await sleep(8);
   return true;
 }
 
@@ -2901,8 +2951,7 @@ function resetStageCounters() {
   lastPausedDialogKey = '';
 
   psgnPageEnteredAt = 0;
-  psgnMinDwellMs =
-    isTatkalQuota(state.plan && state.plan.quota) || isArpMode(state.plan) ? randInt(1250, 1750) : randInt(2600, 3300);
+  psgnMinDwellMs = randInt(180, 320);
   reviewPageEnteredAt = 0;
   paymentPageEnteredAt = 0;
 
@@ -3006,23 +3055,23 @@ async function runEngine() {
 
       completedSteps.add('search-submitted');
       updateBadge('Filling Search Form...', '#137333');
-      await sleep(randInt(80, 150));
+      await sleep(15);
 
       const fromOk = await fillStationAutocomplete('#origin', 0, plan.fromStation);
-      await sleep(randInt(45, 95));
+      await sleep(12);
       const toOk = await fillStationAutocomplete('#destination', 1, plan.toStation);
-      await sleep(randInt(45, 95));
+      await sleep(12);
       const dateOk = await fillTravelDate(plan.travelDate);
-      await sleep(randInt(40, 80));
+      await sleep(12);
       const quotaOk = await selectQuota(plan.quota || 'GENERAL');
 
       if (!fromOk || !toOk || !dateOk || !quotaOk) {
         completedSteps.delete('search-submitted');
-        await sleep(randInt(200, 340));
+        await sleep(120);
         return;
       }
 
-      await sleep(randInt(70, 140));
+      await sleep(20);
       let searched = await clickByText(document, 'button', 'Search Trains');
       if (!searched) searched = await clickByText(document, 'button[type="submit"]', 'Search');
       if (!searched) searched = await clickByText(document, 'button.train_Search', 'Search');
@@ -3193,7 +3242,7 @@ async function runEngine() {
     if (url.includes('/psgninput')) {
       if (!psgnPageEnteredAt) {
         psgnPageEnteredAt = Date.now();
-        psgnMinDwellMs = isTatkalQuota(plan.quota) || isArpMode(plan) ? randInt(1250, 1750) : randInt(2600, 3300);
+        psgnMinDwellMs = randInt(180, 320);
       }
 
       const wantBhimUpi = getNormalizedPaymentMethod(plan) === 'QR_SCAN';
@@ -3203,33 +3252,33 @@ async function runEngine() {
 
         completedSteps.add('psgn-filled');
         updateBadge('Filling Passenger Details...', '#137333');
-        await sleep(randInt(50, 95));
+        await sleep(15);
 
         const maxAllowed = isTatkalQuota(plan.quota) ? 4 : 6;
         const psgnsToFill = (plan.passengers || []).slice(0, maxAllowed);
 
         for (let i = 0; i < psgnsToFill.length; i++) {
           await fillSinglePassenger(i, psgnsToFill[i]);
-          if (i < psgnsToFill.length - 1) await sleep(randInt(35, 65));
+          if (i < psgnsToFill.length - 1) await sleep(12);
         }
 
-        await sleep(randInt(35, 65));
+        await sleep(12);
         await applyFoodPreferenceOnPsgn(plan);
 
-        await sleep(randInt(35, 65));
+        await sleep(12);
         await selectAllOtherPreferencesCheckboxes();
 
         if (plan.reservationChoice) {
-          await sleep(randInt(35, 65));
+          await sleep(12);
           await selectReservationChoice(plan.reservationChoice);
         }
 
-        await sleep(randInt(35, 65));
+        await sleep(12);
 
         let paymentModeSelected = false;
         for (let attempt = 0; attempt < 3 && !paymentModeSelected; attempt++) {
           paymentModeSelected = await selectPaymentModeRadioOnPsgn(wantBhimUpi);
-          if (!paymentModeSelected) await sleep(randInt(45, 75));
+          if (!paymentModeSelected) await sleep(20);
         }
         if (!paymentModeSelected) {
           updateBadge(wantBhimUpi ? 'Select BHIM/UPI manually' : 'Select Cards/Wallets manually', '#e37400');
@@ -3245,12 +3294,14 @@ async function runEngine() {
 
       const now = Date.now();
       if ((lastContinueClickTime === 0 || now - lastContinueClickTime > randInt(3900, 4600)) && continueRetries < 4) {
-        await applyFoodPreferenceOnPsgn(plan);
-        await selectAllOtherPreferencesCheckboxes();
-        if (plan.reservationChoice) {
-          await selectReservationChoice(plan.reservationChoice);
+        if (continueRetries > 0) {
+          await applyFoodPreferenceOnPsgn(plan);
+          await selectAllOtherPreferencesCheckboxes();
+          if (plan.reservationChoice) {
+            await selectReservationChoice(plan.reservationChoice);
+          }
+          await selectPaymentModeRadioOnPsgn(wantBhimUpi);
         }
-        await selectPaymentModeRadioOnPsgn(wantBhimUpi);
         let clickedCont = await clickByText(document, 'button', 'Continue', true);
         if (!clickedCont) clickedCont = await clickByText(document, 'button', 'Continue');
         if (clickedCont) {
@@ -3562,6 +3613,7 @@ chrome.storage.onChanged.addListener((changes) => {
     }
   }
 });
+
 // === STAGE 3: DISARMED LIVE TRAIN FINDER (#3) & SEAT/QUOTA ADVISOR (#6) ===
 const KNOWN_CLASS_CODES = ['1A', '2A', '3A', '3E', 'EC', 'CC', 'SL', '2S', 'EA', 'EV', 'FC'];
 
@@ -3677,11 +3729,11 @@ async function ensureIrctcTrainListReady(payload) {
     }
     updateBadge('Scouting Trains on IRCTC...', '#1a73e8');
     const fromOk = await fillStationAutocomplete('#origin', 0, fromStation);
-    await sleep(randInt(40, 80));
+    await sleep(12);
     const toOk = await fillStationAutocomplete('#destination', 1, toStation);
-    await sleep(randInt(40, 80));
+    await sleep(12);
     const dateOk = await fillTravelDate(travelDate);
-    await sleep(randInt(40, 80));
+    await sleep(12);
     const quotaOk = await selectQuota(quota || 'GENERAL');
 
     if (!fromOk || !toOk || !dateOk || !quotaOk) {
@@ -3727,7 +3779,7 @@ async function ensureIrctcTrainListReady(payload) {
         if (toChanged) await fillStationAutocomplete('#destination', 1, toStation);
         if (dateChanged) await fillTravelDate(travelDate);
         if (quotaChanged) await selectQuota(quota);
-        await sleep(randInt(50, 90));
+        await sleep(12);
 
         const freshBtn = findModifySearchBtn();
         if (freshBtn) {
@@ -3867,7 +3919,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   return true;
 });
-// === END OF content.js ===
+
 // === STAGE 7: POST-PAYMENT PNR & BOOKING CONFIRMATION NOTIFIER ===
 (function initVandeBookingConfirmationWatcher() {
   const ATTEMPT_TTL_MS = 30 * 60 * 1000;
