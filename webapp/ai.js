@@ -1928,7 +1928,9 @@ function loadLegIntoForm(leg, preferredClass) {
       fromStation: leg.fromStation,
       toStation: leg.toStation,
       depTime: leg.depTime,
-      boardingDayNumber: leg.boardingDayNumber || 1
+      boardingDayNumber: leg.boardingDayNumber || 1,
+      forceAutoMode: true,
+      silentAutoModeToast: false
     });
   }
 }
@@ -2305,23 +2307,32 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
         fillFormFromPlan(nextPlan);
         queueDraftSave();
 
+        let autoModeInfo = null;
         if (window.VandeWatchdogUI) {
-          window.VandeWatchdogUI.setSelectedTrainMeta({
+          autoModeInfo = window.VandeWatchdogUI.setSelectedTrainMeta({
             trainNumber: tr.trainNumber,
             trainName: tr.trainName,
             fromStation: activeVariant.fromStation,
             toStation: activeVariant.toStation,
             depTime: activeVariant.depTime,
-            boardingDayNumber: activeVariant.boardingDayNumber || 1
+            boardingDayNumber: activeVariant.boardingDayNumber || 1,
+            forceAutoMode: true,
+            silentAutoModeToast: true
           });
         }
 
         const dayNote =
           Number(activeVariant.boardingDayNumber || 1) > 1
-            ? ` (Day-${activeVariant.boardingDayNumber} shift detected!)`
+            ? ` (Day-${activeVariant.boardingDayNumber} shift!)`
+            : '';
+        const modeNote =
+          autoModeInfo && autoModeInfo.opensToday
+            ? autoModeInfo.mode === 'ARP'
+              ? ' · Mode → ARP (opens 8 AM today)'
+              : ' · Mode → NORMAL (past 8 AM)'
             : '';
         showToast(
-          `Selected ${tr.trainNumber} (${activeVariant.fromStation} → ${activeVariant.toStation}, ${nextClass})${dayNote}`
+          `Selected ${tr.trainNumber} (${activeVariant.fromStation} → ${activeVariant.toStation}, ${nextClass})${dayNote}${modeNote}`
         );
       });
 
@@ -2796,24 +2807,30 @@ function mergeAndApplyAiUpdates(
   fillFormFromPlan(merged);
   queueDraftSave();
 
-  if (merged.trainNumber && knownTrainsByNumber.has(merged.trainNumber) && window.VandeWatchdogUI) {
-    const known = knownTrainsByNumber.get(merged.trainNumber);
-    const variants = Array.isArray(known.variants) ? known.variants : [];
-    const matchedVariant =
-      variants.find(
-        (v) =>
-          (!merged.fromStation || v.fromStation === merged.fromStation) &&
-          (!merged.toStation || v.toStation === merged.toStation)
-      ) || known;
+  if (merged.trainNumber && window.VandeWatchdogUI) {
+    if (knownTrainsByNumber.has(merged.trainNumber)) {
+      const known = knownTrainsByNumber.get(merged.trainNumber);
+      const variants = Array.isArray(known.variants) ? known.variants : [];
+      const matchedVariant =
+        variants.find(
+          (v) =>
+            (!merged.fromStation || v.fromStation === merged.fromStation) &&
+            (!merged.toStation || v.toStation === merged.toStation)
+        ) || known;
 
-    window.VandeWatchdogUI.setSelectedTrainMeta({
-      trainNumber: known.trainNumber,
-      trainName: known.trainName,
-      fromStation: matchedVariant.fromStation || merged.fromStation,
-      toStation: matchedVariant.toStation || merged.toStation,
-      depTime: matchedVariant.depTime,
-      boardingDayNumber: matchedVariant.boardingDayNumber || 1
-    });
+      window.VandeWatchdogUI.setSelectedTrainMeta({
+        trainNumber: known.trainNumber,
+        trainName: known.trainName,
+        fromStation: matchedVariant.fromStation || merged.fromStation,
+        toStation: matchedVariant.toStation || merged.toStation,
+        depTime: matchedVariant.depTime,
+        boardingDayNumber: matchedVariant.boardingDayNumber || 1,
+        forceAutoMode: true,
+        silentAutoModeToast: false
+      });
+    } else if (typeof window.VandeWatchdogUI.syncMetaFromFormTrain === 'function') {
+      window.VandeWatchdogUI.syncMetaFromFormTrain(true);
+    }
   }
 
   return merged;

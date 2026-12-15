@@ -22,6 +22,7 @@
   const trainRouteCache = new Map();
   let scheduleLookupTimer = null;
   let scheduleLookupSeq = 0;
+  let lastAutoModeKey = '';
   let routeValidationState = {
     error: '',
     canSwap: false,
@@ -428,6 +429,83 @@
     };
   }
 
+  function isAgentCurrentlyArmed() {
+    if (typeof currentArmed !== 'undefined' && currentArmed) return true;
+    const badge = document.getElementById('agentStatusBadge');
+    return Boolean(badge && badge.classList.contains('armed'));
+  }
+
+  function syncBookingModeForArp(options = {}) {
+    const { force = false, silentToast = false } = options;
+    const modeEl = document.getElementById('modeSelect');
+    const quotaEl = document.getElementById('quotaSelect');
+    const dateEl = document.getElementById('dateInput');
+    const trainEl = document.getElementById('trainInput');
+    const fromEl = document.getElementById('fromInput');
+    const toEl = document.getElementById('toInput');
+    const classEl = document.getElementById('classSelect');
+    const dayEl = document.getElementById('wdBoardingDaySelect');
+
+    if (!modeEl || !dateEl || !trainEl) return null;
+
+    const trainNo = (trainEl.value || '').trim();
+    const boardingIso = (dateEl.value || '').trim();
+    const fromCode = ((fromEl && fromEl.value) || '').trim().toUpperCase();
+    const toCode = ((toEl && toEl.value) || '').trim().toUpperCase();
+    const travelClass = ((classEl && classEl.value) || '3A').toUpperCase();
+    const dayNum = Number((dayEl && dayEl.value) || 1);
+
+    if (!trainNo || !/^\d{4}-\d{2}-\d{2}$/.test(boardingIso)) {
+      if (!trainNo) lastAutoModeKey = '';
+      return null;
+    }
+
+    if (isAgentCurrentlyArmed()) return null;
+
+    const quotaVal = ((quotaEl && quotaEl.value) || 'GENERAL').toUpperCase();
+    if (quotaVal.includes('TATKAL')) return null;
+
+    const contextKey = `${trainNo}|${fromCode}|${toCode}|${boardingIso}|${dayNum}`;
+    if (!force && contextKey === lastAutoModeKey) return null;
+    lastAutoModeKey = contextKey;
+
+    const d = computeDualDate(boardingIso, dayNum, travelClass);
+    const todayIst = getTodayIstIso();
+    const opensToday = d.arpDate === todayIst;
+    const arpOpenMs = Date.parse(`${d.arpDate}T08:00:00+05:30`);
+    const isBefore8AmIst = Number.isFinite(arpOpenMs) && Date.now() < arpOpenMs;
+
+    const desiredMode = opensToday && isBefore8AmIst ? 'ARP' : 'NORMAL';
+    const prevMode = (modeEl.value || 'NORMAL').toUpperCase();
+    const changed = prevMode !== desiredMode;
+
+    if (changed) {
+      modeEl.value = desiredMode;
+      if (typeof syncBackupClassOptions === 'function') syncBackupClassOptions();
+      if (typeof syncScheduleAndPaymentUI === 'function') syncScheduleAndPaymentUI();
+      if (typeof queueDraftSave === 'function') queueDraftSave();
+      renderDualDateCard();
+
+      if (!silentToast && typeof showToast === 'function') {
+        if (desiredMode === 'ARP') {
+          showToast('ARP opens today at 8:00 AM IST — Booking Mode auto-switched to ARP.');
+        } else if (opensToday) {
+          showToast('Past 8:00 AM IST — Booking Mode auto-switched to NORMAL.');
+        } else {
+          showToast('Booking Mode auto-switched to NORMAL.');
+        }
+      }
+    }
+
+    return {
+      changed,
+      mode: desiredMode,
+      opensToday,
+      isBefore8AmIst,
+      arpDate: d.arpDate
+    };
+  }
+
   function readTrainMetaCache() {
     try {
       const raw = localStorage.getItem(TRAIN_META_CACHE_STORAGE);
@@ -733,6 +811,7 @@
 
     if (!/^\d{5}$/.test(tr)) {
       scheduleLookupSeq++;
+      lastAutoModeKey = '';
       setRouteValidation({ error: '' });
       selectedTrainMeta = {
         trainNumber: tr,
@@ -770,6 +849,7 @@
     daySel.value = '1';
     setBoardingDayLock(true);
     renderDualDateCard();
+    syncBookingModeForArp({ force: false, silentToast: false });
 
     if (!allowRemoteFetch) return;
 
@@ -1146,9 +1226,21 @@
     const savedTripsEl = document.getElementById('savedTripsSelect');
     if (savedTripsEl) {
       savedTripsEl.addEventListener('change', () => {
-        setTimeout(() => syncMetaFromFormTrain(true), 50);
+        setTimeout(() => {
+          lastAutoModeKey = '';
+          syncMetaFromFormTrain(true);
+          syncBookingModeForArp({ force: true, silentToast: false });
+        }, 50);
       });
     }
+
+    ['dateInput', 'wdBoardingDaySelect'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('input', () => syncBookingModeForArp({ force: false, silentToast: false }));
+        el.addEventListener('change', () => syncBookingModeForArp({ force: false, silentToast: false }));
+      }
+    });
 
     const saveKeyBtnEl = document.getElementById('saveKeyBtn');
     if (saveKeyBtnEl) {
@@ -1598,16 +1690,29 @@
       timeInp.value = normDep;
       timeInp.placeholder = 'Auto-fills from Train No.';
     }
+
+    let autoModeResult = null;
+    if (selectedTrainMeta.trainNumber) {
+      autoModeResult = syncBookingModeForArp({
+        force: Boolean(meta && meta.forceAutoMode),
+        silentToast: Boolean(meta && meta.silentAutoModeToast)
+      });
+    } else {
+      lastAutoModeKey = '';
+    }
     renderDualDateCard();
 
     if (!normDep && /^\d{5}$/.test(selectedTrainMeta.trainNumber)) {
       syncMetaFromFormTrain(true);
     }
+    return autoModeResult;
   }
 
   window.VandeWatchdogUI = {
     computeDualDate,
     setSelectedTrainMeta,
+    syncBookingModeForArp,
+    syncMetaFromFormTrain,
     getRouteValidationError,
     armSingleTrip,
     armConnectingJourney,

@@ -1059,6 +1059,8 @@
       color: #ffffff;
       box-shadow: none;
     }
+    .ai-input-row input[type='text']::placeholder { color: #94a3b8; }
+    .ai-input-row input[type='text']:focus { border: none; box-shadow: none; }
 
     #aiSendBtn {
       flex-shrink: 0;
@@ -1067,8 +1069,6 @@
       justify-content: center;
       padding: 0 16px;
     }
-    .ai-input-row input[type='text']::placeholder { color: #94a3b8; }
-    .ai-input-row input[type='text']:focus { border: none; box-shadow: none; }
 
     .icon-btn {
       width: 36px;
@@ -1610,22 +1610,248 @@
 
     .site-footer {
       margin-top: 26px;
-      padding: 16px 20px;
+      padding: 16px 20px 18px;
       border-radius: 14px;
       background: rgba(5, 12, 26, 0.78);
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
       border: 1px solid rgba(255, 255, 255, 0.14);
       display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 10px;
+      flex-direction: column;
+      gap: 14px;
       font-size: 12px;
       color: #cbd5e1;
       font-weight: 500;
     }
     .site-footer strong { color: #ffffff; }
+
+    .site-footer-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .site-footer-counter-row {
+      display: flex;
+      justify-content: center;
+      padding-top: 13px;
+      border-top: 1px solid rgba(255, 255, 255, 0.10);
+    }
+
+    /* Luxury Railway Split-Flap Booking Ledger */
+    .booked-showcase {
+      position: relative;
+      overflow: hidden;
+      width: min(560px, 100%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      flex-wrap: wrap;
+      padding: 15px 20px;
+      border-radius: 16px;
+      background:
+        radial-gradient(circle at 100% 0%, rgba(var(--accent-rgb), 0.22) 0%, transparent 48%),
+        radial-gradient(circle at 0% 100%, rgba(var(--accent-2-rgb), 0.18) 0%, transparent 50%),
+        linear-gradient(135deg, rgba(10, 22, 48, 0.92) 0%, rgba(6, 14, 30, 0.96) 100%);
+      border: 1px solid rgba(var(--accent-rgb), 0.36);
+      box-shadow:
+        0 18px 40px -16px rgba(2, 6, 23, 0.85),
+        0 0 28px -12px rgba(var(--accent-rgb), 0.42),
+        inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      --mx: 50%;
+      --my: 50%;
+      transition: transform 0.24s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .booked-showcase::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 20px;
+      right: 20px;
+      height: 1.5px;
+      background: linear-gradient(90deg, transparent, rgba(var(--accent-rgb), 0.9), rgba(var(--accent-2-rgb), 0.85), transparent);
+      opacity: 0.9;
+      pointer-events: none;
+    }
+
+    .booked-showcase:hover {
+      transform: translateY(-2px);
+      border-color: rgba(var(--accent-rgb), 0.68);
+      box-shadow:
+        0 22px 44px -14px rgba(2, 6, 23, 0.92),
+        0 0 36px -10px rgba(var(--accent-rgb), 0.56),
+        inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    }
+
+    .booked-foil {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: linear-gradient(
+        118deg,
+        transparent 30%,
+        rgba(255, 255, 255, 0.11) 46%,
+        rgba(var(--accent-rgb), 0.14) 54%,
+        transparent 68%
+      );
+      transform: translateX(-130%);
+      transition: transform 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .booked-showcase:hover .booked-foil {
+      transform: translateX(130%);
+    }
+
+    .booked-left {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      min-width: 0;
+    }
+
+    .booked-emblem {
+      width: 44px;
+      height: 44px;
+      border-radius: 13px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: #ffffff;
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-deep) 58%, #2563eb 100%);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      box-shadow: 0 8px 20px rgba(var(--accent-rgb), 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    }
+
+    .booked-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .booked-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.11em;
+      text-transform: uppercase;
+      color: var(--accent-soft);
+    }
+
+    .booked-live-dot {
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      background: #34d399;
+      box-shadow: 0 0 8px #34d399;
+      animation: pulseDot 1.6s infinite;
+    }
+
+    .booked-heading {
+      font-size: 14.5px;
+      font-weight: 800;
+      color: #ffffff;
+      letter-spacing: -0.01em;
+    }
+
+    .booked-modes {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 2px;
+      font-size: 10.5px;
+      color: #94a3b8;
+    }
+
+    .booked-mode-tag {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1.5px 6px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #dbeafe;
+      letter-spacing: 0.04em;
+    }
+
+    /* Mechanical Station Split-Flap Digits */
+    .booked-right {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 5px;
+      margin-left: auto;
+    }
+
+    .flap-board {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 7px;
+      border-radius: 12px;
+      background: rgba(2, 6, 18, 0.88);
+      border: 1px solid rgba(var(--accent-rgb), 0.35);
+      box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.78), 0 6px 18px rgba(2, 6, 23, 0.55);
+    }
+
+    .flap-digit {
+      position: relative;
+      width: 34px;
+      height: 44px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 24px;
+      font-weight: 800;
+      line-height: 1;
+      color: #ffffff;
+      text-shadow: 0 0 14px rgba(var(--accent-rgb), 0.78);
+      background: linear-gradient(180deg, #162a50 0%, #0b1833 100%);
+      border: 1px solid rgba(147, 197, 253, 0.24);
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      overflow: hidden;
+    }
+
+    /* Center Mechanical Split Seam */
+
+    .flap-digit.tick {
+      animation: flapTick 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes flapTick {
+      0% { transform: scaleY(0.75); filter: brightness(1.35); }
+      100% { transform: scaleY(1); filter: brightness(1); }
+    }
+
+    .booked-caption {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #6ee7b7;
+    }
+
+    @media (max-width: 560px) {
+      .booked-showcase { justify-content: center; text-align: center; }
+      .booked-left { flex-direction: column; }
+      .booked-kicker, .booked-modes { justify-content: center; }
+      .booked-right { align-items: center; margin-left: 0; }
+    }
   </style>
 
   <!-- Pre-defined id="vandeCardStyles" so ai.js inherits sleek dark-glass boarding-pass train cards -->
@@ -2381,8 +2607,40 @@
     </section>
 
     <footer class="site-footer">
-      <span><strong>Vande Sisters 3.1</strong> · Private Family AI Rail Portal</span>
-      <span>Built for Zero-Cost Indian Railways Planning &amp; Extension Sync</span>
+      <div class="site-footer-top">
+        <span><strong>Vande Sisters 3.1</strong> · Private Family AI Rail Portal</span>
+        <span>Built for Zero-Cost Indian Railways Planning &amp; Extension Sync</span>
+      </div>
+
+      <div class="site-footer-counter-row">
+        <div class="booked-showcase spotlight-card" title="Total tickets booked successfully after arming Vande Sisters (Normal, ARP &amp; Tatkal)">
+          <div class="booked-foil" aria-hidden="true"></div>
+
+          <div class="booked-left">
+            <div class="booked-emblem" aria-hidden="true">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+            </div>
+            <div class="booked-copy">
+              <span class="booked-kicker">
+                <span class="booked-live-dot" aria-hidden="true"></span>
+                IRCTC Agent Success Ledger
+              </span>
+              <span class="booked-heading">Tickets Booked Successfully</span>
+            </div>
+          </div>
+
+          <div class="booked-right">
+            <div id="bookedTicketsCount" class="flap-board" role="status" aria-label="8 tickets booked successfully">
+              <span class="flap-digit" aria-hidden="true">0</span>
+              <span class="flap-digit" aria-hidden="true">8</span>
+            </div>
+            <span class="booked-caption">Verified · Auto-Synced</span>
+          </div>
+        </div>
+      </div>
     </footer>
   </main>
 
@@ -2542,6 +2800,117 @@
         setTimeout(() => promptBox.focus(), 350);
       });
     });
+
+    // Shared Successfully Booked Tickets Split-Flap Board in Footer
+    (function initBookedTicketsCounter() {
+      const boardEl = document.getElementById('bookedTicketsCount');
+      if (!boardEl) return;
+      const BASE_COUNT = 8;
+      const CACHE_KEY = 'vande_booked_count_v31_b8';
+
+      let targetCount = BASE_COUNT;
+      let displayedCount = 0;
+      let hasAnimatedIn = false;
+
+      const renderDigits = (num, animateTick) => {
+        const safe = Math.max(0, Math.floor(Number(num) || 0));
+        const str = String(safe).padStart(2, '0');
+        boardEl.setAttribute('aria-label', `${safe.toLocaleString('en-IN')} tickets booked successfully`);
+
+        const prevChars = Array.from(boardEl.querySelectorAll('.flap-digit')).map((el) => el.textContent);
+        boardEl.innerHTML = '';
+        str.split('').forEach((ch, idx) => {
+          const tile = document.createElement('span');
+          tile.className = 'flap-digit';
+          tile.setAttribute('aria-hidden', 'true');
+          tile.textContent = ch;
+          if (animateTick && prevChars[idx] !== ch) {
+            tile.classList.add('tick');
+          }
+          boardEl.appendChild(tile);
+        });
+      };
+
+      const rollTo = (nextVal) => {
+        const clean = Math.max(BASE_COUNT, Math.floor(Number(nextVal) || BASE_COUNT));
+        targetCount = clean;
+        if (!hasAnimatedIn) {
+          renderDigits(targetCount, false);
+          return;
+        }
+        const start = displayedCount;
+        if (start === targetCount) {
+          renderDigits(targetCount, false);
+          return;
+        }
+        const steps = Math.min(18, Math.abs(targetCount - start));
+        let frame = 0;
+        const stepMs = Math.max(38, Math.floor(580 / Math.max(1, steps)));
+        const timer = setInterval(() => {
+          frame += 1;
+          const val = frame >= steps
+            ? targetCount
+            : Math.round(start + ((targetCount - start) * frame) / steps);
+          displayedCount = val;
+          renderDigits(val, true);
+          if (frame >= steps) clearInterval(timer);
+        }, stepMs);
+      };
+
+      try {
+        const cached = localStorage.getItem(CACHE_KEY);
+        if (cached !== null && /^\d+$/.test(cached)) {
+          targetCount = Math.max(BASE_COUNT, Number(cached));
+        }
+      } catch (_) {}
+      renderDigits(targetCount, false);
+
+      // Animate roll-up from 00 when scrolled into view
+      if ('IntersectionObserver' in window) {
+        const io = new IntersectionObserver(
+          (entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+              hasAnimatedIn = true;
+              displayedCount = 0;
+              renderDigits(0, false);
+              rollTo(targetCount);
+              io.disconnect();
+            }
+          },
+          { threshold: 0.25 }
+        );
+        io.observe(boardEl);
+      } else {
+        hasAnimatedIn = true;
+        displayedCount = targetCount;
+      }
+
+      const refreshCount = async () => {
+        if (window.location.protocol === 'file:') return;
+        try {
+          const resp = await fetch('/api/notify', { method: 'GET', cache: 'no-store' });
+          if (!resp.ok) return;
+          const data = await resp.json().catch(() => ({}));
+          if (typeof data.bookedCount === 'number' && Number.isFinite(data.bookedCount)) {
+            const next = Math.max(BASE_COUNT, data.bookedCount);
+            try { localStorage.setItem(CACHE_KEY, String(next)); } catch (_) {}
+            rollTo(next);
+          }
+        } catch (_) {}
+      };
+
+      refreshCount();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') refreshCount();
+      });
+      window.addEventListener('message', (event) => {
+        if (event.source === window && event.data && event.data.source === 'VANDE_EXT_31' && event.data.type === 'STATE_SYNC') {
+          if (event.data.payload && event.data.payload.pendingBookingAlert) {
+            setTimeout(refreshCount, 2500);
+          }
+        }
+      });
+    })();
   </script>
 </body>
 </html>

@@ -2,6 +2,15 @@ const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 
 const TARGET_ALERT_EMAIL = (process.env.ADMIN_ALERT_EMAIL || 'vandesister.alerts@gmail.com').trim();
+const GIST_ID = (process.env.GIST_ID || '').trim();
+const GIST_TOKEN = (process.env.GIST_TOKEN || '').trim();
+const STATS_FILENAME = 'vande-stats.json';
+
+const RAW_INIT_COUNT = process.env.INITIAL_BOOKED_COUNT;
+const INITIAL_BOOKED_COUNT =
+  RAW_INIT_COUNT !== undefined && String(RAW_INIT_COUNT).trim() !== ''
+    ? Math.max(0, parseInt(RAW_INIT_COUNT, 10) || 0)
+    : 8;
 
 function isValidPasscode(provided, expected) {
   if (!provided || !expected) return false;
@@ -41,13 +50,113 @@ function htmlToText(html) {
     .trim();
 }
 
+async function readBookedStats() {
+  if (!GIST_ID || !GIST_TOKEN) {
+    return { bookedCount: 0, recentKeys: [], configured: false };
+  }
+
+  const resp = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+    headers: {
+      Authorization: `Bearer ${GIST_TOKEN}`,
+      Accept: 'application/vnd.github+json'
+    },
+    signal: AbortSignal.timeout(10000)
+  });
+
+  if (!resp.ok) {
+    throw new Error(`Gist stats read failed (${resp.status})`);
+  }
+
+  const gist = await resp.json();
+  const raw = gist.files?.[STATS_FILENAME]?.content;
+  if (!raw) {
+    return { bookedCount: 0, recentKeys: [], configured: true };
+  }
+
+  try {
+    const parsed = JSON.parse(raw);
+    return {
+      bookedCount: Math.max(0, Number(parsed.bookedCount) || 0),
+      recentKeys: Array.isArray(parsed.recentKeys) ? parsed.recentKeys : [],
+      configured: true
+    };
+  } catch (_) {
+    return { bookedCount: 0, recentKeys: [], configured: true };
+  }
+}
+
+async function incrementBookedStats(dedupeKey, isTestBooking) {
+  if (!GIST_ID || !GIST_TOKEN) {
+    return INITIAL_BOOKED_COUNT;
+  }
+
+  const stats = await readBookedStats();
+  if (isTestBooking) {
+    return INITIAL_BOOKED_COUNT + stats.bookedCount;
+  }
+
+  const normalizedKey = String(dedupeKey || '').trim().toUpperCase();
+  if (normalizedKey && stats.recentKeys.includes(normalizedKey)) {
+    return INITIAL_BOOKED_COUNT + stats.bookedCount;
+  }
+
+  const nextCount = stats.bookedCount + 1;
+  const nextKeys = normalizedKey
+    ? [...stats.recentKeys, normalizedKey].slice(-250)
+    : stats.recentKeys;
+
+  const payload = {
+    bookedCount: nextCount,
+    recentKeys: nextKeys,
+    updatedAt: `${nowIst24()} IST`
+  };
+
+  const patchResp = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${GIST_TOKEN}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      files: {
+        [STATS_FILENAME]: { content: JSON.stringify(payload, null, 2) }
+      }
+    }),
+    signal: AbortSignal.timeout(10000)
+  });
+
+  if (!patchResp.ok) {
+    throw new Error(`Gist stats update failed (${patchResp.status})`);
+  }
+
+  return INITIAL_BOOKED_COUNT + nextCount;
+}
+
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-family-passcode, x-vande-passcode');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
+  }
+
+  // Public read-only counter for the portal footer (returns only the integer count)
+  if (req.method === 'GET') {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const stats = await readBookedStats();
+      return res.status(200).json({
+        ok: true,
+        bookedCount: INITIAL_BOOKED_COUNT + stats.bookedCount
+      });
+    } catch (_) {
+      return res.status(200).json({
+        ok: true,
+        bookedCount: INITIAL_BOOKED_COUNT
+      });
+    }
   }
 
   if (req.method !== 'POST') {
@@ -178,7 +287,21 @@ module.exports = async function handler(req, res) {
         html
       });
 
-      return res.status(200).json({ ok: true, sentTo: TARGET_ALERT_EMAIL });
+      const isTestBooking =
+        /^TEST/i.test(pnr) || /test verification/i.test(bookingStatus);
+      const dedupeKey =
+        String(body.dedupeKey || '').trim() ||
+        pnr ||
+        `${trainNo}|${fromStn}|${toStn}|${travelDate}|${passengers}`;
+
+      let bookedCount = null;
+      try {
+        bookedCount = await incrementBookedStats(dedupeKey, isTestBooking);
+      } catch (statsErr) {
+        console.warn('Booked counter update skipped:', statsErr.message);
+      }
+
+      return res.status(200).json({ ok: true, sentTo: TARGET_ALERT_EMAIL, bookedCount });
     }
 
     return res.status(400).json({ error: { message: 'Unsupported notification kind.' } });
