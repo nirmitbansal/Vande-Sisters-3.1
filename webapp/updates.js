@@ -1,10 +1,19 @@
 (function initVandeHeaderTickerAndVersionCheck() {
-  const LATEST_EXT_VERSION = '3.1.3';
+  const GITHUB_RELEASE_API =
+    'https://api.github.com/repos/nirmitbansal/Vande-Sisters-3.1/releases/tags/latest-extension';
+  const RAW_MANIFEST_URL =
+    'https://raw.githubusercontent.com/nirmitbansal/Vande-Sisters-3.1/main/extension/manifest.json';
+  const DEFAULT_DOWNLOAD_URL =
+    'https://github.com/nirmitbansal/Vande-Sisters-3.1/releases/download/latest-extension/Vande-Sisters-3.1-extension.zip';
   const TICKER_LABEL = 'IRCTC RULE';
   const TICKER_MESSAGE =
     'Aadhaar authentication on your IRCTC account is mandatory for booking opening-day ARP (60-day advance) and Tatkal train tickets — verify in IRCTC under My Account → Authenticate User before booking.';
 
   if (document.getElementById('vandeIrctcTicker')) return;
+
+  let latestExtVersion = '';
+  let latestDownloadUrl = DEFAULT_DOWNLOAD_URL;
+  let lastKnownInstalledVersion = '';
 
   const style = document.createElement('style');
   style.id = 'vandeIrctcTickerStyles';
@@ -161,38 +170,39 @@
     const link = document.querySelector(
       'a[href*="Vande-Sisters-3.1-extension.zip"], a[href*="releases/download/latest-extension"]'
     );
-    return link ? link.getAttribute('href') : '';
+    return (link ? link.getAttribute('href') : '') || latestDownloadUrl;
   }
 
   function renderUpdateBanner(installedVersion) {
+    if (installedVersion) lastKnownInstalledVersion = installedVersion;
+    const currentInstalled = installedVersion || lastKnownInstalledVersion;
     const existing = document.getElementById('vandeExtUpdateBar');
-    if (!installedVersion || !isVersionOlder(installedVersion, LATEST_EXT_VERSION)) {
+
+    if (!currentInstalled || !latestExtVersion || !isVersionOlder(currentInstalled, latestExtVersion)) {
       if (existing) existing.remove();
       return;
     }
-    if (existing || sessionStorage.getItem('vande_ext_update_dismissed') === LATEST_EXT_VERSION) return;
+    if (sessionStorage.getItem('vande_ext_update_dismissed') === latestExtVersion) return;
+    if (existing) {
+      if (existing.dataset.version === latestExtVersion) return;
+      existing.remove();
+    }
+    if (!bar.isConnected) return;
 
     const upd = document.createElement('div');
     upd.id = 'vandeExtUpdateBar';
     upd.className = 'vande-ext-update-bar';
+    upd.dataset.version = latestExtVersion;
 
     const text = document.createElement('span');
-    text.textContent = `Extension update available: You have v${installedVersion}, latest is v${LATEST_EXT_VERSION} (includes automatic ticket-booked email alerts).`;
+    text.textContent = `Extension update available: You have v${currentInstalled}, latest is v${latestExtVersion}.`;
 
-    const downloadHref = findExtensionDownloadHref();
-    let actionEl;
-    if (downloadHref) {
-      actionEl = document.createElement('a');
-      actionEl.href = downloadHref;
-      actionEl.target = '_blank';
-      actionEl.rel = 'noopener noreferrer';
-      actionEl.className = 'vande-ext-update-btn';
-      actionEl.textContent = `Download v${LATEST_EXT_VERSION} ZIP`;
-    } else {
-      actionEl = document.createElement('span');
-      actionEl.className = 'vande-ext-update-btn';
-      actionEl.textContent = `Re-download Extension ZIP (v${LATEST_EXT_VERSION})`;
-    }
+    const actionEl = document.createElement('a');
+    actionEl.href = findExtensionDownloadHref();
+    actionEl.target = '_blank';
+    actionEl.rel = 'noopener noreferrer';
+    actionEl.className = 'vande-ext-update-btn';
+    actionEl.textContent = `Download v${latestExtVersion} ZIP`;
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -200,12 +210,53 @@
     closeBtn.setAttribute('aria-label', 'Dismiss update banner');
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', () => {
-      sessionStorage.setItem('vande_ext_update_dismissed', LATEST_EXT_VERSION);
+      sessionStorage.setItem('vande_ext_update_dismissed', latestExtVersion);
       upd.remove();
     });
 
     upd.append(text, actionEl, closeBtn);
     bar.insertAdjacentElement('afterend', upd);
+  }
+
+  async function syncLatestVersionFromGitHub() {
+    // 1. Primary: Live GitHub Release (matches packaged ZIP directly)
+    try {
+      const resp = await fetch(GITHUB_RELEASE_API, {
+        headers: { Accept: 'application/vnd.github+json' },
+        cache: 'no-store'
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const haystack = `${data.name || ''} ${data.body || ''}`;
+        const match =
+          haystack.match(/\(v(\d+\.\d+(?:\.\d+)*)\)/i) ||
+          haystack.match(/\bv(\d+\.\d+(?:\.\d+)+)\b/i);
+        if (match && match[1]) latestExtVersion = match[1];
+        if (Array.isArray(data.assets)) {
+          const zipAsset = data.assets.find(
+            (a) => a && typeof a.browser_download_url === 'string' && /\.zip$/i.test(a.name || '')
+          );
+          if (zipAsset) latestDownloadUrl = zipAsset.browser_download_url;
+        }
+      }
+    } catch (_) {}
+
+    // 2. Backup: Raw manifest.json from main branch (no 60/hr GitHub API rate limit)
+    if (!latestExtVersion) {
+      try {
+        const resp = await fetch(RAW_MANIFEST_URL, { cache: 'no-store' });
+        if (resp.ok) {
+          const manifest = await resp.json();
+          if (manifest && manifest.version) {
+            latestExtVersion = String(manifest.version).trim();
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (latestExtVersion && lastKnownInstalledVersion) {
+      renderUpdateBanner(lastKnownInstalledVersion);
+    }
   }
 
   function mountUnderHeader() {
@@ -225,6 +276,7 @@
         if (document.documentElement.dataset.vandeSisterExt) {
           renderUpdateBanner(document.documentElement.dataset.vandeSisterExt);
         }
+        syncLatestVersionFromGitHub();
         return;
       }
     }
@@ -232,6 +284,7 @@
     if (document.documentElement.dataset.vandeSisterExt) {
       renderUpdateBanner(document.documentElement.dataset.vandeSisterExt);
     }
+    syncLatestVersionFromGitHub();
   }
 
   window.addEventListener('message', (event) => {
