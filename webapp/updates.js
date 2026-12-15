@@ -14,6 +14,7 @@
   let latestExtVersion = '';
   let latestDownloadUrl = DEFAULT_DOWNLOAD_URL;
   let lastKnownInstalledVersion = '';
+  let installCheckTimer = null;
 
   const style = document.createElement('style');
   style.id = 'vandeIrctcTickerStyles';
@@ -88,8 +89,31 @@
       font-weight: 600;
       z-index: 89;
     }
+    .vande-ext-install-bar {
+      width: 100%;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 20px;
+      background: linear-gradient(90deg, rgba(15, 23, 42, 0.97) 0%, rgba(120, 53, 15, 0.58) 50%, rgba(15, 23, 42, 0.97) 100%);
+      border-bottom: 1px solid rgba(251, 146, 60, 0.45);
+      color: #f8fafc;
+      font-size: 12.5px;
+      font-weight: 600;
+      z-index: 89;
+    }
+    .vande-ext-install-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      width: 100%;
+    }
     .vande-ext-update-btn {
-      padding: 4px 12px;
+      padding: 5px 13px;
       border-radius: 999px;
       border: 1px solid rgba(147, 197, 253, 0.65);
       background: #2563eb;
@@ -101,6 +125,90 @@
     }
     .vande-ext-update-btn:hover {
       background: #1d4ed8;
+    }
+    .vande-ext-install-btn {
+      padding: 5px 13px;
+      border-radius: 999px;
+      border: 1px solid rgba(253, 186, 116, 0.75);
+      background: #ea580c;
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .vande-ext-install-btn:hover {
+      background: #c2410c;
+    }
+    .vande-ext-steps-toggle {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(203, 213, 225, 0.35);
+      background: rgba(15, 23, 42, 0.65);
+      color: #e2e8f0;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .vande-ext-steps-toggle:hover {
+      border-color: rgba(251, 146, 60, 0.65);
+      color: #ffffff;
+    }
+    .vande-ext-install-steps {
+      width: 100%;
+      max-width: 980px;
+      box-sizing: border-box;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px 18px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.74);
+      border: 1px solid rgba(251, 146, 60, 0.28);
+      color: #e2e8f0;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.45;
+    }
+    .vande-ext-install-steps.is-hidden {
+      display: none;
+    }
+    .vande-ext-step-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .vande-ext-step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      background: rgba(249, 115, 22, 0.25);
+      border: 1px solid rgba(251, 146, 60, 0.55);
+      color: #fed7aa;
+      font-size: 11px;
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+    .vande-ext-copy-btn {
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(148, 163, 184, 0.45);
+      background: rgba(30, 41, 59, 0.9);
+      color: #93c5fd;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .vande-ext-copy-btn:hover {
+      background: #1e293b;
+      border-color: #60a5fa;
+      color: #ffffff;
     }
     .vande-ext-update-dismiss {
       background: transparent;
@@ -134,6 +242,28 @@
     .vande-ext-update-pill:hover {
       background: #2563eb;
       border-color: #93c5fd;
+      color: #ffffff;
+    }
+    .vande-ext-install-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(251, 146, 60, 0.75);
+      background: rgba(234, 88, 12, 0.28);
+      color: #ffedd5;
+      font-size: 12px;
+      font-weight: 700;
+      text-decoration: none;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .vande-ext-install-pill:hover {
+      background: #ea580c;
+      border-color: #fdba74;
       color: #ffffff;
     }
     @keyframes vandeHeaderSlide {
@@ -177,6 +307,11 @@
   viewport.appendChild(track);
   bar.append(pill, viewport);
 
+  function extractSemver(raw) {
+    const m = String(raw || '').match(/\d+\.\d+(?:\.\d+)*/);
+    return m ? m[0] : '';
+  }
+
   function isVersionOlder(installed, latest) {
     const a = String(installed || '').split('.').map((n) => parseInt(n, 10) || 0);
     const b = String(latest || '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -195,8 +330,65 @@
     return (link ? link.getAttribute('href') : '') || latestDownloadUrl;
   }
 
+  function getInstalledState() {
+    if (lastKnownInstalledVersion) {
+      return { installed: true, version: lastKnownInstalledVersion };
+    }
+
+    const dsVal = document.documentElement.dataset.vandeSisterExt;
+    if (dsVal) {
+      return { installed: true, version: extractSemver(dsVal) };
+    }
+
+    const badge = document.getElementById('extConnBadge');
+    if (badge) {
+      const txt = badge.textContent || '';
+      const badgeConnected =
+        /\bconnected\b/i.test(txt) && !/\b(?:not|dis)\s*connected\b/i.test(txt);
+      if (badgeConnected) {
+        return { installed: true, version: extractSemver(txt) };
+      }
+    }
+
+    return { installed: false, version: '' };
+  }
+
+  function copyChromeExtensionsUrl(btn) {
+    const url = 'chrome://extensions';
+    const done = () => {
+      const original = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => {
+        btn.textContent = original;
+      }, 1500);
+    };
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(done).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch (_) {}
+        ta.remove();
+        done();
+      });
+    } else {
+      done();
+    }
+  }
+
   function removeHeaderUpdatePill() {
     const existingPill = document.getElementById('vandeExtUpdatePill');
+    if (existingPill) existingPill.remove();
+  }
+
+  function removeInstallUI() {
+    const existingBar = document.getElementById('vandeExtInstallBar');
+    if (existingBar) existingBar.remove();
+    const existingPill = document.getElementById('vandeExtInstallPill');
     if (existingPill) existingPill.remove();
   }
 
@@ -225,9 +417,166 @@
     }
   }
 
+  function renderHeaderInstallPill() {
+    const existingPill = document.getElementById('vandeExtInstallPill');
+    if (existingPill) {
+      existingPill.textContent = latestExtVersion
+        ? `⬇ Install v${latestExtVersion}`
+        : '⬇ Install Extension';
+      return;
+    }
+
+    const headerPill = document.createElement('button');
+    headerPill.type = 'button';
+    headerPill.id = 'vandeExtInstallPill';
+    headerPill.className = 'vande-ext-install-pill';
+    headerPill.title = 'Click to reopen Chrome Extension download and install steps';
+    headerPill.textContent = latestExtVersion
+      ? `⬇ Install v${latestExtVersion}`
+      : '⬇ Install Extension';
+    headerPill.addEventListener('click', () => {
+      sessionStorage.removeItem('vande_ext_install_minimized');
+      headerPill.remove();
+      renderInstallBanner();
+    });
+
+    const extBadge = document.getElementById('extConnBadge');
+    if (extBadge && extBadge.parentNode) {
+      extBadge.insertAdjacentElement('afterend', headerPill);
+    } else if (bar.isConnected) {
+      bar.appendChild(headerPill);
+    }
+  }
+
+  function updateInstallBannerMetadata() {
+    const btn = document.getElementById('vandeExtInstallDownloadBtn');
+    if (btn) {
+      btn.href = findExtensionDownloadHref();
+      btn.textContent = latestExtVersion
+        ? `⬇ Download Extension ZIP (v${latestExtVersion})`
+        : '⬇ Download Extension ZIP';
+    }
+    const headerPill = document.getElementById('vandeExtInstallPill');
+    if (headerPill) {
+      headerPill.textContent = latestExtVersion
+        ? `⬇ Install v${latestExtVersion}`
+        : '⬇ Install Extension';
+    }
+  }
+
+  function renderInstallBanner() {
+    if (getInstalledState().installed) {
+      removeInstallUI();
+      return;
+    }
+    if (!bar.isConnected) return;
+
+    if (sessionStorage.getItem('vande_ext_install_minimized') === '1') {
+      const existingBar = document.getElementById('vandeExtInstallBar');
+      if (existingBar) existingBar.remove();
+      renderHeaderInstallPill();
+      return;
+    }
+
+    const existingBar = document.getElementById('vandeExtInstallBar');
+    if (existingBar) {
+      updateInstallBannerMetadata();
+      return;
+    }
+
+    const wrap = document.createElement('div');
+    wrap.id = 'vandeExtInstallBar';
+    wrap.className = 'vande-ext-install-bar';
+
+    const topRow = document.createElement('div');
+    topRow.className = 'vande-ext-install-row';
+
+    const msg = document.createElement('span');
+    msg.textContent =
+      'First time here? Install the Vande Sisters Chrome Extension (desktop Chrome) for 1-click IRCTC Express Sync.';
+
+    const downloadBtn = document.createElement('a');
+    downloadBtn.id = 'vandeExtInstallDownloadBtn';
+    downloadBtn.href = findExtensionDownloadHref();
+    downloadBtn.target = '_blank';
+    downloadBtn.rel = 'noopener noreferrer';
+    downloadBtn.className = 'vande-ext-install-btn';
+    downloadBtn.textContent = latestExtVersion
+      ? `⬇ Download Extension ZIP (v${latestExtVersion})`
+      : '⬇ Download Extension ZIP';
+
+    const stepsBox = document.createElement('div');
+    stepsBox.className = 'vande-ext-install-steps';
+
+    const makeStep = (num, parts) => {
+      const item = document.createElement('span');
+      item.className = 'vande-ext-step-item';
+      const badge = document.createElement('span');
+      badge.className = 'vande-ext-step-num';
+      badge.textContent = String(num);
+      item.appendChild(badge);
+      parts.forEach((p) => {
+        if (typeof p === 'string') item.appendChild(document.createTextNode(p));
+        else item.appendChild(p);
+      });
+      return item;
+    };
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'vande-ext-copy-btn';
+    copyBtn.textContent = 'chrome://extensions';
+    copyBtn.title = 'Click to copy chrome://extensions';
+    copyBtn.addEventListener('click', () => copyChromeExtensionsUrl(copyBtn));
+
+    stepsBox.append(
+      makeStep(1, ['Download & Extract ZIP to a permanent folder']),
+      makeStep(2, ['Open ', copyBtn, ' & turn ON Developer mode (top-right)']),
+      makeStep(3, ['Click Load unpacked & select the folder containing manifest.json']),
+      makeStep(4, ['Refresh this page — top-right badge turns green (Extension Connected)'])
+    );
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'vande-ext-steps-toggle';
+    toggleBtn.textContent = 'Hide Steps ▴';
+    toggleBtn.addEventListener('click', () => {
+      const hidden = stepsBox.classList.toggle('is-hidden');
+      toggleBtn.textContent = hidden ? 'How to Install ▾' : 'Hide Steps ▴';
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'vande-ext-update-dismiss';
+    closeBtn.setAttribute('aria-label', 'Minimize install banner to header');
+    closeBtn.title = 'Minimize to header';
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => {
+      sessionStorage.setItem('vande_ext_install_minimized', '1');
+      wrap.remove();
+      renderHeaderInstallPill();
+    });
+
+    topRow.append(msg, downloadBtn, toggleBtn, closeBtn);
+    wrap.append(topRow, stepsBox);
+    bar.insertAdjacentElement('afterend', wrap);
+  }
+
   function renderUpdateBanner(installedVersion) {
-    if (installedVersion) lastKnownInstalledVersion = installedVersion;
-    const currentInstalled = installedVersion || lastKnownInstalledVersion;
+    const cleanInput = extractSemver(installedVersion);
+    if (cleanInput) lastKnownInstalledVersion = cleanInput;
+
+    const state = getInstalledState();
+    const currentInstalled = cleanInput || state.version;
+
+    if (state.installed) {
+      if (installCheckTimer) {
+        clearTimeout(installCheckTimer);
+        installCheckTimer = null;
+      }
+      removeInstallUI();
+    }
+
     const existingBar = document.getElementById('vandeExtUpdateBar');
 
     if (!currentInstalled || !latestExtVersion || !isVersionOlder(currentInstalled, latestExtVersion)) {
@@ -314,8 +663,54 @@
       } catch (_) {}
     }
 
-    if (latestExtVersion && lastKnownInstalledVersion) {
-      renderUpdateBanner(lastKnownInstalledVersion);
+    const state = getInstalledState();
+    if (state.installed && state.version && latestExtVersion) {
+      renderUpdateBanner(state.version);
+    } else {
+      updateInstallBannerMetadata();
+    }
+  }
+
+  function scheduleInstallCheckIfDisconnected() {
+    const state = getInstalledState();
+    if (state.installed) {
+      renderUpdateBanner(state.version);
+      return;
+    }
+    if (installCheckTimer) clearTimeout(installCheckTimer);
+    installCheckTimer = setTimeout(() => {
+      installCheckTimer = null;
+      const current = getInstalledState();
+      if (current.installed) renderUpdateBanner(current.version);
+      else renderInstallBanner();
+    }, 1200);
+  }
+
+  function observeExtensionConnection() {
+    if (typeof MutationObserver === 'undefined') return;
+
+    const attrObserver = new MutationObserver(() => {
+      const state = getInstalledState();
+      if (state.installed) {
+        renderUpdateBanner(state.version);
+        attrObserver.disconnect();
+      }
+    });
+    attrObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-vande-sister-ext']
+    });
+
+    const badge = document.getElementById('extConnBadge');
+    if (badge) {
+      const badgeObserver = new MutationObserver(() => {
+        const state = getInstalledState();
+        if (state.installed) {
+          renderUpdateBanner(state.version);
+          badgeObserver.disconnect();
+        }
+      });
+      badgeObserver.observe(badge, { childList: true, characterData: true, subtree: true });
     }
   }
 
@@ -333,15 +728,15 @@
       }
       if (topBar.parentNode) {
         topBar.insertAdjacentElement('afterend', bar);
-        const initialVersion = lastKnownInstalledVersion || document.documentElement.dataset.vandeSisterExt;
-        if (initialVersion) renderUpdateBanner(initialVersion);
+        observeExtensionConnection();
+        scheduleInstallCheckIfDisconnected();
         syncLatestVersionFromGitHub();
         return;
       }
     }
     document.body.prepend(bar);
-    const initialVersion = lastKnownInstalledVersion || document.documentElement.dataset.vandeSisterExt;
-    if (initialVersion) renderUpdateBanner(initialVersion);
+    observeExtensionConnection();
+    scheduleInstallCheckIfDisconnected();
     syncLatestVersionFromGitHub();
   }
 
