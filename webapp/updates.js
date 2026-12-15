@@ -114,6 +114,28 @@
     .vande-ext-update-dismiss:hover {
       color: #ffffff;
     }
+    .vande-ext-update-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(96, 165, 250, 0.7);
+      background: rgba(37, 99, 235, 0.28);
+      color: #dbeafe;
+      font-size: 12px;
+      font-weight: 700;
+      text-decoration: none;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .vande-ext-update-pill:hover {
+      background: #2563eb;
+      border-color: #93c5fd;
+      color: #ffffff;
+    }
     @keyframes vandeHeaderSlide {
       from { transform: translateX(0); }
       to { transform: translateX(-50%); }
@@ -173,19 +195,57 @@
     return (link ? link.getAttribute('href') : '') || latestDownloadUrl;
   }
 
+  function removeHeaderUpdatePill() {
+    const existingPill = document.getElementById('vandeExtUpdatePill');
+    if (existingPill) existingPill.remove();
+  }
+
+  function renderHeaderUpdatePill(currentInstalled) {
+    const existingPill = document.getElementById('vandeExtUpdatePill');
+    if (existingPill) {
+      if (existingPill.dataset.version === latestExtVersion) return;
+      existingPill.remove();
+    }
+
+    const headerPill = document.createElement('a');
+    headerPill.id = 'vandeExtUpdatePill';
+    headerPill.className = 'vande-ext-update-pill';
+    headerPill.dataset.version = latestExtVersion;
+    headerPill.href = findExtensionDownloadHref();
+    headerPill.target = '_blank';
+    headerPill.rel = 'noopener noreferrer';
+    headerPill.title = `You have v${currentInstalled}. Click to download v${latestExtVersion} ZIP.`;
+    headerPill.textContent = `⬇ Update v${latestExtVersion}`;
+
+    const extBadge = document.getElementById('extConnBadge');
+    if (extBadge && extBadge.parentNode) {
+      extBadge.insertAdjacentElement('afterend', headerPill);
+    } else if (bar.isConnected) {
+      bar.appendChild(headerPill);
+    }
+  }
+
   function renderUpdateBanner(installedVersion) {
     if (installedVersion) lastKnownInstalledVersion = installedVersion;
     const currentInstalled = installedVersion || lastKnownInstalledVersion;
-    const existing = document.getElementById('vandeExtUpdateBar');
+    const existingBar = document.getElementById('vandeExtUpdateBar');
 
     if (!currentInstalled || !latestExtVersion || !isVersionOlder(currentInstalled, latestExtVersion)) {
-      if (existing) existing.remove();
+      if (existingBar) existingBar.remove();
+      removeHeaderUpdatePill();
       return;
     }
-    if (sessionStorage.getItem('vande_ext_update_dismissed') === latestExtVersion) return;
-    if (existing) {
-      if (existing.dataset.version === latestExtVersion) return;
-      existing.remove();
+
+    if (sessionStorage.getItem('vande_ext_update_dismissed') === latestExtVersion) {
+      if (existingBar) existingBar.remove();
+      renderHeaderUpdatePill(currentInstalled);
+      return;
+    }
+
+    removeHeaderUpdatePill();
+    if (existingBar) {
+      if (existingBar.dataset.version === latestExtVersion) return;
+      existingBar.remove();
     }
     if (!bar.isConnected) return;
 
@@ -207,11 +267,13 @@
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'vande-ext-update-dismiss';
-    closeBtn.setAttribute('aria-label', 'Dismiss update banner');
+    closeBtn.setAttribute('aria-label', 'Minimize update banner to header');
+    closeBtn.title = 'Minimize to header';
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', () => {
       sessionStorage.setItem('vande_ext_update_dismissed', latestExtVersion);
       upd.remove();
+      renderHeaderUpdatePill(currentInstalled);
     });
 
     upd.append(text, actionEl, closeBtn);
@@ -219,7 +281,6 @@
   }
 
   async function syncLatestVersionFromGitHub() {
-    // 1. Primary: Live GitHub Release (matches packaged ZIP directly)
     try {
       const resp = await fetch(GITHUB_RELEASE_API, {
         headers: { Accept: 'application/vnd.github+json' },
@@ -241,7 +302,6 @@
       }
     } catch (_) {}
 
-    // 2. Backup: Raw manifest.json from main branch (no 60/hr GitHub API rate limit)
     if (!latestExtVersion) {
       try {
         const resp = await fetch(RAW_MANIFEST_URL, { cache: 'no-store' });
@@ -273,17 +333,15 @@
       }
       if (topBar.parentNode) {
         topBar.insertAdjacentElement('afterend', bar);
-        if (document.documentElement.dataset.vandeSisterExt) {
-          renderUpdateBanner(document.documentElement.dataset.vandeSisterExt);
-        }
+        const initialVersion = lastKnownInstalledVersion || document.documentElement.dataset.vandeSisterExt;
+        if (initialVersion) renderUpdateBanner(initialVersion);
         syncLatestVersionFromGitHub();
         return;
       }
     }
     document.body.prepend(bar);
-    if (document.documentElement.dataset.vandeSisterExt) {
-      renderUpdateBanner(document.documentElement.dataset.vandeSisterExt);
-    }
+    const initialVersion = lastKnownInstalledVersion || document.documentElement.dataset.vandeSisterExt;
+    if (initialVersion) renderUpdateBanner(initialVersion);
     syncLatestVersionFromGitHub();
   }
 
