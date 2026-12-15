@@ -50,6 +50,75 @@ function htmlToText(html) {
     .trim();
 }
 
+function extractPassengerNames(rawPassengers) {
+  if (Array.isArray(rawPassengers)) {
+    return rawPassengers
+      .map((p) => (typeof p === 'string' ? p : p && p.name ? p.name : ''))
+      .map((s) => String(s || '').replace(/\s*\([^)]*\)\s*$/, '').trim())
+      .filter(Boolean);
+  }
+  const str = String(rawPassengers || '').trim();
+  if (!str || /^as selected on irctc$/i.test(str)) return [];
+  return str
+    .split(',')
+    .map((s) => s.replace(/\s*\([^)]*\)\s*$/, '').trim())
+    .filter(Boolean);
+}
+
+function cleanBookingStatus(raw, passengerNames = []) {
+  const text = String(raw || '').trim();
+  if (!text) return 'Confirmed on IRCTC';
+
+  const isTest = /test verification/i.test(text);
+  const tokenRe =
+    /(?:CNF\s*\/\s*[A-Z]{1,3}\d{0,2}\s*\/\s*\d{1,3}(?:\s*\/\s*(?:CABIN|COUPE|LB|MB|UB|SL|SU|SM|WS|NC|MS|AS|CB|CP))?|\b(?:GNWL|RLWL|PQWL|TQWL|CKWL|RLGN|RAC|WL)[\/\s-]?\d{1,4}(?:\/(?:WL|RAC)[\/\s-]?\d{1,4})?|\bCNF(?=$|[\s,;\/|]|CURRENT|BOOKING|BOOK|STATUS|\d))/gi;
+
+  const matches = text.match(tokenRe);
+  if (!matches || matches.length === 0) {
+    return text;
+  }
+
+  const normalized = matches
+    .map((m) =>
+      m
+        .trim()
+        .toUpperCase()
+        .replace(/\s*\/\s*/g, '/')
+        .replace(/[\s-]+/g, '/')
+    )
+    .filter(Boolean);
+
+  if (normalized.length === 0) return text;
+
+  const names = Array.isArray(passengerNames) ? passengerNames.filter(Boolean) : [];
+  let seats = [];
+
+  // IRCTC displays Booking Status + Current Status for each passenger (2 entries per passenger)
+  if (names.length > 0 && normalized.length === names.length * 2) {
+    for (let i = 0; i < names.length; i++) {
+      seats.push(normalized[i * 2 + 1]);
+    }
+  } else {
+    const seen = new Set();
+    for (const token of normalized) {
+      if (!seen.has(token)) {
+        seen.add(token);
+        seats.push(token);
+      }
+    }
+    // Preserve one "CNF" per passenger for 1A bookings where berths are allotted at charting
+    if (names.length > 1 && seats.length === 1 && seats[0] === 'CNF') {
+      seats = names.map(() => 'CNF');
+    }
+  }
+
+  const formatted = seats.map((seat, idx) =>
+    names[idx] ? `${seat} (${names[idx]})` : seat
+  );
+
+  return `${formatted.join(', ')}${isTest ? ' (Test Verification)' : ''}`;
+}
+
 async function readBookedStats() {
   if (!GIST_ID || !GIST_TOKEN) {
     return { bookedCount: 0, recentKeys: [], configured: false };
@@ -249,15 +318,19 @@ module.exports = async function handler(req, res) {
       const quota = String(body.quota || 'GENERAL').trim().toUpperCase();
       const mode = String(body.mode || 'NORMAL').trim().toUpperCase();
       const paymentMethod = String(body.paymentMethod || '').trim();
-      const bookingStatus = String(body.bookingStatus || 'Confirmed on IRCTC').trim();
       const totalFare = String(body.totalFare || '').trim();
       const transactionId = String(body.transactionId || '').trim();
+
+      const passengerNames = extractPassengerNames(body.passengers);
       const passengers = Array.isArray(body.passengers)
         ? body.passengers
             .map((p) => (typeof p === 'string' ? p : p && p.name ? `${p.name}${p.berth ? ` (${p.berth})` : ''}` : ''))
             .filter(Boolean)
             .join(', ')
         : String(body.passengers || '').trim();
+
+      const rawBookingStatus = String(body.bookingStatus || 'Confirmed on IRCTC').trim();
+      const bookingStatus = cleanBookingStatus(rawBookingStatus, passengerNames);
 
       const subject = `[Vande Sisters Ticket Booked] ${pnr ? `PNR ${pnr} · ` : ''}Train ${trainNo || '--'} (${fromStn || '--'} -> ${toStn || '--'})`;
       const html = `
@@ -288,7 +361,7 @@ module.exports = async function handler(req, res) {
       });
 
       const isTestBooking =
-        /^TEST/i.test(pnr) || /test verification/i.test(bookingStatus);
+        /^TEST/i.test(pnr) || /test verification/i.test(rawBookingStatus);
       const dedupeKey =
         String(body.dedupeKey || '').trim() ||
         pnr ||
