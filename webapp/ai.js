@@ -30,7 +30,7 @@ const CHAT_SESSION_STORAGE = 'vande_chat_session_v31';
 const ROUTE_CACHE_STORAGE = 'vande_railradar_route_cache_v5';
 const ROUTE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
-const RAILRADAR_BASE = 'https://api.railradar.in/v1';
+const RAILRADAR_BASE = '[https://api.railradar.in/v1](https://api.railradar.in/v1)';
 const MAX_AGENT_TOOL_STEPS = 3;
 
 const FREE_GEMINI_MODELS = [
@@ -817,9 +817,9 @@ function buildFreeSeatAvailabilityUrl(trainNumber, fromCode, toCode, travelDateS
 
   if (src && dst && iso) {
     const [yyyy, mm, dd] = iso.split('-');
-    return `https://www.confirmtkt.com/rbooking/trains/from/${encodeURIComponent(src)}/to/${encodeURIComponent(dst)}/${dd}-${mm}-${yyyy}`;
+    return `[https://www.confirmtkt.com/rbooking/trains/from/$](https://www.confirmtkt.com/rbooking/trains/from/$){encodeURIComponent(src)}/to/${encodeURIComponent(dst)}/${dd}-${mm}-${yyyy}`;
   }
-  return `https://www.confirmtkt.com/train-seat-availability/${encodeURIComponent(trNo)}`;
+  return `[https://www.confirmtkt.com/train-seat-availability/$](https://www.confirmtkt.com/train-seat-availability/$){encodeURIComponent(trNo)}`;
 }
 
 // --- Time, Day-Shift & Schedule Normalization Helpers ---
@@ -2674,25 +2674,147 @@ Respond ONLY with valid JSON:
 function extractJsonObject(rawText) {
   const trimmed = (rawText || '').trim();
   if (!trimmed) return null;
+
+  const asValidObj = (val) => (val && typeof val === 'object' && !Array.isArray(val) ? val : null);
+
   try {
-    return JSON.parse(trimmed);
+    const direct = asValidObj(JSON.parse(trimmed));
+    if (direct) return direct;
   } catch (_) {}
 
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced && fenced[1]) {
+  const openFence = !fenced ? trimmed.match(/```(?:json)?\s*(\{[\s\S]*)$/i) : null;
+  const source =
+    fenced && fenced[1]
+      ? fenced[1].trim()
+      : openFence && openFence[1]
+      ? openFence[1].trim()
+      : trimmed;
+
+  if (source !== trimmed) {
     try {
-      return JSON.parse(fenced[1].trim());
+      const fromFence = asValidObj(JSON.parse(source));
+      if (fromFence) return fromFence;
     } catch (_) {}
   }
 
-  const firstBrace = trimmed.indexOf('{');
-  const lastBrace = trimmed.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
+  // Stack-based balanced JSON extractor & auto-repair (ignores extra trailing `}`,
+  // closes truncated braces/brackets, escapes raw newlines in strings, and strips trailing commas)
+  const start = source.indexOf('{');
+  if (start === -1) return null;
+
+  const chars = [];
+  const stack = [];
+  let inString = false;
+  let escaped = false;
+
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        chars.push(ch);
+      } else if (ch === '\\') {
+        escaped = true;
+        chars.push(ch);
+      } else if (ch === '"') {
+        inString = false;
+        chars.push(ch);
+      } else if (ch === '\n') {
+        chars.push('\\n');
+      } else if (ch === '\r') {
+        chars.push('\\r');
+      } else if (ch === '\t') {
+        chars.push('\\t');
+      } else {
+        chars.push(ch);
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      chars.push(ch);
+      continue;
+    }
+
+    if (ch === '{') {
+      stack.push('}');
+      chars.push(ch);
+    } else if (ch === '[') {
+      stack.push(']');
+      chars.push(ch);
+    } else if (ch === '}' || ch === ']') {
+      if (stack.length > 0 && stack[stack.length - 1] === ch) {
+        stack.pop();
+        chars.push(ch);
+        if (stack.length === 0) break; // Stop immediately once root `{` closes
+      } else if (
+        ch === '}' &&
+        stack.length >= 2 &&
+        stack[stack.length - 1] === ']' &&
+        stack[stack.length - 2] === '}'
+      ) {
+        const rest = source.slice(i + 1).trimStart();
+        if (!rest.startsWith(']')) {
+          chars.push(']');
+          stack.pop();
+          stack.pop();
+          chars.push('}');
+          if (stack.length === 0) break;
+        }
+      }
+    } else {
+      chars.push(ch);
+    }
+  }
+
+  if (inString) {
+    if (escaped) chars.push('\\');
+    chars.push('"');
+  }
+  while (stack.length > 0) {
+    chars.push(stack.pop());
+  }
+
+  const candidate = chars.join('');
+  for (const attempt of [candidate, candidate.replace(/,\s*([}\]])/g, '$1')]) {
     try {
-      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+      const obj = asValidObj(JSON.parse(attempt));
+      if (obj) return obj;
     } catch (_) {}
   }
+
   return null;
+}
+
+function salvageBrokenJsonPayload(rawText) {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return null;
+
+  const looksLikeSchemaJson =
+    /^(?:```(?:json)?\s*)?\{/i.test(trimmed) ||
+    /"(?:reply|planUpdates|searchTrains|fromStationCodes)"\s*:/.test(trimmed);
+
+  if (!looksLikeSchemaJson) return null;
+
+  const replyMatch = trimmed.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)"/);
+  let cleanReply = 'I processed your trip request — please check the form or try once more.';
+  if (replyMatch && replyMatch[1]) {
+    try {
+      cleanReply = JSON.parse(`"${replyMatch[1]}"`);
+    } catch (_) {
+      cleanReply = replyMatch[1].replace(/\\"/g, '"').replace(/\\n/g, '\n');
+    }
+  }
+
+  return {
+    transcript: '',
+    reply: cleanReply,
+    applyToForm: false,
+    searchTrains: false
+  };
 }
 
 function mergeAndApplyAiUpdates(
@@ -2870,7 +2992,7 @@ async function callGeminiRaw(apiKey, modelName, contents, options = {}) {
 
   let resp;
   if (IS_LOCAL_DEV) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+    const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){modelName}:generateContent?key=${encodeURIComponent(
       apiKey
     )}`;
     resp = await fetch(url, {
@@ -3177,14 +3299,24 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
     const toolTraces = Array.isArray(agentOut.toolTraces) ? agentOut.toolTraces : [];
     let parsed = extractJsonObject(rawJsonText);
 
-    // Graceful prose fallback if Gemini answered a general question after tool use without JSON braces
+    // Never leak raw ```json into chat: if a lite model mangled JSON beyond repair,
+    // retry once in strict responseMimeType: 'application/json' mode, or extract "reply" cleanly
     if (!parsed && rawJsonText && rawJsonText.trim()) {
-      parsed = {
-        transcript: '',
-        reply: rawJsonText.trim(),
-        applyToForm: false,
-        searchTrains: false
-      };
+      const salvaged = salvageBrokenJsonPayload(rawJsonText);
+      if (salvaged) {
+        try {
+          const strictRaw = await callGeminiWithFallback(geminiKey, nextContents, null, true);
+          parsed = extractJsonObject(strictRaw);
+        } catch (_) {}
+        if (!parsed) parsed = salvaged;
+      } else {
+        parsed = {
+          transcript: '',
+          reply: rawJsonText.trim(),
+          applyToForm: false,
+          searchTrains: false
+        };
+      }
     }
 
     if (!parsed) {
