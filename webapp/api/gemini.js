@@ -1,16 +1,21 @@
 const crypto = require('crypto');
 
 const DEFAULT_FALLBACK_MODELS = [
-  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
-  'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite'
+  'gemini-4-hydrogen'
 ];
 
 const MODEL_COOLDOWN_MS = 2 * 60 * 1000;
-const TEXT_TIMEOUT_MS = 7800;
-const MEDIA_TIMEOUT_MS = 15000;
+const TEXT_PER_MODEL_TIMEOUT_MS = 4800;
+const TEXT_TOTAL_BUDGET_MS = 8200;
+const TEXT_HEDGE_INTERVAL_MS = 1500;
+
+const MEDIA_PER_MODEL_TIMEOUT_MS = 12500;
+const MEDIA_TOTAL_BUDGET_MS = 15500;
+const MEDIA_HEDGE_INTERVAL_MS = 5500;
 
 let stickyHealthyModel = '';
 const modelCooldownUntil = new Map();
@@ -45,9 +50,9 @@ function hasInlineMediaParts(contents) {
 function buildOrderedModels(primaryModel, candidateList) {
   const raw = [];
   if (stickyHealthyModel) raw.push(stickyHealthyModel);
+  raw.push(...DEFAULT_FALLBACK_MODELS);
   if (primaryModel) raw.push(primaryModel);
   if (Array.isArray(candidateList)) raw.push(...candidateList);
-  raw.push(...DEFAULT_FALLBACK_MODELS);
 
   const unique = [];
   const seen = new Set();
@@ -68,7 +73,7 @@ function buildOrderedModels(primaryModel, candidateList) {
   return [...healthy, ...cooling];
 }
 
-function buildGenerationConfigForAttempt(baseGenConfig, modelName, thinkingMode) {
+function buildGenerationConfigForAttempt(baseGenConfig, thinkingMode) {
   const cfg = baseGenConfig && typeof baseGenConfig === 'object' ? { ...baseGenConfig } : {};
   delete cfg.thinkingConfig;
 
@@ -78,33 +83,189 @@ function buildGenerationConfigForAttempt(baseGenConfig, modelName, thinkingMode)
   return cfg;
 }
 
-async function callUpstreamGemini(apiKey, model, payload, timeoutMs) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal
+async function runSingleModelWithThinkingStepdown(apiKey, model, body, perModelTimeoutMs, externalControllers) {
+  const preferredThinking = modelThinkingSupport.get(model) || defaultThinkingModeForModel(model);
+  const fallbacks =
+    preferredThinking === 'MINIMAL'
+      ? ['MINIMAL', 'LOW', 'NONE']
+      : preferredThinking === 'LOW'
+      ? ['LOW', 'NONE']
+      : ['NONE'];
+
+  const startedAt = Date.now();
+  let lastResult = {
+    status: 504,
+    ok: false,
+    model,
+    data: { error: { message: `${model} timed out` } }
+  };
+
+  for (const tMode of fallbacks) {
+    const elapsed = Date.now() - startedAt;
+    const remainingMs = perModelTimeoutMs - elapsed;
+    if (remainingMs < 450) break;
+
+    const controller = new AbortController();
+    externalControllers.add(controller);
+    const timer = setTimeout(() => controller.abort(), remainingMs);
+
+    const upstreamPayload = {
+      systemInstruction: body.systemInstruction,
+      contents: body.contents,
+      generationConfig: buildGenerationConfigForAttempt(body.generationConfig, tMode)
+    };
+    if (Array.isArray(body.tools) && body.tools.length > 0) {
+      upstreamPayload.tools = body.tools;
+    }
+    if (body.toolConfig && typeof body.toolConfig === 'object') {
+      upstreamPayload.toolConfig = body.toolConfig;
+    }
+
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(upstreamPayload),
+          signal: controller.signal
+        }
+      );
+      const data = await resp.json().catch(() => ({}));
+      clearTimeout(timer);
+      externalControllers.delete(controller);
+
+      if (resp.ok) {
+        modelThinkingSupport.set(model, tMode);
+        return { status: 200, ok: true, model, data };
       }
-    );
-    const data = await resp.json().catch(() => ({}));
-    return { status: resp.status, ok: resp.ok, data };
-  } catch (err) {
-    if (err && err.name === 'AbortError') {
+
+      lastResult = { status: resp.status, ok: false, model, data };
+
+      if (resp.status === 401 || resp.status === 403) {
+        return { ...lastResult, fatalAuth: true };
+      }
+
+      const errMsg = (data && data.error && data.error.message) || '';
+      if (
+        resp.status === 400 &&
+        tMode !== 'NONE' &&
+        /thinking|level|budget|unknown name|invalid value/i.test(errMsg)
+      ) {
+        continue;
+      }
+
+      modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
+      return lastResult;
+    } catch (err) {
+      clearTimeout(timer);
+      externalControllers.delete(controller);
+      const aborted = err && err.name === 'AbortError';
+      if (aborted) {
+        modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
+        return {
+          status: 504,
+          ok: false,
+          model,
+          data: { error: { message: `${model} timed out after ${(perModelTimeoutMs / 1000).toFixed(1)}s` } }
+        };
+      }
+      modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
       return {
-        status: 504,
+        status: 502,
         ok: false,
-        data: { error: { message: `${model} timed out after ${Math.round(timeoutMs / 1000)}s` } }
+        model,
+        data: { error: { message: err.message || `${model} network error` } }
       };
     }
-    throw err;
-  } finally {
-    clearTimeout(timer);
   }
+
+  return lastResult;
+}
+
+function executeHedgedModelRace(apiKey, modelsToTry, body, isMedia) {
+  const perModelTimeoutMs = isMedia ? MEDIA_PER_MODEL_TIMEOUT_MS : TEXT_PER_MODEL_TIMEOUT_MS;
+  const totalBudgetMs = isMedia ? MEDIA_TOTAL_BUDGET_MS : TEXT_TOTAL_BUDGET_MS;
+  const hedgeIntervalMs = isMedia ? MEDIA_HEDGE_INTERVAL_MS : TEXT_HEDGE_INTERVAL_MS;
+  const maxModels = Math.min(modelsToTry.length, isMedia ? 3 : 4);
+
+  return new Promise((resolve) => {
+    const activeControllers = new Set();
+    let nextIdx = 0;
+    let inFlight = 0;
+    let settled = false;
+    let hedgeTimer = null;
+    let totalTimer = null;
+    let lastFailure = {
+      status: 503,
+      ok: false,
+      data: { error: { message: 'All free Gemini models are temporarily busy.' } }
+    };
+
+    const cleanupAndResolve = (outcome) => {
+      if (settled) return;
+      settled = true;
+      if (hedgeTimer) clearTimeout(hedgeTimer);
+      if (totalTimer) clearTimeout(totalTimer);
+      for (const ctrl of activeControllers) {
+        try { ctrl.abort(); } catch (_) {}
+      }
+      activeControllers.clear();
+      resolve(outcome);
+    };
+
+    const launchNext = () => {
+      if (settled || nextIdx >= maxModels) return;
+      const model = modelsToTry[nextIdx++];
+      inFlight++;
+
+      if (nextIdx < maxModels) {
+        if (hedgeTimer) clearTimeout(hedgeTimer);
+        hedgeTimer = setTimeout(() => {
+          hedgeTimer = null;
+          launchNext();
+        }, hedgeIntervalMs);
+      }
+
+      runSingleModelWithThinkingStepdown(apiKey, model, body, perModelTimeoutMs, activeControllers)
+        .then((res) => {
+          inFlight--;
+          if (settled) return;
+
+          if (res.ok) {
+            stickyHealthyModel = res.model;
+            modelCooldownUntil.delete(res.model);
+            cleanupAndResolve(res);
+            return;
+          }
+
+          lastFailure = res;
+          if (res.fatalAuth) {
+            cleanupAndResolve(res);
+            return;
+          }
+
+          // Fast failover: launch next backup immediately instead of waiting for hedgeTimer
+          if (nextIdx < maxModels) {
+            launchNext();
+          } else if (inFlight === 0) {
+            cleanupAndResolve(lastFailure);
+          }
+        })
+        .catch(() => {
+          inFlight--;
+          if (settled) return;
+          if (nextIdx < maxModels) launchNext();
+          else if (inFlight === 0) cleanupAndResolve(lastFailure);
+        });
+    };
+
+    totalTimer = setTimeout(() => {
+      cleanupAndResolve(lastFailure);
+    }, totalBudgetMs);
+
+    launchNext();
+  });
 }
 
 module.exports = async function handler(req, res) {
@@ -125,80 +286,25 @@ module.exports = async function handler(req, res) {
 
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
-    const requestedModel = String(body.model || 'gemini-3.5-flash-lite').trim();
+    const requestedModel = String(body.model || 'gemini-3.1-flash-lite').trim();
     if (!/^gemini-[a-z0-9.-]+$/i.test(requestedModel)) {
       return res.status(400).json({ error: { message: 'Invalid Gemini model name.' } });
     }
 
     const modelsToTry = buildOrderedModels(requestedModel, body.models);
-    const timeoutMs = hasInlineMediaParts(body.contents) ? MEDIA_TIMEOUT_MS : TEXT_TIMEOUT_MS;
+    const isMedia = hasInlineMediaParts(body.contents);
 
-    let lastStatus = 503;
-    let lastData = { error: { message: 'All Gemini models are temporarily busy.' } };
+    const winner = await executeHedgedModelRace(apiKey, modelsToTry, body, isMedia);
 
-    for (let i = 0; i < modelsToTry.length; i++) {
-      const model = modelsToTry[i];
-      const preferredThinking = modelThinkingSupport.get(model) || defaultThinkingModeForModel(model);
-      const thinkingFallbacks =
-        preferredThinking === 'MINIMAL'
-          ? ['MINIMAL', 'LOW', 'NONE']
-          : preferredThinking === 'LOW'
-          ? ['LOW', 'NONE']
-          : ['NONE'];
-
-      for (const tMode of thinkingFallbacks) {
-        const upstreamPayload = {
-          systemInstruction: body.systemInstruction,
-          contents: body.contents,
-          generationConfig: buildGenerationConfigForAttempt(body.generationConfig, model, tMode)
-        };
-
-        if (Array.isArray(body.tools) && body.tools.length > 0) {
-          upstreamPayload.tools = body.tools;
-        }
-        if (body.toolConfig && typeof body.toolConfig === 'object') {
-          upstreamPayload.toolConfig = body.toolConfig;
-        }
-
-        const result = await callUpstreamGemini(apiKey, model, upstreamPayload, timeoutMs);
-        lastStatus = result.status;
-        lastData = result.data;
-
-        if (result.ok) {
-          stickyHealthyModel = model;
-          modelCooldownUntil.delete(model);
-          modelThinkingSupport.set(model, tMode);
-          res.setHeader('X-Active-Gemini-Model', model);
-          if (result.data && typeof result.data === 'object') {
-            result.data._activeModel = model;
-          }
-          return res.status(200).json(result.data);
-        }
-
-        const errMsg =
-          (result.data && result.data.error && result.data.error.message) || '';
-
-        // Auth/key errors should return immediately without rotating models
-        if (result.status === 401 || result.status === 403) {
-          return res.status(result.status).json(result.data);
-        }
-
-        // If this 400 was specifically due to thinkingLevel/thinkingConfig, step down thinking mode on same model
-        if (
-          result.status === 400 &&
-          tMode !== 'NONE' &&
-          /thinking|level|budget|unknown name|invalid value/i.test(errMsg)
-        ) {
-          continue;
-        }
-
-        // Otherwise put this model on cooldown and fail over server-side immediately
-        modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
-        break;
+    if (winner.ok) {
+      res.setHeader('X-Active-Gemini-Model', winner.model);
+      if (winner.data && typeof winner.data === 'object') {
+        winner.data._activeModel = winner.model;
       }
+      return res.status(200).json(winner.data);
     }
 
-    return res.status(lastStatus).json(lastData);
+    return res.status(winner.status || 503).json(winner.data);
   } catch (err) {
     return res.status(500).json({ error: { message: err.message || 'Gemini proxy failed.' } });
   }
