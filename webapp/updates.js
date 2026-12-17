@@ -3,8 +3,12 @@
     'https://api.github.com/repos/nirmitbansal/Vande-Sisters-3.1/releases/tags/latest-extension';
   const RAW_MANIFEST_URL =
     'https://raw.githubusercontent.com/nirmitbansal/Vande-Sisters-3.1/main/extension/manifest.json';
+  const JSDELIVR_MANIFEST_URL =
+    'https://cdn.jsdelivr.net/gh/nirmitbansal/Vande-Sisters-3.1@main/extension/manifest.json';
   const DEFAULT_DOWNLOAD_URL =
     'https://github.com/nirmitbansal/Vande-Sisters-3.1/releases/download/latest-extension/Vande-Sisters-3.1-extension.zip';
+  const LATEST_META_STORAGE = 'vande_latest_ext_meta_v1';
+
   const TICKER_LABEL = 'IRCTC RULE';
   const TICKER_MESSAGE =
     'Aadhaar authentication on your IRCTC account is mandatory for booking opening-day ARP (60-day advance) and Tatkal train tickets — verify in IRCTC under My Account → Authenticate User before booking.';
@@ -15,6 +19,73 @@
   let latestDownloadUrl = DEFAULT_DOWNLOAD_URL;
   let lastKnownInstalledVersion = '';
   let installCheckTimer = null;
+  let buildCatchupTimer = null;
+  let buildCatchupAttempts = 0;
+  let syncInFlight = false;
+  let lastSyncAt = 0;
+  let lastReleaseApiAt = 0;
+
+  function extractSemver(raw) {
+    const m = String(raw || '').match(/\d+\.\d+(?:\.\d+)*/);
+    return m ? m[0] : '';
+  }
+
+  function isVersionOlder(installed, latest) {
+    const a = String(installed || '').split('.').map((n) => parseInt(n, 10) || 0);
+    const b = String(latest || '').split('.').map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(a.length, b.length);
+    for (let i = 0; i < len; i++) {
+      if ((a[i] || 0) < (b[i] || 0)) return true;
+      if ((a[i] || 0) > (b[i] || 0)) return false;
+    }
+    return false;
+  }
+
+  function pickNewerVersion(verA, verB) {
+    if (!verA) return verB || '';
+    if (!verB) return verA || '';
+    return isVersionOlder(verA, verB) ? verB : verA;
+  }
+
+  function loadCachedLatestMeta() {
+    try {
+      const raw = localStorage.getItem(LATEST_META_STORAGE);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      const cachedVer = extractSemver(parsed && parsed.version);
+      if (cachedVer) latestExtVersion = cachedVer;
+      if (parsed && typeof parsed.downloadUrl === 'string' && parsed.downloadUrl.startsWith('https://')) {
+        latestDownloadUrl = parsed.downloadUrl;
+      }
+    } catch (_) {}
+  }
+
+  function saveCachedLatestMeta(version, downloadUrl) {
+    try {
+      localStorage.setItem(
+        LATEST_META_STORAGE,
+        JSON.stringify({
+          version,
+          downloadUrl: downloadUrl || DEFAULT_DOWNLOAD_URL,
+          savedAt: Date.now()
+        })
+      );
+    } catch (_) {}
+  }
+
+  loadCachedLatestMeta();
+
+  // Attach message listener immediately (before DOMContentLoaded) so early STATE_SYNC is never missed
+  window.addEventListener('message', (event) => {
+    if (event.source !== window || !event.data || event.data.source !== 'VANDE_EXT_31') return;
+    if (event.data.version) {
+      const cleanVer = extractSemver(event.data.version);
+      if (cleanVer) {
+        lastKnownInstalledVersion = cleanVer;
+        renderUpdateBanner(cleanVer);
+      }
+    }
+  });
 
   const style = document.createElement('style');
   style.id = 'vandeIrctcTickerStyles';
@@ -307,37 +378,28 @@
   viewport.appendChild(track);
   bar.append(pill, viewport);
 
-  function extractSemver(raw) {
-    const m = String(raw || '').match(/\d+\.\d+(?:\.\d+)*/);
-    return m ? m[0] : '';
-  }
-
-  function isVersionOlder(installed, latest) {
-    const a = String(installed || '').split('.').map((n) => parseInt(n, 10) || 0);
-    const b = String(latest || '').split('.').map((n) => parseInt(n, 10) || 0);
-    const len = Math.max(a.length, b.length);
-    for (let i = 0; i < len; i++) {
-      if ((a[i] || 0) < (b[i] || 0)) return true;
-      if ((a[i] || 0) > (b[i] || 0)) return false;
-    }
-    return false;
+  function withVersionCacheBuster(url, ver) {
+    const base = String(url || DEFAULT_DOWNLOAD_URL).split('?')[0];
+    return ver ? `${base}?v=${encodeURIComponent(ver)}` : base;
   }
 
   function findExtensionDownloadHref() {
     const link = document.querySelector(
       'a[href*="Vande-Sisters-3.1-extension.zip"], a[href*="releases/download/latest-extension"]'
     );
-    return (link ? link.getAttribute('href') : '') || latestDownloadUrl;
+    const rawHref = (link ? link.getAttribute('href') : '') || latestDownloadUrl;
+    return withVersionCacheBuster(rawHref, latestExtVersion);
   }
 
   function getInstalledState() {
-    if (lastKnownInstalledVersion) {
-      return { installed: true, version: lastKnownInstalledVersion };
-    }
+    let installed = Boolean(lastKnownInstalledVersion);
+    let domVersion = '';
 
     const dsVal = document.documentElement.dataset.vandeSisterExt;
     if (dsVal) {
-      return { installed: true, version: extractSemver(dsVal) };
+      installed = true;
+      const dsVer = extractSemver(dsVal);
+      if (dsVer) domVersion = dsVer;
     }
 
     const badge = document.getElementById('extConnBadge');
@@ -346,11 +408,16 @@
       const badgeConnected =
         /\bconnected\b/i.test(txt) && !/\b(?:not|dis)\s*connected\b/i.test(txt);
       if (badgeConnected) {
-        return { installed: true, version: extractSemver(txt) };
+        installed = true;
+        const badgeVer = extractSemver(txt);
+        if (badgeVer) domVersion = badgeVer;
       }
     }
 
-    return { installed: false, version: '' };
+    const version = pickNewerVersion(lastKnownInstalledVersion, domVersion);
+    if (version) lastKnownInstalledVersion = version;
+
+    return { installed, version };
   }
 
   function copyChromeExtensionsUrl(btn) {
@@ -564,7 +631,9 @@
 
   function renderUpdateBanner(installedVersion) {
     const cleanInput = extractSemver(installedVersion);
-    if (cleanInput) lastKnownInstalledVersion = cleanInput;
+    if (cleanInput) {
+      lastKnownInstalledVersion = pickNewerVersion(lastKnownInstalledVersion, cleanInput);
+    }
 
     const state = getInstalledState();
     const currentInstalled = cleanInput || state.version;
@@ -593,7 +662,12 @@
 
     removeHeaderUpdatePill();
     if (existingBar) {
-      if (existingBar.dataset.version === latestExtVersion) return;
+      if (
+        existingBar.dataset.version === latestExtVersion &&
+        existingBar.dataset.installed === currentInstalled
+      ) {
+        return;
+      }
       existingBar.remove();
     }
     if (!bar.isConnected) return;
@@ -602,6 +676,7 @@
     upd.id = 'vandeExtUpdateBar';
     upd.className = 'vande-ext-update-bar';
     upd.dataset.version = latestExtVersion;
+    upd.dataset.installed = currentInstalled;
 
     const text = document.createElement('span');
     text.textContent = `Extension update available: You have v${currentInstalled}, latest is v${latestExtVersion}.`;
@@ -629,45 +704,141 @@
     bar.insertAdjacentElement('afterend', upd);
   }
 
-  async function syncLatestVersionFromGitHub() {
-    try {
-      const resp = await fetch(GITHUB_RELEASE_API, {
-        headers: { Accept: 'application/vnd.github+json' },
-        cache: 'no-store'
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        const haystack = `${data.name || ''} ${data.body || ''}`;
-        const match =
-          haystack.match(/\(v(\d+\.\d+(?:\.\d+)*)\)/i) ||
-          haystack.match(/\bv(\d+\.\d+(?:\.\d+)+)\b/i);
-        if (match && match[1]) latestExtVersion = match[1];
-        if (Array.isArray(data.assets)) {
-          const zipAsset = data.assets.find(
-            (a) => a && typeof a.browser_download_url === 'string' && /\.zip$/i.test(a.name || '')
-          );
-          if (zipAsset) latestDownloadUrl = zipAsset.browser_download_url;
-        }
-      }
-    } catch (_) {}
-
-    if (!latestExtVersion) {
-      try {
-        const resp = await fetch(RAW_MANIFEST_URL, { cache: 'no-store' });
-        if (resp.ok) {
-          const manifest = await resp.json();
-          if (manifest && manifest.version) {
-            latestExtVersion = String(manifest.version).trim();
-          }
-        }
-      } catch (_) {}
-    }
+  function applyResolvedLatestVersion(resolvedVer, resolvedUrl) {
+    if (!resolvedVer) return;
+    if (resolvedUrl) latestDownloadUrl = resolvedUrl;
+    latestExtVersion = resolvedVer;
+    saveCachedLatestMeta(latestExtVersion, latestDownloadUrl);
 
     const state = getInstalledState();
-    if (state.installed && state.version && latestExtVersion) {
+    if (state.installed && state.version) {
       renderUpdateBanner(state.version);
     } else {
       updateInstallBannerMetadata();
+    }
+  }
+
+  async function fetchReleaseMetadata() {
+    lastReleaseApiAt = Date.now();
+    const resp = await fetch(`${GITHUB_RELEASE_API}?_=${Date.now()}`, {
+      headers: { Accept: 'application/vnd.github+json' },
+      cache: 'no-store'
+    });
+    if (!resp.ok) return { ok: false, version: '', downloadUrl: '' };
+
+    const data = await resp.json();
+    const haystack = `${data.name || ''} ${data.body || ''}`;
+    const match =
+      haystack.match(/\(v(\d+\.\d+(?:\.\d+)*)\)/i) ||
+      haystack.match(/\bv(\d+\.\d+(?:\.\d+)+)\b/i);
+    const version = match && match[1] ? match[1] : '';
+
+    let downloadUrl = '';
+    if (Array.isArray(data.assets)) {
+      const zipAsset = data.assets.find(
+        (a) => a && typeof a.browser_download_url === 'string' && /\.zip$/i.test(a.name || '')
+      );
+      if (zipAsset) downloadUrl = zipAsset.browser_download_url;
+    }
+    return { ok: true, version, downloadUrl };
+  }
+
+  async function fetchManifestVersion() {
+    for (const baseUrl of [RAW_MANIFEST_URL, JSDELIVR_MANIFEST_URL]) {
+      try {
+        const resp = await fetch(`${baseUrl}?_=${Date.now()}`, { cache: 'no-store' });
+        if (resp.ok) {
+          const manifest = await resp.json();
+          const ver = extractSemver(manifest && manifest.version);
+          if (ver) return { ok: true, version: ver };
+        }
+      } catch (_) {}
+    }
+    return { ok: false, version: '' };
+  }
+
+  function clearBuildCatchupTimer() {
+    if (buildCatchupTimer) {
+      clearTimeout(buildCatchupTimer);
+      buildCatchupTimer = null;
+    }
+    buildCatchupAttempts = 0;
+  }
+
+  function scheduleBuildCatchupPoll(targetManifestVer) {
+    if (buildCatchupTimer) return;
+
+    const poll = async () => {
+      buildCatchupTimer = null;
+      buildCatchupAttempts++;
+      try {
+        const rel = await fetchReleaseMetadata();
+        if (rel.ok && rel.version && !isVersionOlder(rel.version, targetManifestVer)) {
+          clearBuildCatchupTimer();
+          applyResolvedLatestVersion(rel.version, rel.downloadUrl);
+          return;
+        }
+      } catch (_) {}
+
+      // After ~20s (4 checks), Auto-Zip has finished uploading even if GitHub's API JSON is still edge-cached
+      if (buildCatchupAttempts >= 4) {
+        clearBuildCatchupTimer();
+        applyResolvedLatestVersion(targetManifestVer, latestDownloadUrl);
+        return;
+      }
+
+      buildCatchupTimer = setTimeout(poll, 5000);
+    };
+
+    buildCatchupTimer = setTimeout(poll, 5000);
+  }
+
+  async function syncLatestVersionFromGitHub(options = {}) {
+    const { checkReleaseApi = true } = options;
+    if (syncInFlight) return;
+    syncInFlight = true;
+    lastSyncAt = Date.now();
+
+    try {
+      const tasks = [
+        fetchManifestVersion().catch(() => ({ ok: false, version: '' })),
+        checkReleaseApi
+          ? fetchReleaseMetadata().catch(() => ({ ok: false, version: '', downloadUrl: '' }))
+          : Promise.resolve({ ok: false, skipped: true, version: '', downloadUrl: '' })
+      ];
+
+      const [manifestRes, releaseRes] = await Promise.all(tasks);
+      const manifestVer = manifestRes.version;
+      let releaseVer = releaseRes.version;
+      let downloadUrl = releaseRes.downloadUrl;
+
+      // If this was a zero-quota background manifest check and manifest bumped, confirm Release API once
+      if (!checkReleaseApi && manifestVer && (!latestExtVersion || isVersionOlder(latestExtVersion, manifestVer))) {
+        try {
+          const freshRel = await fetchReleaseMetadata();
+          if (freshRel.ok) {
+            releaseVer = freshRel.version;
+            downloadUrl = freshRel.downloadUrl;
+          }
+        } catch (_) {}
+      }
+
+      if (releaseRes.ok && releaseVer) {
+        if (manifestVer && isVersionOlder(releaseVer, manifestVer)) {
+          // A new commit just landed on main and Auto-Zip Action is packaging it right now
+          applyResolvedLatestVersion(releaseVer, downloadUrl);
+          scheduleBuildCatchupPoll(manifestVer);
+        } else {
+          clearBuildCatchupTimer();
+          applyResolvedLatestVersion(releaseVer, downloadUrl);
+        }
+      } else if (manifestVer) {
+        applyResolvedLatestVersion(pickNewerVersion(latestExtVersion, manifestVer), downloadUrl);
+      } else if (latestExtVersion) {
+        applyResolvedLatestVersion(latestExtVersion, latestDownloadUrl);
+      }
+    } finally {
+      syncInFlight = false;
     }
   }
 
@@ -689,12 +860,10 @@
   function observeExtensionConnection() {
     if (typeof MutationObserver === 'undefined') return;
 
+    // Keep observers persistent so late badge text ("v3.1.5") or live extension reloads always update immediately
     const attrObserver = new MutationObserver(() => {
       const state = getInstalledState();
-      if (state.installed) {
-        renderUpdateBanner(state.version);
-        attrObserver.disconnect();
-      }
+      if (state.installed) renderUpdateBanner(state.version);
     });
     attrObserver.observe(document.documentElement, {
       attributes: true,
@@ -705,13 +874,45 @@
     if (badge) {
       const badgeObserver = new MutationObserver(() => {
         const state = getInstalledState();
-        if (state.installed) {
-          renderUpdateBanner(state.version);
-          badgeObserver.disconnect();
-        }
+        if (state.installed) renderUpdateBanner(state.version);
       });
       badgeObserver.observe(badge, { childList: true, characterData: true, subtree: true });
     }
+
+    // Boot-time safety checks in case app.js populates #extConnBadge slightly after mount
+    for (const delayMs of [350, 1200, 2600]) {
+      setTimeout(() => {
+        const state = getInstalledState();
+        if (state.installed && state.version) renderUpdateBanner(state.version);
+      }, delayMs);
+    }
+  }
+
+  function startBackgroundLiveVersionWatch() {
+    // 1. Single post-open catch-up at 20s (catches a GitHub Action finishing right after git push)
+    setTimeout(() => {
+      if (document.visibilityState === 'visible') {
+        syncLatestVersionFromGitHub({ checkReleaseApi: true });
+      }
+    }, 20000);
+
+    // 2. Zero-API-quota manifest poll every 2 minutes for tabs kept open before ARP / Tatkal
+    setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        syncLatestVersionFromGitHub({ checkReleaseApi: false });
+      }
+    }, 120000);
+
+    // 3. Re-check automatically when switching back to the portal tab
+    const onTabActive = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastSyncAt < 45000) return;
+      const shouldHitReleaseApi = Date.now() - lastReleaseApiAt > 90000;
+      syncLatestVersionFromGitHub({ checkReleaseApi: shouldHitReleaseApi });
+    };
+
+    document.addEventListener('visibilitychange', onTabActive);
+    window.addEventListener('focus', onTabActive);
   }
 
   function mountUnderHeader() {
@@ -730,22 +931,17 @@
         topBar.insertAdjacentElement('afterend', bar);
         observeExtensionConnection();
         scheduleInstallCheckIfDisconnected();
-        syncLatestVersionFromGitHub();
+        syncLatestVersionFromGitHub({ checkReleaseApi: true });
+        startBackgroundLiveVersionWatch();
         return;
       }
     }
     document.body.prepend(bar);
     observeExtensionConnection();
     scheduleInstallCheckIfDisconnected();
-    syncLatestVersionFromGitHub();
+    syncLatestVersionFromGitHub({ checkReleaseApi: true });
+    startBackgroundLiveVersionWatch();
   }
-
-  window.addEventListener('message', (event) => {
-    if (event.source !== window || !event.data || event.data.source !== 'VANDE_EXT_31') return;
-    if (event.data.type === 'STATE_SYNC' && event.data.version) {
-      renderUpdateBanner(event.data.version);
-    }
-  });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', mountUnderHeader);

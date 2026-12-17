@@ -33,6 +33,8 @@ let postPaymentSeenAt = 0;
 
 let psgnPageEnteredAt = 0;
 let psgnMinDwellMs = 45;
+let psgnMissingAlertKey = '';
+let psgnMasterRetryUsed = false;
 let reviewPageEnteredAt = 0;
 let paymentPageEnteredAt = 0;
 
@@ -2408,10 +2410,19 @@ function getPassengerRowFields(rowContainer) {
 
 function isSelectPopulated(selectEl) {
   if (!selectEl || !selectEl.value) return false;
+  const rawVal = stripAngularNgValuePrefix(selectEl.value);
+  if (!rawVal || rawVal === 'null' || rawVal === 'undefined') return false;
   const txt = normalize(
-    selectEl.selectedOptions && selectEl.selectedOptions[0] ? selectEl.selectedOptions[0].text : selectEl.value
+    selectEl.selectedOptions && selectEl.selectedOptions[0] ? selectEl.selectedOptions[0].text : rawVal
   );
-  return Boolean(txt && txt !== 'gender' && !txt.includes('select') && txt !== 'berth preference');
+  return Boolean(
+    txt &&
+      txt !== 'gender' &&
+      txt !== 'null' &&
+      txt !== 'undefined' &&
+      !txt.includes('select') &&
+      txt !== 'berth preference'
+  );
 }
 
 function isMasterPassengerPopulated(nameInput, rowContainer, rawName) {
@@ -2419,14 +2430,19 @@ function isMasterPassengerPopulated(nameInput, rowContainer, rawName) {
   const currentName = normalize(nameInput.value);
   const targetTokens = normalize(rawName).split(' ').filter(Boolean);
   if (!currentName || targetTokens.length === 0) return false;
-  if (!targetTokens.every((tok) => currentName.includes(tok))) return false;
+
+  const currentWords = currentName.split(/[^a-z0-9]+/).filter(Boolean);
+  const nameMatches = targetTokens.every(
+    (tok) => currentName.includes(tok) || currentWords.some((w) => w.startsWith(tok))
+  );
+  if (!nameMatches) return false;
 
   const { ageInput, genderSelect } = getPassengerRowFields(rowContainer);
   const ageVal = ageInput ? (ageInput.value || '').trim() : '';
-  const ageFilled = /^\d+$/.test(ageVal) && parseInt(ageVal, 10) > 0;
-  const genderFilled = isSelectPopulated(genderSelect);
+  const ageFilled = !ageInput || (/^\d+$/.test(ageVal) && parseInt(ageVal, 10) > 0);
+  const genderFilled = !genderSelect || isSelectPopulated(genderSelect);
 
-  return ageFilled || genderFilled;
+  return (Boolean(ageInput) || Boolean(genderSelect)) && ageFilled && genderFilled;
 }
 
 function findMasterListOption(nameInput, rawName) {
@@ -2440,8 +2456,9 @@ function findMasterListOption(nameInput, rawName) {
     if (!isVisible(el)) return false;
     if (el.closest('select, p-dropdown, .ui-dropdown-panel, .p-dropdown-panel, #journeyQuota')) return false;
     const r = el.getBoundingClientRect();
-    if (r.width < 40 || r.height < 14 || r.height > 140) return false;
-    if (r.left < inputRect.left - 140 || r.left > inputRect.right + 120) return false;
+    if (r.width < 30 || r.height < 14 || r.height > 240) return false;
+    if (r.left < inputRect.left - 260 || r.left > inputRect.right + 260) return false;
+    if (r.top < inputRect.top - 340 || r.top > inputRect.bottom + 380) return false;
     return getCleanText(el).length > 0;
   });
 
@@ -2450,7 +2467,9 @@ function findMasterListOption(nameInput, rawName) {
 
   const matching = allItems.filter((el) => {
     const txt = getCleanText(el);
-    return txt.includes(needle) || tokens.every((tok) => txt.includes(tok));
+    if (txt.includes(needle)) return true;
+    const words = txt.split(/[^a-z0-9]+/).filter(Boolean);
+    return tokens.every((tok) => txt.includes(tok) || words.some((w) => w.startsWith(tok)));
   });
 
   if (matching.length === 0) return null;
@@ -2458,7 +2477,14 @@ function findMasterListOption(nameInput, rawName) {
   matching.sort((a, b) => {
     const ta = getCleanText(a);
     const tb = getCleanText(b);
-    const rank = (t) => (t === needle ? 0 : t.startsWith(needle) ? 1 : t.includes(needle) ? 2 : 3);
+    const rank = (t) => {
+      const words = t.split(/[^a-z0-9]+/).filter(Boolean);
+      if (t === needle) return 0;
+      if (words[0] === tokens[0] && tokens.every((tok) => words.includes(tok))) return 1;
+      if (t.startsWith(needle)) return 2;
+      if (tokens.every((tok) => words.some((w) => w.startsWith(tok)))) return 3;
+      return 4;
+    };
     const ra = rank(ta);
     const rb = rank(tb);
     return ra !== rb ? ra - rb : ta.length - tb.length;
@@ -2486,31 +2512,65 @@ function hasAnyVisibleMasterOption(nameInput) {
     if (!isVisible(el)) return false;
     if (el.closest('select, p-dropdown, .ui-dropdown-panel, .p-dropdown-panel, #journeyQuota')) return false;
     const r = el.getBoundingClientRect();
-    if (r.width < 40 || r.height < 14 || r.height > 140) return false;
-    if (r.left < inputRect.left - 140 || r.left > inputRect.right + 120) return false;
+    if (r.width < 30 || r.height < 14 || r.height > 240) return false;
+    if (r.left < inputRect.left - 260 || r.left > inputRect.right + 260) return false;
+    if (r.top < inputRect.top - 340 || r.top > inputRect.bottom + 380) return false;
     return getCleanText(el).length > 0;
   });
+}
+
+function nudgeAutocompleteEvents(nameInput, queryText) {
+  if (!nameInput) return;
+  try { nameInput.focus({ preventScroll: true }); } catch (_) { nameInput.focus(); }
+  if (normalize(nameInput.value) !== normalize(queryText)) {
+    setNativeValueOnly(nameInput, queryText);
+  }
+  const lastCh = queryText.slice(-1) || 'A';
+  const vk = lastCh.toUpperCase().charCodeAt(0) || 65;
+  nameInput.dispatchEvent(
+    typeof InputEvent !== 'undefined'
+      ? new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: lastCh })
+      : new Event('input', { bubbles: true })
+  );
+  nameInput.dispatchEvent(
+    new KeyboardEvent('keyup', { bubbles: true, cancelable: true, key: lastCh, keyCode: vk, which: vk })
+  );
 }
 
 async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawName) {
   if (!found || !found.item) return false;
 
+  // 1. Fast zero-scroll click
   scrollOptionInsidePanelOnly(found.item);
   await dispatchZeroScrollClick(found.item);
-  if (await fastWaitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 120, 6)) {
+  if (await fastWaitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 180, 6)) {
     return true;
   }
 
+  // 2. Coordinate-independent native DOM events (immune to debugger infobar shifts)
   scrollOptionInsidePanelOnly(found.item);
   const innerTarget =
-    Array.from(found.item.querySelectorAll('span, div, a, strong')).find((el) => isVisible(el) && getCleanText(el).length > 0) ||
-    found.item;
-  await dispatchZeroScrollClick(innerTarget);
-  if (await fastWaitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 110, 6)) {
+    Array.from(found.item.querySelectorAll('span, div, a, strong')).find(
+      (el) => isVisible(el) && getCleanText(el).length > 0
+    ) || found.item;
+
+  for (const node of [found.item, innerTarget]) {
+    if (typeof PointerEvent !== 'undefined') {
+      node.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, isPrimary: true }));
+    }
+    node.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+    if (typeof PointerEvent !== 'undefined') {
+      node.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, isPrimary: true }));
+    }
+    node.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+    if (typeof node.click === 'function') node.click();
+  }
+  if (await fastWaitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 180, 6)) {
     return true;
   }
 
-  nameInput.focus();
+  // 3. Trusted keyboard ArrowDown + Enter fallback
+  try { nameInput.focus({ preventScroll: true }); } catch (_) { nameInput.focus(); }
   const isHighlighted = (el) =>
     /\b(ui-state-highlight|p-highlight|active|selected)\b/i.test(el.className || '') ||
     el.getAttribute('aria-selected') === 'true';
@@ -2518,15 +2578,59 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
   const maxSteps = Math.min(15, found.index + 2);
   for (let step = 0; step < maxSteps && !isHighlighted(found.item); step++) {
     await sendTrustedKey(nameInput, 'ArrowDown', 'ArrowDown', 40, true);
-    await sleep(4);
+    await sleep(6);
   }
 
   await sendTrustedKey(nameInput, 'Enter', 'Enter', 13, true);
 
-  return Boolean(await fastWaitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 130, 6));
+  return Boolean(
+    await fastWaitForMatch(() => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null), 200, 6)
+  );
 }
 
-async function trySelectFromMasterListFast(nameInput, rowContainer, rawName, upperName) {
+async function waitMasterOptionAfterQuery(nameInput, rawName, waitMs, breakEarlyOnUnmatchedPanel = false) {
+  const firstBudget = Math.min(350, waitMs);
+  const outcome = await fastWaitForMatch(() => {
+    const match = findMasterListOption(nameInput, rawName);
+    if (match) return { found: match };
+    if (breakEarlyOnUnmatchedPanel && hasAnyVisibleMasterOption(nameInput)) {
+      return { panelOpenNoMatch: true };
+    }
+    return null;
+  }, firstBudget, 6);
+
+  if (outcome && outcome.found) return outcome.found;
+  if (outcome && outcome.panelOpenNoMatch) {
+    await sleep(20);
+    return findMasterListOption(nameInput, rawName);
+  }
+
+  // Nudge Angular input/keyup if PrimeNG's 300ms debounce hasn't opened the overlay yet
+  if (!hasAnyVisibleMasterOption(nameInput) && waitMs > firstBudget) {
+    nudgeAutocompleteEvents(nameInput, nameInput.value || rawName);
+    const secondOutcome = await fastWaitForMatch(() => {
+      const match = findMasterListOption(nameInput, rawName);
+      if (match) return { found: match };
+      if (breakEarlyOnUnmatchedPanel && hasAnyVisibleMasterOption(nameInput)) {
+        return { panelOpenNoMatch: true };
+      }
+      return null;
+    }, waitMs - firstBudget, 6);
+
+    if (secondOutcome && secondOutcome.found) return secondOutcome.found;
+    if (secondOutcome && secondOutcome.panelOpenNoMatch) {
+      await sleep(20);
+      return findMasterListOption(nameInput, rawName);
+    }
+  } else if (hasAnyVisibleMasterOption(nameInput)) {
+    await sleep(25);
+    return findMasterListOption(nameInput, rawName);
+  }
+
+  return null;
+}
+
+async function trySelectFromMasterListFast(nameInput, rowContainer, rawName, upperName, mustUseMasterList) {
   await humanClick(nameInput, {
     scrollMode: 'none',
     holdMin: 0,
@@ -2538,54 +2642,64 @@ async function trySelectFromMasterListFast(nameInput, rowContainer, rawName, upp
   const autoWrap = nameInput.closest('p-autocomplete, .ui-autocomplete, .p-autocomplete');
   const dropBtn = autoWrap ? autoWrap.querySelector('.ui-autocomplete-dropdown, .p-autocomplete-dropdown') : null;
 
-  let outcome = await fastWaitForMatch(() => {
+  // 1. Immediate check if focusing opened the Master List
+  let focusOutcome = await fastWaitForMatch(() => {
     const match = findMasterListOption(nameInput, rawName);
     if (match) return { found: match };
     if (hasAnyVisibleMasterOption(nameInput)) return { panelOpenNoMatch: true };
     return null;
-  }, 105, 6);
+  }, 120, 6);
 
-  if (outcome && outcome.found) {
-    return clickMasterOptionAtomically(outcome.found, nameInput, rowContainer, rawName);
+  if (focusOutcome && focusOutcome.found) {
+    return clickMasterOptionAtomically(focusOutcome.found, nameInput, rowContainer, rawName);
   }
 
-  if (outcome && outcome.panelOpenNoMatch) {
-    await sleep(8);
-    const recheck = findMasterListOption(nameInput, rawName);
-    if (recheck) return clickMasterOptionAtomically(recheck, nameInput, rowContainer, rawName);
-  } else if (dropBtn && isVisible(dropBtn)) {
+  if (!focusOutcome && dropBtn && isVisible(dropBtn)) {
     await dispatchZeroScrollClick(dropBtn);
-    const dropOutcome = await fastWaitForMatch(() => {
+    focusOutcome = await fastWaitForMatch(() => {
       const match = findMasterListOption(nameInput, rawName);
       if (match) return { found: match };
       if (hasAnyVisibleMasterOption(nameInput)) return { panelOpenNoMatch: true };
       return null;
-    }, 105, 6);
-    if (dropOutcome && dropOutcome.found) {
-      return clickMasterOptionAtomically(dropOutcome.found, nameInput, rowContainer, rawName);
+    }, 130, 6);
+    if (focusOutcome && focusOutcome.found) {
+      return clickMasterOptionAtomically(focusOutcome.found, nameInput, rowContainer, rawName);
     }
   }
 
-  // Fast 3-letter prefix probe (no redundant full-name suffix re-typing)
+  if (focusOutcome && focusOutcome.panelOpenNoMatch) {
+    await sleep(20);
+    const recheck = findMasterListOption(nameInput, rawName);
+    if (recheck) return clickMasterOptionAtomically(recheck, nameInput, rowContainer, rawName);
+    if (!mustUseMasterList) return false;
+  }
+
+  // 2. Type 3-letter prefix and wait past PrimeNG's 300ms autocomplete debounce
   const words = upperName.split(' ').filter(Boolean);
   const firstWord = words[0] || upperName;
   const shortPrefix = firstWord.length >= 3 ? firstWord.slice(0, 3) : firstWord;
 
   await typeTextForAutocomplete(nameInput, shortPrefix, false);
-  const prefixOutcome = await fastWaitForMatch(() => {
-    const match = findMasterListOption(nameInput, rawName);
-    if (match) return { found: match };
-    if (hasAnyVisibleMasterOption(nameInput)) return { panelOpenNoMatch: true };
-    return null;
-  }, 145, 6);
+  nudgeAutocompleteEvents(nameInput, shortPrefix);
 
-  if (prefixOutcome && prefixOutcome.found) {
-    return clickMasterOptionAtomically(prefixOutcome.found, nameInput, rowContainer, rawName);
+  let found = await waitMasterOptionAfterQuery(
+    nameInput,
+    rawName,
+    mustUseMasterList ? 680 : 390,
+    !mustUseMasterList
+  );
+  if (found) {
+    return clickMasterOptionAtomically(found, nameInput, rowContainer, rawName);
   }
-  if (prefixOutcome && prefixOutcome.panelOpenNoMatch) {
-    await sleep(8);
-    const recheck = findMasterListOption(nameInput, rawName);
-    if (recheck) return clickMasterOptionAtomically(recheck, nameInput, rowContainer, rawName);
+
+  // 3. If Age/Gender are missing (partial name like "nirmit"), probe full first word once more
+  if (mustUseMasterList && firstWord.length > shortPrefix.length) {
+    await typeTextForAutocomplete(nameInput, firstWord, false);
+    nudgeAutocompleteEvents(nameInput, firstWord);
+    found = await waitMasterOptionAfterQuery(nameInput, rawName, 740, false);
+    if (found) {
+      return clickMasterOptionAtomically(found, nameInput, rowContainer, rawName);
+    }
   }
 
   return false;
@@ -2597,11 +2711,46 @@ function inputDispatchChangeAndBlur(inp) {
   inp.blur();
 }
 
+function findFirstIncompletePassengerRow(psgnsToFill) {
+  const inputs = getPassengerNameInputs();
+  const countToCheck = Math.max(1, psgnsToFill.length);
+
+  for (let i = 0; i < countToCheck; i++) {
+    const rawEntry = psgnsToFill[i];
+    const p = typeof rawEntry === 'string' ? { name: rawEntry } : rawEntry || {};
+    const label = (p.name || `Passenger ${i + 1}`).trim().toUpperCase();
+    const nameInput = inputs[i];
+    if (!nameInput) return { rowIndex: i, label, focusEl: null };
+
+    const rowContainer = findPassengerRowContainer(nameInput);
+    const { ageInput, genderSelect } = getPassengerRowFields(rowContainer);
+
+    const nameOk = (nameInput.value || '').trim().length >= 2;
+    const ageVal = ageInput ? (ageInput.value || '').trim() : '';
+    const ageOk = !ageInput || (/^\d+$/.test(ageVal) && parseInt(ageVal, 10) > 0);
+    const genderOk = !genderSelect || isSelectPopulated(genderSelect);
+
+    if (!nameOk || !ageOk || !genderOk) {
+      return {
+        rowIndex: i,
+        label,
+        focusEl: !nameOk ? nameInput : !ageOk ? ageInput : genderSelect
+      };
+    }
+  }
+  return null;
+}
+
 async function fillSinglePassenger(rowIndex, passengerObj) {
   const p = typeof passengerObj === 'string' ? { name: passengerObj } : passengerObj;
   const rawName = (p.name || '').trim().replace(/\s+/g, ' ');
   if (!rawName) return false;
   const upperName = rawName.toUpperCase();
+
+  const hasManualAgeAndGender =
+    Boolean(p.age && /^\d+$/.test(String(p.age).trim())) &&
+    Boolean(p.gender && String(p.gender).trim());
+  const mustUseMasterList = !hasManualAgeAndGender;
 
   if (rowIndex > 0 && getPassengerNameInputs().length <= rowIndex) {
     const addBtn = findAddPassengerBtn();
@@ -2623,7 +2772,13 @@ async function fillSinglePassenger(rowIndex, passengerObj) {
     return true;
   }
 
-  const masterSelected = await trySelectFromMasterListFast(nameInput, rowContainer, rawName, upperName);
+  const masterSelected = await trySelectFromMasterListFast(
+    nameInput,
+    rowContainer,
+    rawName,
+    upperName,
+    mustUseMasterList
+  );
   const { ageInput, genderSelect, berthSelect } = getPassengerRowFields(rowContainer);
 
   if (masterSelected || isMasterPassengerPopulated(nameInput, rowContainer, rawName)) {
@@ -2639,7 +2794,12 @@ async function fillSinglePassenger(rowIndex, passengerObj) {
     return true;
   }
 
-  // Not in Master List: close popup only if open, then insert full Name + Age + Gender + Berth in one pass
+  // Keep autocomplete focused during first Master List XHR catch-up window so late popups aren't blurred closed
+  if (mustUseMasterList && !psgnMasterRetryUsed) {
+    return false;
+  }
+
+  // Not in Master List: close popup if open, then insert full Name + Age + Gender + Berth in one pass
   if (hasAnyVisibleMasterOption(nameInput)) {
     await sendTrustedKey(nameInput, 'Escape', 'Escape', 27, true);
   }
@@ -3083,6 +3243,8 @@ function resetStageCounters() {
 
   psgnPageEnteredAt = 0;
   psgnMinDwellMs = randInt(35, 65);
+  psgnMissingAlertKey = '';
+  psgnMasterRetryUsed = false;
   reviewPageEnteredAt = 0;
   paymentPageEnteredAt = 0;
 
@@ -3373,18 +3535,19 @@ async function runEngine() {
       if (!psgnPageEnteredAt) {
         psgnPageEnteredAt = Date.now();
         psgnMinDwellMs = randInt(35, 65);
+        psgnMissingAlertKey = '';
+        psgnMasterRetryUsed = false;
       }
 
       const wantBhimUpi = getNormalizedPaymentMethod(plan) === 'QR_SCAN';
+      const maxAllowed = isTatkalQuota(plan.quota) ? 4 : 6;
+      const psgnsToFill = (plan.passengers || []).slice(0, maxAllowed);
 
       if (!completedSteps.has('psgn-filled')) {
         if (!getPassengerNameInputs()[0]) return;
 
         completedSteps.add('psgn-filled');
         updateBadge('Filling Passenger Details...', '#137333');
-
-        const maxAllowed = isTatkalQuota(plan.quota) ? 4 : 6;
-        const psgnsToFill = (plan.passengers || []).slice(0, maxAllowed);
 
         if (psgnsToFill.length > 1) {
           await ensurePassengerRowsCount(psgnsToFill.length);
@@ -3411,6 +3574,32 @@ async function runEngine() {
           return;
         }
       }
+
+      // Guard against red IRCTC validation banners: verify every row has Name + Age + Gender before Continue
+      const missingRow = findFirstIncompletePassengerRow(psgnsToFill);
+      if (missingRow) {
+        if (!psgnMasterRetryUsed && psgnsToFill.length > 0 && Date.now() - psgnPageEnteredAt < 4200) {
+          psgnMasterRetryUsed = true;
+          updateBadge(`Rechecking Master List (${missingRow.label})...`, '#1a73e8');
+          await sleep(260);
+          completedSteps.delete('psgn-filled');
+          return;
+        }
+
+        const alertKey = `${missingRow.rowIndex}|${missingRow.label}`;
+        if (psgnMissingAlertKey !== alertKey) {
+          psgnMissingAlertKey = alertKey;
+          if (missingRow.focusEl) {
+            scrollIntoViewIfNeeded(missingRow.focusEl, 24);
+            try { missingRow.focusEl.focus({ preventScroll: true }); } catch (_) { missingRow.focusEl.focus(); }
+          }
+          beep(2, 760);
+          updateBadge(`Enter Age/Gender for ${missingRow.label} — Auto-Continues`, '#e37400');
+        }
+        return;
+      }
+
+      psgnMissingAlertKey = '';
 
       const elapsedOnPsgn = Date.now() - psgnPageEnteredAt;
       if (elapsedOnPsgn < psgnMinDwellMs) {
