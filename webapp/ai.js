@@ -27,7 +27,7 @@ const RAILRADAR_KEY_STORAGE = 'vande_railradar_api_key_v31';
 const RAILRADAR_QUOTA_STORAGE = 'vande_railradar_quota_v31';
 const FAMILY_PASSCODE_STORAGE = 'vande_family_passcode_v31';
 const CHAT_SESSION_STORAGE = 'vande_chat_session_v31';
-const ROUTE_CACHE_STORAGE = 'vande_railradar_route_cache_v5';
+const ROUTE_CACHE_STORAGE = 'vande_railradar_route_cache_v6';
 const ROUTE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const RAILRADAR_BASE = 'https://api.railradar.in/v1';
@@ -69,11 +69,11 @@ const AC_CLASSES_SET = new Set(['1A', '2A', '3A', '3E', 'CC', 'EC', 'EV']);
 const TATKAL_EXCLUDED_CLASSES = new Set(['1A', 'EC', 'EA']);
 const AC_TATKAL_CLASSES = ['2A', '3A', '3E', 'CC'];
 const NON_AC_TATKAL_CLASSES = ['SL', '2S'];
-const SECONDARY_SUBURBAN_CODES = new Set(['DR', 'KYN', 'DPA', 'KJM', 'TBM', 'LPI', 'SHM']);
+const SECONDARY_SUBURBAN_CODES = new Set();
 
 const FAST_CITY_MAP = {
-  mumbai: ['CSMT', 'MMCT', 'LTT', 'BDTS', 'PNVL', 'BVI'],
-  bombay: ['CSMT', 'MMCT', 'LTT', 'BDTS', 'PNVL', 'BVI'],
+  mumbai: ['CSMT', 'MMCT', 'LTT', 'BDTS', 'DR', 'DDR', 'BVI', 'ADH', 'TNA', 'KYN', 'PNVL', 'BSR'],
+  bombay: ['CSMT', 'MMCT', 'LTT', 'BDTS', 'DR', 'DDR', 'BVI', 'ADH', 'TNA', 'KYN', 'PNVL', 'BSR'],
   'navi mumbai': ['PNVL', 'LTT', 'CSMT'],
   panvel: ['PNVL'],
   borivali: ['BVI'],
@@ -1815,8 +1815,8 @@ async function queryBetweenPair(src, dst, isoDate, byCity, apiKey) {
 
 async function queryBatchedTerminalsHosted(fromCodes, toCodes, isoDate) {
   const params = new URLSearchParams({
-    srcs: fromCodes.slice(0, 6).join(','),
-    dsts: toCodes.slice(0, 6).join(',')
+    srcs: fromCodes.slice(0, 16).join(','),
+    dsts: toCodes.slice(0, 16).join(',')
   });
   if (isoDate) params.set('date', isoDate);
 
@@ -3080,12 +3080,17 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
         stopsRow.appendChild(lbl);
 
         const sameOrigin = variants.every((v) => v.fromStation === variants[0].fromStation);
+        const sameDest = variants.every((v) => v.toStation === variants[0].toStation);
 
         variants.forEach((v, idx) => {
           const chip = document.createElement('button');
           chip.type = 'button';
           chip.className = `stop-chip ${idx === 0 ? 'active' : ''}`.trim();
-          chip.textContent = sameOrigin ? v.toStation : `${v.fromStation}→${v.toStation}`;
+          chip.textContent = sameOrigin
+            ? v.toStation
+            : sameDest
+            ? v.fromStation
+            : `${v.fromStation}→${v.toStation}`;
           chip.title = `${v.fromStation} (${v.depTime}) → ${v.toStation} (${v.arrTime})`;
           chip.addEventListener('click', () => {
             activeVariant = v;
