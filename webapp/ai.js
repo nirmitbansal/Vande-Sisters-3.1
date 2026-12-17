@@ -32,9 +32,9 @@ const ROUTE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const RAILRADAR_BASE = 'https://api.railradar.in/v1';
 const MAX_AGENT_TOOL_STEPS = 2;
-const TEXT_CALL_TIMEOUT_MS = 8500;
-const MEDIA_CALL_TIMEOUT_MS = 16000;
-const MODEL_COOLDOWN_MS = 3 * 60 * 1000;
+const TEXT_CALL_TIMEOUT_MS = 9000;
+const MEDIA_CALL_TIMEOUT_MS = 16500;
+const MODEL_COOLDOWN_MS = 2 * 60 * 1000;
 
 const FREE_GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
@@ -46,8 +46,7 @@ const FREE_GEMINI_MODELS = [
 
 let preferredModelIdx = 0;
 const modelCooldownUntil = new Map();
-const noThinkingConfigModels = new Set();
-let byCityClusterWorks = null;
+const localModelThinkingMode = new Map();
 
 const VALID_MODES = new Set(['NORMAL', 'ARP']);
 const VALID_QUOTAS = new Set(['GENERAL', 'TATKAL', 'PREMIUM TATKAL', 'LADIES', 'LOWER BERTH/SR.CITIZEN']);
@@ -64,39 +63,138 @@ const VALID_BANKS = new Set([
   'Karur Vysya Bank',
   'State Bank of India'
 ]);
-const AC_CLASSES_SET = new Set(['1A', '2A', '3A', '3E', 'CC', 'EC', 'EV']);
 
-// Primary express terminals prioritized ahead of minor suburban pass-through halts
+const AC_CLASSES_SET = new Set(['1A', '2A', '3A', '3E', 'CC', 'EC', 'EV']);
+const TATKAL_EXCLUDED_CLASSES = new Set(['1A', 'EC', 'EA']);
+const AC_TATKAL_CLASSES = ['2A', '3A', '3E', 'CC'];
+const NON_AC_TATKAL_CLASSES = ['SL', '2S'];
 const SECONDARY_SUBURBAN_CODES = new Set(['DR', 'KYN', 'DPA', 'KJM', 'TBM', 'LPI', 'SHM']);
+
+// Fast 0ms local city & terminal lookup for parallel RailRadar prefetch
+const FAST_CITY_MAP = {
+  mumbai: ['CSMT', 'MMCT', 'LTT', 'BDTS', 'PNVL', 'BVI'],
+  bombay: ['CSMT', 'MMCT', 'LTT', 'BDTS', 'PNVL', 'BVI'],
+  'navi mumbai': ['PNVL', 'LTT', 'CSMT'],
+  panvel: ['PNVL'],
+  borivali: ['BVI'],
+  bandra: ['BDTS'],
+  dadar: ['DR'],
+  kalyan: ['KYN'],
+  thane: ['TNA'],
+  csmt: ['CSMT'],
+  mmct: ['MMCT'],
+  bdts: ['BDTS'],
+  ltt: ['LTT'],
+  delhi: ['NDLS', 'NZM', 'ANVT', 'DEE', 'DLI'],
+  'new delhi': ['NDLS', 'NZM', 'ANVT'],
+  nizamuddin: ['NZM'],
+  anand: ['ANND'],
+  'anand vihar': ['ANVT'],
+  kolkata: ['HWH', 'SDAH', 'KOAA'],
+  calcutta: ['HWH', 'SDAH', 'KOAA'],
+  howrah: ['HWH'],
+  sealdah: ['SDAH'],
+  bengaluru: ['SBC', 'YPR', 'SMVB'],
+  bangalore: ['SBC', 'YPR', 'SMVB'],
+  chennai: ['MAS', 'MS'],
+  madras: ['MAS', 'MS'],
+  hyderabad: ['SC', 'HYB', 'KCG'],
+  secunderabad: ['SC'],
+  jaipur: ['JP'],
+  pune: ['PUNE'],
+  dhaulpur: ['DHO'],
+  dholpur: ['DHO'],
+  agra: ['AGC', 'AF'],
+  gwalior: ['GWL'],
+  jhansi: ['JHS'],
+  bhopal: ['BPL', 'RKMP'],
+  kota: ['KOTA'],
+  ahmedabad: ['ADI'],
+  surat: ['ST'],
+  vadodara: ['BRC'],
+  baroda: ['BRC'],
+  indore: ['INDB'],
+  ujjain: ['UJN'],
+  ratlam: ['RTM'],
+  mathura: ['MTJ'],
+  bharatpur: ['BTE'],
+  sawaimadhopur: ['SWM'],
+  'sawai madhopur': ['SWM'],
+  udaipur: ['UDZ'],
+  jodhpur: ['JU'],
+  ajmer: ['AII'],
+  bikaner: ['BKN'],
+  lucknow: ['LKO', 'LC'],
+  kanpur: ['CNB'],
+  varanasi: ['BSB', 'BSBS'],
+  banaras: ['BSB', 'BSBS'],
+  prayagraj: ['PRYJ'],
+  allahabad: ['PRYJ'],
+  ayodhya: ['AYC', 'AY'],
+  patna: ['PNBE', 'DNR'],
+  nagpur: ['NGP'],
+  raipur: ['R'],
+  chandigarh: ['CDG'],
+  amritsar: ['ASR'],
+  ludhiana: ['LDH'],
+  ambala: ['UMB'],
+  jammu: ['JAT'],
+  katra: ['SVDK'],
+  haridwar: ['HW'],
+  dehradun: ['DDN'],
+  goa: ['MAO', 'THVM'],
+  madgaon: ['MAO'],
+  ernakulam: ['ERS', 'ERN'],
+  kochi: ['ERS', 'ERN'],
+  trivandrum: ['TVC'],
+  coimbatore: ['CBE'],
+  visakhapatnam: ['VSKP'],
+  vizag: ['VSKP'],
+  bhubaneswar: ['BBS'],
+  guwahati: ['GHY'],
+  ranchi: ['RNC']
+};
+
+const MONTH_NAME_TO_NUM = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12
+};
+
+const STOP_WORDS_FOR_STATION_PARSE = new Set([
+  'FOR', 'ON', 'IN', 'BY', 'AT', 'WITH', 'AND', 'OR', 'THE', 'BOOK', 'TICKET', 'TICKETS',
+  'TRAIN', 'TRAINS', 'FROM', 'TO', 'SE', 'TOMORROW', 'TODAY', 'TONIGHT', 'KAL', 'AAJ', 'PARSO',
+  'TATKAL', 'PREMIUM', 'GENERAL', 'LADIES', 'SLEEPER', 'AC', 'FIRST', 'SECOND', 'THIRD',
+  'CHAIR', 'CAR', 'MORNING', 'EVENING', 'NIGHT', 'FASTEST', 'DIRECT', 'CONNECTING',
+  'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'SEPT', 'OCT', 'NOV', 'DEC'
+]);
 
 const DEFAULT_PROMPT_PLACEHOLDER =
   'e.g., from dhaulpur to mumbai for 26 jan 3ac nirmit bansal (↑/↓ history)';
 
 const WELCOME_MSG =
-  'Namaste! Ask me to plan a trip, verify a train route (e.g., "Does 19666 go from Dhaulpur to Jaipur?"), check exact 60-day ARP / Tatkal dates, or save a family nickname.';
+  'Namaste! Ask me to plan a trip, check tomorrow\'s Tatkal trains, verify a train route (e.g., "Does 19666 go from Dhaulpur to Jaipur?"), check 60-day ARP dates, or save a family nickname.';
 
-// --- Modular Tool Declarations (Loaded Only When a Turn Needs Them) ---
+// --- Selective Tool Declarations (Only Attached When Needed) ---
 const TOOL_SEARCH_DIRECT = {
   name: 'search_direct_trains',
   description:
-    'Search live Indian Railways direct trains between origin station code(s) and destination station code(s) when verifying alternative trains.',
+    'Search live Indian Railways direct trains between origin station code(s) and destination station code(s).',
   parameters: {
     type: 'OBJECT',
     properties: {
-      fromStationCodes: {
-        type: 'ARRAY',
-        items: { type: 'STRING' },
-        description: 'Uppercase IRCTC station codes for origin.'
-      },
-      toStationCodes: {
-        type: 'ARRAY',
-        items: { type: 'STRING' },
-        description: 'Uppercase IRCTC station codes for destination.'
-      },
-      travelDate: {
-        type: 'STRING',
-        description: 'Optional journey date in YYYY-MM-DD or DD/MM/YYYY format.'
-      }
+      fromStationCodes: { type: 'ARRAY', items: { type: 'STRING' } },
+      toStationCodes: { type: 'ARRAY', items: { type: 'STRING' } },
+      travelDate: { type: 'STRING' }
     },
     required: ['fromStationCodes', 'toStationCodes']
   }
@@ -105,80 +203,27 @@ const TOOL_SEARCH_DIRECT = {
 const TOOL_INSPECT_SCHEDULE = {
   name: 'inspect_train_schedule',
   description:
-    'Fetch the halt-by-halt timetable of a specific 5-digit train number to verify halts, travel direction, or Day-2/Day-3 boarding shifts.',
+    'Fetch the halt-by-halt timetable of a specific 5-digit train number to verify halts, travel direction, and Day-2/Day-3 boarding shifts.',
   parameters: {
     type: 'OBJECT',
     properties: {
-      trainNumber: {
-        type: 'STRING',
-        description: '5-digit Indian Railways train number, e.g. "19666" or "12138".'
-      },
-      fromStation: {
-        type: 'STRING',
-        description: 'Optional uppercase boarding station code.'
-      },
-      toStation: {
-        type: 'STRING',
-        description: 'Optional uppercase destination station code.'
-      }
+      trainNumber: { type: 'STRING', description: '5-digit train number, e.g. "19666" or "12979".' },
+      fromStation: { type: 'STRING' },
+      toStation: { type: 'STRING' }
     },
     required: ['trainNumber']
-  }
-};
-
-const TOOL_CALC_WINDOWS = {
-  name: 'calculate_booking_windows',
-  description:
-    'Deterministically calculate train Origin Date, 60-day ARP opening date (08:00 IST), and Tatkal opening date/time accounting for Day-1/Day-2/Day-3 shifts.',
-  parameters: {
-    type: 'OBJECT',
-    properties: {
-      boardingDate: {
-        type: 'STRING',
-        description: 'Passenger boarding date in YYYY-MM-DD or DD/MM/YYYY format.'
-      },
-      boardingDayNumber: {
-        type: 'INTEGER',
-        description: 'Train running day number at boarding station (1, 2, 3...).'
-      },
-      travelClass: {
-        type: 'STRING',
-        description: 'Coach class code such as 3A, 3E, 2A, 1A, CC, EC, SL, or 2S.'
-      }
-    },
-    required: ['boardingDate']
-  }
-};
-
-const TOOL_SEARCH_CONNECTING = {
-  name: 'search_connecting_trains',
-  description:
-    'Search 1-stop connecting train combinations via intermediate junctions.',
-  parameters: {
-    type: 'OBJECT',
-    properties: {
-      fromStation: { type: 'STRING', description: 'Primary uppercase origin station code.' },
-      toStation: { type: 'STRING', description: 'Primary uppercase destination station code.' },
-      travelDate: { type: 'STRING', description: 'Journey date in YYYY-MM-DD or DD/MM/YYYY format.' },
-      hubs: {
-        type: 'ARRAY',
-        items: { type: 'STRING' },
-        description: 'Optional 2 to 3 intermediate junction codes.'
-      }
-    },
-    required: ['fromStation', 'toStation', 'travelDate']
   }
 };
 
 const TOOL_SAVE_NICKNAME = {
   name: 'save_family_nickname',
   description:
-    'Save or update a Family Nickname shortcut mapped to an uppercase IRCTC Master List passenger name.',
+    'Save or update a Family Nickname shortcut mapped to an exact uppercase IRCTC Master List passenger name.',
   parameters: {
     type: 'OBJECT',
     properties: {
-      nickname: { type: 'STRING', description: 'Short nickname such as "Mom", "Dad", or "Chachu".' },
-      masterName: { type: 'STRING', description: 'Exact full name in IRCTC Master List, e.g. "SUNITA BANSAL".' }
+      nickname: { type: 'STRING' },
+      masterName: { type: 'STRING' }
     },
     required: ['nickname', 'masterName']
   }
@@ -189,24 +234,17 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
   const decls = [];
 
   if (isVoice) {
-    decls.push(TOOL_INSPECT_SCHEDULE, TOOL_CALC_WINDOWS, TOOL_SAVE_NICKNAME);
+    decls.push(TOOL_INSPECT_SCHEDULE, TOOL_SAVE_NICKNAME);
     return [{ functionDeclarations: decls }];
   }
 
   const hasTrainNo = /\b\d{5}\b/.test(txt);
-  const asksWindowMath =
-    /\b(arp|tatkal|60[\s-]*day|open(?:s|ing)?|window|when\s+(?:can|do|does|will|to)\s+(?:i\s+|we\s+)?book|advance\s+reservation|booking\s+date|day[\s-]*[234]|shift)\b/i.test(
-      txt
-    );
   const asksSaveNickname =
     /\b(nick\s*name|alias|shortcut|save\s+.+\s+as|remember\s+.+\s+as|map\s+.+\s+to)\b/i.test(txt);
 
   if (hasTrainNo || hasImage) {
     decls.push(TOOL_INSPECT_SCHEDULE);
     if (hasTrainNo) decls.push(TOOL_SEARCH_DIRECT);
-  }
-  if (asksWindowMath) {
-    decls.push(TOOL_CALC_WINDOWS);
   }
   if (asksSaveNickname) {
     decls.push(TOOL_SAVE_NICKNAME);
@@ -239,6 +277,7 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
     .train-title-row {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 6px;
       min-width: 0;
     }
@@ -252,6 +291,35 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
       border: 1px solid #fde68a;
       text-transform: uppercase;
       flex-shrink: 0;
+    }
+    .train-window-badge {
+      font-family: var(--font-mono, monospace);
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      letter-spacing: 0.01em;
+    }
+    .train-window-badge.open {
+      background: rgba(16, 185, 129, 0.2);
+      color: #6ee7b7;
+      border: 1px solid rgba(52, 211, 153, 0.55);
+    }
+    .train-window-badge.upcoming {
+      background: rgba(245, 158, 11, 0.2);
+      color: #fde68a;
+      border: 1px solid rgba(251, 191, 36, 0.55);
+    }
+    .train-window-badge.muted {
+      background: rgba(148, 163, 184, 0.18);
+      color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.38);
+    }
+    .train-window-badge.departed {
+      background: rgba(239, 68, 68, 0.18);
+      color: #fca5a5;
+      border: 1px solid rgba(248, 113, 113, 0.42);
     }
     .stop-chips-row {
       display: flex;
@@ -303,7 +371,7 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
       border-radius: 999px;
       background: #fb923c;
       box-shadow: 0 0 10px rgba(251, 146, 60, 0.8);
-      animation: vandePulseDot 0.9s ease-in-out infinite alternate;
+      animation: vandePulseDot 0.85s ease-in-out infinite alternate;
       flex-shrink: 0;
     }
     @keyframes vandePulseDot {
@@ -339,8 +407,8 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
       margin-top: 10px;
       padding: 10px 12px;
       border-radius: 11px;
-      background: linear-gradient(135deg, rgba(30, 58, 138, 0.38) 0%, rgba(15, 23, 42, 0.72) 100%);
-      border: 1px solid rgba(251, 146, 60, 0.42);
+      background: linear-gradient(135deg, rgba(30, 58, 138, 0.38) 0%, rgba(15, 23, 42, 0.76) 100%);
+      border: 1px solid rgba(251, 146, 60, 0.45);
       color: #f1f5f9;
       font-size: 12.2px;
       line-height: 1.5;
@@ -351,7 +419,13 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
       justify-content: space-between;
       gap: 8px;
       flex-wrap: wrap;
-      margin-bottom: 4px;
+      margin-bottom: 5px;
+    }
+    .ai-advisor-head-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
     }
     .ai-advisor-kicker {
       font-size: 10.5px;
@@ -374,15 +448,40 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
     .ai-advisor-pick-btn:hover {
       background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
     }
+    .ai-advisor-action-btn {
+      height: 26px;
+      padding: 0 11px;
+      border-radius: 7px;
+      font-size: 11px;
+      font-weight: 800;
+      background: rgba(16, 185, 129, 0.22);
+      color: #a7f3d0;
+      border: 1px solid rgba(52, 211, 153, 0.58);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .ai-advisor-action-btn:hover {
+      background: rgba(16, 185, 129, 0.36);
+      color: #ffffff;
+    }
+    .ai-advisor-action-btn.active {
+      background: rgba(37, 99, 235, 0.32);
+      color: #dbeafe;
+      border-color: rgba(96, 165, 250, 0.65);
+    }
+    .ai-advisor-alert {
+      padding: 7px 9px;
+      margin-bottom: 6px;
+      border-radius: 8px;
+      background: rgba(249, 115, 22, 0.14);
+      border: 1px solid rgba(251, 146, 60, 0.38);
+      color: #ffedd5;
+      font-weight: 600;
+    }
     .ai-advisor-tip + .ai-advisor-verdict {
       margin-top: 6px;
       padding-top: 6px;
       border-top: 1px dashed rgba(148, 163, 184, 0.26);
-    }
-    .ai-advisor-loading {
-      font-size: 11.5px;
-      color: #93c5fd;
-      font-style: italic;
     }
     .ai-clarify-box {
       margin-top: 10px;
@@ -564,6 +663,7 @@ let micListening = false;
 let lastFromCodes = [];
 let lastToCodes = [];
 let sessionRequestedClass = '';
+let sessionRequestedQuota = '';
 let activeAnalysisSeq = 0;
 
 const knownTrainsByNumber = new Map();
@@ -604,7 +704,7 @@ function rememberTrainsInLookupMap(trains) {
   }
 }
 
-function showThinkingBubble(initialText = 'Thinking...') {
+function showThinkingBubble(initialText = '✨ Thinking...') {
   removeThinkingBubble();
   if (!aiChatLog) return;
   const div = document.createElement('div');
@@ -637,7 +737,7 @@ function removeThinkingBubble() {
   }
 }
 
-// --- Dark-Glass Family Passcode Gate (Active on Vercel / Hosted Deployments) ---
+// --- Dark-Glass Family Passcode Gate (Vercel / Hosted Deployments) ---
 function ensurePasscodeGateDom() {
   if (gateOverlayEl) return;
 
@@ -771,16 +871,28 @@ async function initHostedAuth() {
   }
 }
 
-// --- Session Persistence (In-Tab Memory; Cleared on Full Page Reload) ---
 function saveChatSession() {
   try {
+    const stripFn = (msg) => {
+      if (!msg || !msg.trainPayload || !msg.trainPayload.advisor) return msg;
+      const cleanAdvisor = { ...msg.trainPayload.advisor };
+      delete cleanAdvisor.quickActions;
+      return {
+        ...msg,
+        trainPayload: {
+          ...msg.trainPayload,
+          advisor: cleanAdvisor
+        }
+      };
+    };
     const payload = {
-      messages: sessionMessages.slice(-60),
-      chatHistory: chatHistory.slice(-16),
+      messages: sessionMessages.slice(-40).map(stripFn),
+      chatHistory: chatHistory.slice(-14),
       promptHistory: promptHistory.slice(-40),
       lastFromCodes,
       lastToCodes,
-      sessionRequestedClass
+      sessionRequestedClass,
+      sessionRequestedQuota
     };
     sessionStorage.setItem(CHAT_SESSION_STORAGE, JSON.stringify(payload));
   } catch (_) {}
@@ -851,46 +963,260 @@ function addDaysToIsoString(iso, deltaDays) {
   return dt.toISOString().slice(0, 10);
 }
 
-function getTodayIstIsoString() {
-  const parts = new Intl.DateTimeFormat('en-CA', {
+// --- Live IST Clock & Deterministic Date Window Helpers ---
+function getIstClockContext() {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Kolkata',
     year: 'numeric',
     month: '2-digit',
-    day: '2-digit'
-  }).formatToParts(new Date());
-  const y = parts.find((p) => p.type === 'year').value;
-  const m = parts.find((p) => p.type === 'month').value;
-  const d = parts.find((p) => p.type === 'day').value;
-  return `${y}-${m}-${d}`;
-}
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(now);
 
-function getIstDatesContext() {
-  const fmt = (offsetDays) => {
-    const now = new Date();
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Kolkata',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit'
-    }).formatToParts(now);
-    const y = parseInt(parts.find((p) => p.type === 'year').value, 10);
-    const m = parseInt(parts.find((p) => p.type === 'month').value, 10);
-    const d = parseInt(parts.find((p) => p.type === 'day').value, 10);
+  const getNum = (t) => parseInt((parts.find((p) => p.type === t) || {}).value || '0', 10);
+  const year = getNum('year');
+  const month = getNum('month');
+  const day = getNum('day');
+  const hour = getNum('hour') % 24;
+  const minute = getNum('minute');
+  const nowMins = hour * 60 + minute;
 
-    const target = new Date(Date.UTC(y, m - 1, d + offsetDays));
-    const dd = String(target.getUTCDate()).padStart(2, '0');
-    const mm = String(target.getUTCMonth() + 1).padStart(2, '0');
-    const yyyy = target.getUTCFullYear();
-    const weekday = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][
-      target.getUTCDay()
-    ];
-    return `${dd}/${mm}/${yyyy} (${weekday})`;
+  const pad = (n) => String(n).padStart(2, '0');
+  const todayIso = `${year}-${pad(month)}-${pad(day)}`;
+  const tomorrowIso = addDaysToIsoString(todayIso, 1);
+  const dayAfterIso = addDaysToIsoString(todayIso, 2);
+  const arp60DayIso = addDaysToIsoString(todayIso, 60);
+
+  const fmtWithDay = (iso) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    const wd = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][dt.getUTCDay()];
+    return `${pad(d)}/${pad(m)}/${y} (${wd})`;
   };
 
+  const hr12 = hour % 12 === 0 ? 12 : hour % 12;
+  const ampm = hour >= 12 ? 'PM' : 'AM';
+
   return {
-    todayIst: fmt(0),
-    tomorrowIst: fmt(1),
-    arp60DayIst: fmt(60)
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    nowMins,
+    time24h: `${pad(hour)}:${pad(minute)} IST`,
+    time12h: `${hr12}:${pad(minute)} ${ampm} IST`,
+    todayIso,
+    tomorrowIso,
+    dayAfterIso,
+    arp60DayIso,
+    todayIst: fmtWithDay(todayIso),
+    tomorrowIst: fmtWithDay(tomorrowIso),
+    dayAfterIst: fmtWithDay(dayAfterIso),
+    arp60DayIst: fmtWithDay(arp60DayIso)
+  };
+}
+
+function getTodayIstIsoString() {
+  return getIstClockContext().todayIso;
+}
+
+// --- 0ms Client-Side Railway Intent Pre-Parser (Enables Parallel Gemini + RailRadar) ---
+function resolveStationPhraseToCodes(phrase, allowRawStationCode = false) {
+  const clean = String(phrase || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\b(junction|jn|terminus|terminal|station|cantt|city|central)\b/g, (m) =>
+      m === 'central' ? 'central' : ''
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return [];
+
+  if (FAST_CITY_MAP[clean]) return [...FAST_CITY_MAP[clean]];
+
+  const words = clean.split(' ').filter(Boolean);
+  for (let span = Math.min(2, words.length); span >= 1; span--) {
+    for (let i = 0; i + span <= words.length; i++) {
+      const candidate = words.slice(i, i + span).join(' ');
+      if (FAST_CITY_MAP[candidate]) return [...FAST_CITY_MAP[candidate]];
+    }
+  }
+
+  if (allowRawStationCode && words.length === 1) {
+    const upper = words[0].toUpperCase();
+    if (/^[A-Z]{2,5}$/.test(upper) && !STOP_WORDS_FOR_STATION_PARSE.has(upper)) {
+      return [upper];
+    }
+  }
+  return [];
+}
+
+function parseLocalDateFromText(text, clock) {
+  const lower = String(text || '').toLowerCase();
+
+  if (/\b(day\s+after\s+tomorrow|parso|parson)\b/.test(lower)) {
+    return { isoDate: clock.dayAfterIso, relativeTag: 'DAY_AFTER' };
+  }
+  if (/\b(tomorrow|tmrw|tmw|tommorow|kal)\b/.test(lower)) {
+    return { isoDate: clock.tomorrowIso, relativeTag: 'TOMORROW' };
+  }
+  if (/\b(today|tonight|aaj)\b/.test(lower)) {
+    return { isoDate: clock.todayIso, relativeTag: 'TODAY' };
+  }
+
+  const isoMatch = lower.match(/\b(202\d)-(\d{2})-(\d{2})\b/);
+  if (isoMatch) {
+    return { isoDate: `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`, relativeTag: 'EXPLICIT' };
+  }
+
+  const slashMatch = lower.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](202\d)\b/);
+  if (slashMatch) {
+    const dd = String(parseInt(slashMatch[1], 10)).padStart(2, '0');
+    const mm = String(parseInt(slashMatch[2], 10)).padStart(2, '0');
+    return { isoDate: `${slashMatch[3]}-${mm}-${dd}`, relativeTag: 'EXPLICIT' };
+  }
+
+  const monthRegex =
+    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(202\d))?\b/i;
+  const revMonthRegex =
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(202\d))?\b/i;
+
+  let dayNum = 0;
+  let monNum = 0;
+  let yrNum = 0;
+
+  const m1 = lower.match(monthRegex);
+  const m2 = !m1 ? lower.match(revMonthRegex) : null;
+  if (m1) {
+    dayNum = parseInt(m1[1], 10);
+    monNum = MONTH_NAME_TO_NUM[m1[2].toLowerCase()] || 0;
+    yrNum = m1[3] ? parseInt(m1[3], 10) : 0;
+  } else if (m2) {
+    monNum = MONTH_NAME_TO_NUM[m2[1].toLowerCase()] || 0;
+    dayNum = parseInt(m2[2], 10);
+    yrNum = m2[3] ? parseInt(m2[3], 10) : 0;
+  }
+
+  if (dayNum >= 1 && dayNum <= 31 && monNum >= 1 && monNum <= 12) {
+    let year = yrNum || clock.year;
+    const pad = (n) => String(n).padStart(2, '0');
+    let candidateIso = `${year}-${pad(monNum)}-${pad(dayNum)}`;
+    if (!yrNum && candidateIso < clock.todayIso) {
+      candidateIso = `${year + 1}-${pad(monNum)}-${pad(dayNum)}`;
+    }
+    return { isoDate: candidateIso, relativeTag: 'EXPLICIT' };
+  }
+
+  return { isoDate: '', relativeTag: '' };
+}
+
+function parseLocalRailwayIntent(promptText, clock = getIstClockContext()) {
+  const raw = String(promptText || '').trim();
+  const lower = raw.toLowerCase();
+  if (!raw) {
+    return {
+      fromCodes: [],
+      toCodes: [],
+      isoDate: '',
+      relativeTag: '',
+      explicitQuota: '',
+      explicitClass: '',
+      hasTrainNo: false,
+      wantsConnecting: false,
+      isPureTimingQuestion: false
+    };
+  }
+
+  const hasTrainNo = /\b\d{5}\b/.test(raw);
+  const wantsConnecting = /\b(connecting|1[\s-]*stop|split\s+journey|break\s+journey)\b/i.test(raw);
+  const isPureTimingQuestion =
+    /\b(when\s+does|when\s+will|when\s+can|what\s+time|kab\s+khulega|opening\s+date)\b/i.test(raw) &&
+    !/\b(book|set|switch|change|select)\b/i.test(raw);
+
+  // Quota detection (deterministic guarantee when user says Tatkal / Ladies / Sr Citizen / General)
+  let explicitQuota = '';
+  if (!isPureTimingQuestion) {
+    if (/\bpremium\s*tatkal\b/i.test(raw)) explicitQuota = 'PREMIUM TATKAL';
+    else if (/\btatkal\b/i.test(raw)) explicitQuota = 'TATKAL';
+    else if (/\bladies(?:\s+quota)?\b/i.test(raw)) explicitQuota = 'LADIES';
+    else if (/\b(senior\s*citizen|sr\.?\s*citizen|lower\s*berth\s*quota)\b/i.test(raw)) {
+      explicitQuota = 'LOWER BERTH/SR.CITIZEN';
+    } else if (/\b(general\s+quota|switch\s+to\s+general|in\s+general\s+quota)\b/i.test(raw)) {
+      explicitQuota = 'GENERAL';
+    }
+  }
+
+  // Class detection
+  let explicitClass = '';
+  if (/\b(3e|3\s*ac\s*economy|ac\s*3\s*economy)\b/i.test(raw)) explicitClass = '3E';
+  else if (/\b(3a|3ac|3rd\s*ac|third\s*ac)\b/i.test(raw)) explicitClass = '3A';
+  else if (/\b(2a|2ac|2nd\s*ac|second\s*ac)\b/i.test(raw)) explicitClass = '2A';
+  else if (/\b(1a|1ac|1st\s*ac|first\s*ac)\b/i.test(raw)) explicitClass = '1A';
+  else if (/\b(ec|exec(?:utive)?\s*chair|executive\s*class)\b/i.test(raw)) explicitClass = 'EC';
+  else if (/\b(cc|chair\s*car|ac\s*chair)\b/i.test(raw)) explicitClass = 'CC';
+  else if (/\b(sl|sleeper)\b/i.test(raw)) explicitClass = 'SL';
+  else if (/\b(2s|second\s*sitting|2nd\s*sitting)\b/i.test(raw)) explicitClass = '2S';
+
+  const { isoDate, relativeTag } = parseLocalDateFromText(raw, clock);
+
+  // Route extraction ("to Y from X" or "from X to Y" or "X to/se Y")
+  let fromCodes = [];
+  let toCodes = [];
+
+  const toFromMatch = lower.match(
+    /\bto\s+([a-z]{2,18}(?:\s+[a-z]{2,18})?)\s+from\s+([a-z]{2,18}(?:\s+[a-z]{2,18})?)\b/i
+  );
+  if (toFromMatch) {
+    toCodes = resolveStationPhraseToCodes(toFromMatch[1], true);
+    fromCodes = resolveStationPhraseToCodes(toFromMatch[2], true);
+  }
+
+  if (fromCodes.length === 0 || toCodes.length === 0) {
+    const explicitFromTo = lower.match(
+      /\bfrom\s+([a-z]{2,18}(?:\s+[a-z]{2,18})?)\s+(?:to|se|->|→)\s+([a-z]{2,18}(?:\s+[a-z]{2,18})?)\b/i
+    );
+    if (explicitFromTo) {
+      fromCodes = resolveStationPhraseToCodes(explicitFromTo[1], true);
+      toCodes = resolveStationPhraseToCodes(explicitFromTo[2], true);
+    }
+  }
+
+  if (fromCodes.length === 0 || toCodes.length === 0) {
+    const generalPair = lower.match(
+      /(?:^|\s)([a-z]{2,18}(?:\s+[a-z]{2,18})?)\s+(?:to|se|->|→)\s+([a-z]{2,18}(?:\s+[a-z]{2,18})?)(?=\s|$)/i
+    );
+    if (generalPair) {
+      const lhsWords = generalPair[1].trim().split(/\s+/);
+      const rhsWords = generalPair[2].trim().split(/\s+/);
+      const fTry =
+        resolveStationPhraseToCodes(lhsWords.slice(-2).join(' '), false).length > 0
+          ? resolveStationPhraseToCodes(lhsWords.slice(-2).join(' '), false)
+          : resolveStationPhraseToCodes(lhsWords[lhsWords.length - 1], true);
+      const tTry =
+        resolveStationPhraseToCodes(rhsWords.slice(0, 2).join(' '), false).length > 0
+          ? resolveStationPhraseToCodes(rhsWords.slice(0, 2).join(' '), false)
+          : resolveStationPhraseToCodes(rhsWords[0], true);
+      if (fTry.length > 0 && tTry.length > 0) {
+        fromCodes = fTry;
+        toCodes = tTry;
+      }
+    }
+  }
+
+  return {
+    fromCodes: prioritizePrimaryTerminals(sanitizeCodeList(fromCodes)),
+    toCodes: prioritizePrimaryTerminals(sanitizeCodeList(toCodes)),
+    isoDate,
+    relativeTag,
+    explicitQuota,
+    explicitClass,
+    hasTrainNo,
+    wantsConnecting,
+    isPureTimingQuestion
   };
 }
 
@@ -1247,7 +1573,7 @@ function mergeTrainsAcrossCityStops(rawTrains) {
   return merged;
 }
 
-// --- Silent Local Browser Cache ---
+// --- Local Cache + Single-Request Batched RailRadar Fetcher ---
 function readCache(storageKey, cacheKey, ttlMs) {
   try {
     const raw = localStorage.getItem(storageKey);
@@ -1261,7 +1587,7 @@ function readCache(storageKey, cacheKey, ttlMs) {
   }
 }
 
-function writeCache(storageKey, cacheKey, value, maxEntries = 40) {
+function writeCache(storageKey, cacheKey, value, maxEntries = 45) {
   try {
     const raw = localStorage.getItem(storageKey);
     const map = raw ? JSON.parse(raw) : {};
@@ -1277,7 +1603,6 @@ function writeCache(storageKey, cacheKey, value, maxEntries = 40) {
 
 async function queryBetweenPair(src, dst, isoDate, byCity, apiKey) {
   let resp;
-
   if (IS_LOCAL_DEV) {
     const params = new URLSearchParams();
     if (isoDate) params.set('date', isoDate);
@@ -1285,10 +1610,7 @@ async function queryBetweenPair(src, dst, isoDate, byCity, apiKey) {
     const url = `${RAILRADAR_BASE}/trains/between/${encodeURIComponent(src)}/${encodeURIComponent(dst)}?${params.toString()}`;
     resp = await fetch(url, {
       method: 'GET',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        Accept: 'application/json'
-      }
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' }
     });
   } else {
     const params = new URLSearchParams({ src, dst });
@@ -1296,17 +1618,12 @@ async function queryBetweenPair(src, dst, isoDate, byCity, apiKey) {
     if (byCity) params.set('byCity', 'true');
     resp = await fetch(`/api/railradar?${params.toString()}`, {
       method: 'GET',
-      headers: {
-        'x-family-passcode': getFamilyPasscode(),
-        Accept: 'application/json'
-      }
+      headers: { 'x-family-passcode': getFamilyPasscode(), Accept: 'application/json' }
     });
   }
 
   const remMonth = resp.headers.get('X-RateLimit-Remaining-Month');
-  if (remMonth !== null) {
-    renderRailRadarQuotaBadge(remMonth);
-  }
+  if (remMonth !== null) renderRailRadarQuotaBadge(remMonth);
 
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -1325,6 +1642,55 @@ async function queryBetweenPair(src, dst, isoDate, byCity, apiKey) {
 
   const rawList = extractTrainArrayFromPayload(data);
   return rawList.map((item) => normalizeRailRadarTrain(item, src, dst)).filter(Boolean);
+}
+
+async function queryBatchedTerminalsHosted(fromCodes, toCodes, isoDate) {
+  const params = new URLSearchParams({
+    srcs: fromCodes.slice(0, 6).join(','),
+    dsts: toCodes.slice(0, 6).join(',')
+  });
+  if (isoDate) params.set('date', isoDate);
+
+  const resp = await fetch(`/api/railradar?${params.toString()}`, {
+    method: 'GET',
+    headers: { 'x-family-passcode': getFamilyPasscode(), Accept: 'application/json' }
+  });
+
+  const remMonth = resp.headers.get('X-RateLimit-Remaining-Month');
+  if (remMonth !== null) renderRailRadarQuotaBadge(remMonth);
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    if (resp.status === 401) {
+      clearFamilyPasscode();
+      showPasscodeGate('Session locked. Please enter your family passcode.');
+    }
+    const errMsg =
+      (data && data.error && (data.error.message || data.error.code)) ||
+      data.message ||
+      `RailRadar HTTP ${resp.status}`;
+    const err = new Error(errMsg);
+    err.status = resp.status;
+    throw err;
+  }
+
+  const collected = [];
+  if (data && data.batched && Array.isArray(data.results)) {
+    for (const entry of data.results) {
+      const list = extractTrainArrayFromPayload(entry.payload);
+      for (const rawItem of list) {
+        const norm = normalizeRailRadarTrain(rawItem, entry.src, entry.dst);
+        if (norm) collected.push(norm);
+      }
+    }
+  } else {
+    const list = extractTrainArrayFromPayload(data);
+    for (const rawItem of list) {
+      const norm = normalizeRailRadarTrain(rawItem, fromCodes[0], toCodes[0]);
+      if (norm) collected.push(norm);
+    }
+  }
+  return collected;
 }
 
 async function fetchSortedTrains(fromCodesInput, toCodesInput, isoDate) {
@@ -1354,76 +1720,28 @@ async function fetchSortedTrains(fromCodesInput, toCodesInput, isoDate) {
   let mergedTrains = readCache(ROUTE_CACHE_STORAGE, cacheKey, ROUTE_CACHE_TTL_MS);
 
   if (!mergedTrains) {
-    const collected = [];
-    const allPairs = [];
-    for (const s of fromCodes) {
-      for (const d of toCodes) {
-        if (s !== d) allPairs.push([s, d]);
-      }
-    }
+    let collected = [];
 
-    if (allPairs.length === 1) {
-      const [s, d] = allPairs[0];
-      const list = await queryBetweenPair(s, d, isoDate, false, apiKey);
-      collected.push(...list);
-    } else if (allPairs.length > 1) {
-      let coveredAllTerminals = false;
-      let checkedFirstPair = false;
-
-      // Fast 1-call city sweep when supported by RailRadar / proxy
-      if (byCityClusterWorks !== false) {
-        try {
-          const sweep = await queryBetweenPair(fromCodes[0], toCodes[0], isoDate, true, apiKey);
-          collected.push(...sweep);
-          checkedFirstPair = true;
-
-          const expandedFrom =
-            fromCodes.length === 1 || sweep.some((t) => t.fromStation && t.fromStation !== fromCodes[0]);
-          const expandedTo =
-            toCodes.length === 1 || sweep.some((t) => t.toStation && t.toStation !== toCodes[0]);
-
-          if (sweep.length > 0 && expandedFrom && expandedTo) {
-            byCityClusterWorks = true;
-            coveredAllTerminals = true;
-          }
-        } catch (err) {
-          if (err.status === 401 || err.status === 403 || err.status === 429) throw err;
+    if (!IS_LOCAL_DEV) {
+      collected = await queryBatchedTerminalsHosted(fromCodes, toCodes, isoDate);
+    } else {
+      const allPairs = [];
+      for (const s of fromCodes) {
+        for (const d of toCodes) {
+          if (s !== d) allPairs.push([s, d]);
         }
       }
-
-      // Single parallel burst across primary terminal pairs (replaces 4 sequential waves of 3)
-      if (!coveredAllTerminals) {
-        const remainingPairs = allPairs
-          .filter(([s, d]) => !(checkedFirstPair && s === fromCodes[0] && d === toCodes[0]))
-          .slice(0, 8);
-
-        if (remainingPairs.length > 0) {
-          aiSendBtn.textContent = 'Checking terminals...';
-          updateThinkingBubble('⚡ Checking all city terminals in parallel...');
-
-          const settled = await Promise.allSettled(
-            remainingPairs.map(([s, d]) => queryBetweenPair(s, d, isoDate, false, apiKey))
-          );
-
-          let foundExtraTerminalTrains = false;
-          for (const res of settled) {
-            if (res.status === 'fulfilled') {
-              if (res.value.length > 0) foundExtraTerminalTrains = true;
-              collected.push(...res.value);
-            } else if (res.reason && [401, 403, 429].includes(res.reason.status)) {
-              throw res.reason;
-            }
-          }
-
-          if (checkedFirstPair && foundExtraTerminalTrains && byCityClusterWorks === null) {
-            byCityClusterWorks = false;
-          }
-        }
+      const pairsToRun = allPairs.slice(0, 8);
+      const settled = await Promise.allSettled(
+        pairsToRun.map(([s, d]) => queryBetweenPair(s, d, isoDate, false, apiKey))
+      );
+      for (const res of settled) {
+        if (res.status === 'fulfilled') collected.push(...res.value);
+        else if (res.reason && [401, 403, 429].includes(res.reason.status)) throw res.reason;
       }
     }
 
     mergedTrains = mergeTrainsAcrossCityStops(collected);
-
     if (mergedTrains.length > 0) {
       writeCache(ROUTE_CACHE_STORAGE, cacheKey, mergedTrains);
     }
@@ -1463,10 +1781,7 @@ async function fetchConnectingJourneys(src, dst, isoDate, hubs = []) {
 
   const resp = await fetch(`/api/connect?${params.toString()}`, {
     method: 'GET',
-    headers: {
-      'x-family-passcode': getFamilyPasscode(),
-      Accept: 'application/json'
-    }
+    headers: { 'x-family-passcode': getFamilyPasscode(), Accept: 'application/json' }
   });
 
   const remMonth = resp.headers.get('X-RateLimit-Remaining-Month');
@@ -1491,7 +1806,7 @@ async function fetchConnectingJourneys(src, dst, isoDate, hubs = []) {
   };
 }
 
-// --- Deterministic Tool Execution & Concurrent Schedule Pre-Warming ---
+// --- Train Schedule Tool & Concurrent Pre-Warming ---
 function parseTrainTimetablePayload(payload) {
   const inner = payload && payload.data !== undefined ? payload.data : payload;
   if (!inner || typeof inner !== 'object') return { trainName: '', stops: [] };
@@ -1503,15 +1818,8 @@ function parseTrainTimetablePayload(payload) {
     .toUpperCase();
 
   const candidates = [
-    inner.route,
-    inner.stops,
-    inner.stations,
-    inner.schedule,
-    inner.timetable,
-    trainObj.route,
-    trainObj.stops,
-    trainObj.stations,
-    trainObj.schedule
+    inner.route, inner.stops, inner.stations, inner.schedule, inner.timetable,
+    trainObj.route, trainObj.stops, trainObj.stations, trainObj.schedule
   ];
   const rawStops = candidates.find((arr) => Array.isArray(arr) && arr.length > 0) || [];
 
@@ -1542,14 +1850,8 @@ function parseTrainTimetablePayload(payload) {
       let dep = '';
       let rawDepMins = null;
       for (const c of [
-        s?.departureMinutes,
-        s?.departure_minutes,
-        s?.scheduledDepartureMinutes,
-        s?.departureTime,
-        s?.departure_time,
-        s?.scheduledDeparture,
-        s?.departure,
-        s?.depTime
+        s?.departureMinutes, s?.departure_minutes, s?.scheduledDepartureMinutes,
+        s?.departureTime, s?.departure_time, s?.scheduledDeparture, s?.departure, s?.depTime
       ]) {
         const parsed = extractTimeValue(c);
         if (parsed.hhmm) {
@@ -1561,14 +1863,8 @@ function parseTrainTimetablePayload(payload) {
 
       let arr = '';
       for (const c of [
-        s?.arrivalMinutes,
-        s?.arrival_minutes,
-        s?.scheduledArrivalMinutes,
-        s?.arrivalTime,
-        s?.arrival_time,
-        s?.scheduledArrival,
-        s?.arrival,
-        s?.arrTime
+        s?.arrivalMinutes, s?.arrival_minutes, s?.scheduledArrivalMinutes,
+        s?.arrivalTime, s?.arrival_time, s?.scheduledArrival, s?.arrival, s?.arrTime
       ]) {
         const parsed = extractTimeValue(c);
         if (parsed.hhmm) {
@@ -1642,25 +1938,15 @@ async function fetchAndCacheTrainSchedule(trainNo) {
 function warmTrainSchedulesInBackground(promptText) {
   const matches = String(promptText || '').match(/\b\d{5}\b/g);
   if (!matches) return;
-  const unique = Array.from(new Set(matches)).slice(0, 2);
-  for (const trNo of unique) {
+  for (const trNo of Array.from(new Set(matches)).slice(0, 2)) {
     fetchAndCacheTrainSchedule(trNo).catch(() => {});
   }
 }
 
 async function runToolInspectTrainSchedule(args) {
-  const trainNo = String(args.trainNumber || '')
-    .trim()
-    .toUpperCase()
-    .replace(/[^0-9A-Z]/g, '');
-  const fromCode = String(args.fromStation || '')
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '');
-  const toCode = String(args.toStation || '')
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '');
+  const trainNo = String(args.trainNumber || '').trim().toUpperCase().replace(/[^0-9A-Z]/g, '');
+  const fromCode = String(args.fromStation || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const toCode = String(args.toStation || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
 
   if (!/^\d{5}$/.test(trainNo)) {
     return {
@@ -1725,7 +2011,7 @@ async function runToolInspectTrainSchedule(args) {
           validForBooking: false,
           reversedDirection: true,
           actualDirection: `${toCode} -> ${fromCode}`,
-          message: `REVERSED DIRECTION: Train ${trainNo} (${schedule.trainName}) runs ${originStop.code} -> ${finalStop.code}, halting at ${toCode} first (dep ${revFrom.dep}, Day ${revFrom.day}) and reaching ${fromCode} later (arr ${revTo.arr}, Day ${revTo.day}). It NEVER runs ${fromCode} -> ${toCode}.`
+          message: `REVERSED DIRECTION: Train ${trainNo} (${schedule.trainName}) runs ${originStop.code} -> ${finalStop.code}, halting at ${toCode} first (dep ${revFrom.dep}, Day ${revFrom.day}) and reaching ${fromCode} later (arr ${revTo.arr}, Day ${revTo.day}).`
         };
       }
     } else if (fromCode && fromIdx === stops.length - 1) {
@@ -1775,10 +2061,7 @@ async function runToolInspectTrainSchedule(args) {
 
   const routeSuffix = fromCode || toCode ? ` (${fromCode || originStop.code}→${toCode || finalStop.code})` : '';
   return {
-    trace: {
-      label: `Route Check: ${trainNo}${routeSuffix}`,
-      warn: isWarn
-    },
+    trace: { label: `Route Check: ${trainNo}${routeSuffix}`, warn: isWarn },
     result: {
       ok: true,
       trainNumber: trainNo,
@@ -1788,69 +2071,6 @@ async function runToolInspectTrainSchedule(args) {
       totalHalts: stops.length,
       routeCheck,
       halts: stops.slice(0, 24)
-    }
-  };
-}
-
-function runToolCalculateBookingWindows(args) {
-  const rawDate = String(args.boardingDate || '').trim();
-  const iso = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : anyDateToIso(rawDate);
-  const dayNum = Math.max(1, Math.min(6, Number(args.boardingDayNumber) || 1));
-  const cls = String(args.travelClass || '3A')
-    .trim()
-    .toUpperCase();
-
-  if (!iso) {
-    return {
-      trace: { label: 'Dual-Date Math (invalid date)', warn: true },
-      result: { ok: false, error: 'Provide boardingDate in YYYY-MM-DD or DD/MM/YYYY format.' }
-    };
-  }
-
-  let dual;
-  if (window.VandeWatchdogUI && typeof window.VandeWatchdogUI.computeDualDate === 'function') {
-    dual = window.VandeWatchdogUI.computeDualDate(iso, dayNum, cls);
-  } else {
-    const originDate = addDaysToIsoString(iso, -(dayNum - 1));
-    const arpDate = addDaysToIsoString(originDate, -60);
-    const isAC = AC_CLASSES_SET.has(cls);
-    const todayIst = getTodayIstIsoString();
-    const tomorrowIst = addDaysToIsoString(todayIst, 1);
-    const arpOpenMs = Date.parse(`${arpDate}T08:00:00+05:30`);
-    dual = {
-      boardingDate: iso,
-      boardingDayNumber: dayNum,
-      isShifted: dayNum > 1,
-      originDate,
-      arpDate,
-      isOutsideArp: Number.isFinite(arpOpenMs) && Date.now() < arpOpenMs,
-      tatkalDate: addDaysToIsoString(originDate, -1),
-      tatkalTime: isAC ? '10:00' : '11:00',
-      isTatkalWindow: originDate === tomorrowIst
-    };
-  }
-
-  return {
-    trace: {
-      label: `Dual-Date Math: ${iso} (Day ${dual.boardingDayNumber})`,
-      warn: false
-    },
-    result: {
-      ok: true,
-      boardingDateIso: dual.boardingDate,
-      boardingDateDdMmYyyy: isoToDdMmYyyy(dual.boardingDate),
-      boardingDayNumber: dual.boardingDayNumber,
-      isDateShifted: dual.isShifted,
-      trainOriginDateIso: dual.originDate,
-      trainOriginDateDdMmYyyy: isoToDdMmYyyy(dual.originDate),
-      arp60DayOpenDateIso: dual.arpDate,
-      arp60DayOpenDateDdMmYyyy: isoToDdMmYyyy(dual.arpDate),
-      arpOpensAtIst: '08:00 IST',
-      isCurrentlyOutside60DayArp: dual.isOutsideArp,
-      tatkalOpenDateIso: dual.tatkalDate,
-      tatkalOpenDateDdMmYyyy: isoToDdMmYyyy(dual.tatkalDate),
-      tatkalOpensAtIst: `${dual.tatkalTime} IST`,
-      isTatkalTomorrowWindow: dual.isTatkalWindow
     }
   };
 }
@@ -1873,18 +2093,10 @@ async function runToolSearchDirectTrains(args) {
     };
   }
 
-  turnSearchCache.directSearch = {
-    rr,
-    fromCodes,
-    toCodes,
-    isoDate
-  };
+  turnSearchCache.directSearch = { rr, fromCodes, toCodes, isoDate };
 
   return {
-    trace: {
-      label: `Train Search: ${routeLabel} (${rr.trains.length})`,
-      warn: rr.trains.length === 0
-    },
+    trace: { label: `Train Search: ${routeLabel} (${rr.trains.length})`, warn: rr.trains.length === 0 },
     result: {
       ok: true,
       totalDirectTrains: rr.trains.length,
@@ -1896,77 +2108,9 @@ async function runToolSearchDirectTrains(args) {
   };
 }
 
-async function runToolSearchConnectingTrains(args) {
-  const src = String(args.fromStation || '')
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '');
-  const dst = String(args.toStation || '')
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '');
-  const rawDate = String(args.travelDate || '').trim();
-  const isoDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : anyDateToIso(rawDate);
-  const hubs = sanitizeCodeList(args.hubs);
-
-  const res = await fetchConnectingJourneys(src, dst, isoDate, hubs);
-  if (!res.ok) {
-    return {
-      trace: { label: `1-Stop Search: ${src}→${dst}`, warn: true },
-      result: { ok: false, error: res.error }
-    };
-  }
-
-  turnSearchCache.connectingSearch = {
-    res,
-    src,
-    dst,
-    isoDate
-  };
-
-  return {
-    trace: {
-      label: `1-Stop Search: ${src}→${dst} (${res.connections.length})`,
-      warn: res.connections.length === 0
-    },
-    result: {
-      ok: true,
-      count: res.connections.length,
-      hubsChecked: res.hubsChecked,
-      connections: res.connections.slice(0, 6).map((c) => ({
-        hub: c.hub,
-        layoverText: c.layoverText,
-        bufferRating: c.bufferRating,
-        totalDurationText: c.totalDurationText,
-        leg1: {
-          no: c.leg1.trainNumber,
-          name: c.leg1.trainName,
-          from: c.leg1.fromStation,
-          to: c.leg1.toStation,
-          dep: c.leg1.depTime,
-          arr: c.leg1.arrTime,
-          day: c.leg1.boardingDayNumber
-        },
-        leg2: {
-          no: c.leg2.trainNumber,
-          name: c.leg2.trainName,
-          from: c.leg2.fromStation,
-          to: c.leg2.toStation,
-          dep: c.leg2.depTime,
-          arr: c.leg2.arrTime,
-          day: c.leg2.boardingDayNumber
-        }
-      }))
-    }
-  };
-}
-
 function runToolSaveFamilyNickname(args) {
   const nickname = String(args.nickname || '').trim().slice(0, 24);
-  const masterName = String(args.masterName || '')
-    .trim()
-    .toUpperCase()
-    .slice(0, 80);
+  const masterName = String(args.masterName || '').trim().toUpperCase().slice(0, 80);
 
   if (!nickname || !masterName) {
     return {
@@ -1989,38 +2133,24 @@ function runToolSaveFamilyNickname(args) {
 
   return {
     trace: { label: `Saved Nickname: ${nickname} → ${masterName}`, warn: false },
-    result: {
-      ok: true,
-      nickname,
-      masterName,
-      totalNicknames: familyAliases.length
-    }
+    result: { ok: true, nickname, masterName, totalNicknames: familyAliases.length }
   };
 }
 
 async function executeAgentTool(toolName, args, onStatus) {
   try {
     if (toolName === 'inspect_train_schedule') {
-      if (onStatus) onStatus(`🔧 Checking Train ${args.trainNumber || ''}...`);
+      if (onStatus) onStatus(`🔧 Verifying Train ${args.trainNumber || ''}...`);
       return await runToolInspectTrainSchedule(args);
-    }
-    if (toolName === 'calculate_booking_windows') {
-      if (onStatus) onStatus('🔧 Calculating ARP & Tatkal dates...');
-      return runToolCalculateBookingWindows(args);
     }
     if (toolName === 'search_direct_trains') {
       if (onStatus) onStatus('🔧 Searching live trains...');
       return await runToolSearchDirectTrains(args);
     }
-    if (toolName === 'search_connecting_trains') {
-      if (onStatus) onStatus('🔧 Scanning 1-stop junctions...');
-      return await runToolSearchConnectingTrains(args);
-    }
     if (toolName === 'save_family_nickname') {
       if (onStatus) onStatus(`🔧 Saving "${args.nickname || 'nickname'}"...`);
       return runToolSaveFamilyNickname(args);
     }
-
     return {
       trace: { label: `Unknown Tool: ${toolName}`, warn: true },
       result: { ok: false, error: `Unknown tool ${toolName}` }
@@ -2069,34 +2199,398 @@ function loadLegIntoForm(leg, preferredClass) {
   }
 }
 
-// --- Instant 0ms Local Train Scorer (Highlights a Top Pick Immediately Before Background AI Finishes) ---
-function pickBestTrainLocally(trains, requestedClass) {
-  if (!Array.isArray(trains) || trains.length === 0) return '';
-  const wantCls = String(requestedClass || '').trim().toUpperCase();
-  let bestNo = '';
-  let bestScore = -Infinity;
+// --- Deterministic Per-Train Tatkal / ARP / Departure Readiness Engine ---
+function evaluateVariantBookingWindow(variant, trainClasses, isoDate, requestedClass, clock) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
 
-  for (const t of trains) {
-    let score = 0;
-    if (!t.isSpecial) score += 45;
-    if (wantCls && Array.isArray(t.classes) && t.classes.length > 0) {
-      score += t.classes.includes(wantCls) ? 35 : -30;
+  const dayNum = Math.max(1, Number((variant && variant.boardingDayNumber) || 1));
+  const depMins = typeof (variant && variant.depMins) === 'number'
+    ? variant.depMins
+    : hhmmToMinutes((variant && variant.depTime) || '');
+
+  const originDateIso = addDaysToIsoString(isoDate, -(dayNum - 1));
+  const tatkalDateIso = addDaysToIsoString(originDateIso, -1);
+  const arpDateIso = addDaysToIsoString(originDateIso, -60);
+
+  const cls = String(requestedClass || '').trim().toUpperCase();
+  const classesArr = Array.isArray(trainClasses) ? trainClasses : [];
+  const hasAcTatkalClass =
+    classesArr.length === 0 || classesArr.some((c) => AC_TATKAL_CLASSES.includes(c));
+  const hasNonAcTatkalClass =
+    classesArr.length === 0 || classesArr.some((c) => NON_AC_TATKAL_CLASSES.includes(c));
+  const onlyExcludedClasses =
+    classesArr.length > 0 && classesArr.every((c) => TATKAL_EXCLUDED_CLASSES.has(c));
+
+  let tatkalOpenMins = 600; // 10:00 AM IST default
+  let openTimeLabel = '10:00 AM';
+  if (cls) {
+    if (NON_AC_TATKAL_CLASSES.includes(cls)) {
+      tatkalOpenMins = 660;
+      openTimeLabel = '11:00 AM';
+    } else {
+      tatkalOpenMins = 600;
+      openTimeLabel = '10:00 AM';
     }
-    if (t.depMins >= 360 && t.depMins <= 1350) {
-      score += 18; // 06:00 - 22:30 convenient boarding hours
+  } else if (!hasAcTatkalClass && hasNonAcTatkalClass) {
+    tatkalOpenMins = 660;
+    openTimeLabel = '11:00 AM';
+  }
+
+  const departedToday = isoDate === clock.todayIso && depMins < 9999 && depMins <= clock.nowMins + 5;
+  const outsideArp =
+    arpDateIso > clock.todayIso || (arpDateIso === clock.todayIso && clock.nowMins < 480);
+
+  let tatkalState = 'FUTURE';
+  let badge = null;
+
+  if (departedToday) {
+    tatkalState = 'DEPARTED';
+    badge = { text: 'Departed Today', tone: 'departed', title: 'Scheduled departure time has passed today' };
+  } else if (outsideArp) {
+    tatkalState = 'OUTSIDE_ARP';
+    const shortArp = isoToDdMmYyyy(arpDateIso).slice(0, 5);
+    badge = {
+      text: `ARP Opens ${shortArp} 8 AM`,
+      tone: 'upcoming',
+      title: `60-day Advance Reservation opens on ${isoToDdMmYyyy(arpDateIso)} at 08:00 AM IST`
+    };
+  } else if (onlyExcludedClasses || (cls && TATKAL_EXCLUDED_CLASSES.has(cls))) {
+    tatkalState = 'CLASS_EXCLUDED';
+  } else if (tatkalDateIso === clock.todayIso) {
+    if (!cls && hasAcTatkalClass && hasNonAcTatkalClass && clock.nowMins >= 600 && clock.nowMins < 660) {
+      tatkalState = 'OPEN_NOW';
+      badge = {
+        text: '⚡ AC Tatkal Open · SL 11 AM',
+        tone: 'open',
+        title: 'AC Tatkal opened at 10:00 AM IST; Sleeper/2S opens at 11:00 AM IST today'
+      };
+    } else if (clock.nowMins >= tatkalOpenMins) {
+      tatkalState = 'OPEN_NOW';
+      badge = {
+        text: '⚡ Tatkal Open Now',
+        tone: 'open',
+        title: `Originates ${isoToDdMmYyyy(originDateIso)} — Tatkal opened today at ${openTimeLabel} IST`
+      };
+    } else {
+      tatkalState = 'OPENS_TODAY';
+      badge = {
+        text: `⏰ Tatkal Today ${openTimeLabel}`,
+        tone: 'upcoming',
+        title: `Originates ${isoToDdMmYyyy(originDateIso)} — Tatkal opens today at ${openTimeLabel} IST`
+      };
     }
-    if (t.durationMins > 0) {
-      score -= t.durationMins / 30;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestNo = String(t.trainNumber || '').trim();
+  } else if (tatkalDateIso < clock.todayIso) {
+    tatkalState = 'OPENED_EARLIER';
+    if (isoDate === clock.tomorrowIso && dayNum > 1) {
+      badge = {
+        text: dayNum === 2 ? 'Tatkal Opened Yesterday' : `Tatkal Opened ${dayNum}d Ago`,
+        tone: 'muted',
+        title: `Train started on ${isoToDdMmYyyy(originDateIso)} (Day-${dayNum} at your boarding halt)`
+      };
     }
   }
-  return bestNo;
+
+  return {
+    dayNum,
+    originDateIso,
+    tatkalDateIso,
+    arpDateIso,
+    tatkalOpenMins,
+    openTimeLabel,
+    tatkalState,
+    departedToday,
+    outsideArp,
+    badge
+  };
 }
 
-// --- Additive AI Advisor Helpers ---
+// --- Instant <2ms Train Scorer & 2-Sentence Agent Verdict (Replaces Slow 2nd LLM Call) ---
+function scoreAndPickBestTrain(trains, userText, isoDate, activeQuota, requestedClass, clock) {
+  if (!Array.isArray(trains) || trains.length === 0) return { bestTrain: null, runnerUp: null };
+
+  const lowerReq = String(userText || '').toLowerCase();
+  const wantMorning = /\b(morning|subah|early)\b/.test(lowerReq);
+  const wantEvening = /\b(evening|shaam|afternoon)\b/.test(lowerReq);
+  const wantNight = /\b(night|overnight|raat|late)\b/.test(lowerReq);
+  const wantFastest = /\b(fast|fastest|quick|shortest|vande\s*bharat|rajdhani|shatabdi)\b/.test(lowerReq);
+  const wantCls = String(requestedClass || '').trim().toUpperCase();
+  const isTatkalFocus =
+    String(activeQuota || '').includes('TATKAL') || isoDate === clock.tomorrowIso;
+
+  const scored = trains.map((t) => {
+    let score = 0;
+    const win = evaluateVariantBookingWindow(t, t.classes, isoDate, wantCls, clock);
+
+    if (win && win.departedToday) score -= 500;
+    if (!t.isSpecial) score += 42;
+
+    if (wantCls && Array.isArray(t.classes) && t.classes.length > 0) {
+      score += t.classes.includes(wantCls) ? 45 : -45;
+    }
+
+    if (isTatkalFocus && win) {
+      if (win.tatkalState === 'OPEN_NOW' || win.tatkalState === 'OPENS_TODAY') score += 48;
+      else if (win.tatkalState === 'OPENED_EARLIER' && t.boardingDayNumber > 1) score -= 22;
+    }
+
+    if (/\b(vande\s*bharat|rajdhani|shatabdi|duronto|tejas)\b/i.test(t.trainName)) {
+      score += wantFastest ? 32 : 14;
+    }
+
+    if (wantMorning && t.depMins >= 300 && t.depMins <= 720) score += 35;
+    else if (wantEvening && t.depMins >= 900 && t.depMins <= 1230) score += 35;
+    else if (wantNight && (t.depMins >= 1140 || t.depMins <= 120)) score += 35;
+    else if (t.depMins >= 360 && t.depMins <= 1365) score += 16;
+
+    if (t.durationMins > 0) {
+      score -= t.durationMins / (wantFastest ? 14 : 28);
+    }
+
+    return { train: t, win, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  return {
+    bestTrain: scored[0] ? scored[0].train : null,
+    bestWin: scored[0] ? scored[0].win : null,
+    runnerUp: scored[1] ? scored[1].train : null
+  };
+}
+
+function buildProactiveAgentBriefing(userText, latestPlan, isoDate, explicitClass, trains, baseAdvisor, localIntent) {
+  const clock = getIstClockContext();
+  const activeQuota = String(latestPlan.quota || 'GENERAL').toUpperCase();
+  const activeClass = String(explicitClass || latestPlan.travelClass || '').toUpperCase();
+  const effectiveCheckClass = explicitClass ? activeClass : '';
+
+  const quickActions = [];
+  const alertLines = [];
+
+  const windows = (trains || []).map((t) => ({
+    train: t,
+    win: evaluateVariantBookingWindow(t, t.classes, isoDate, effectiveCheckClass, clock)
+  }));
+
+  const openNowTrains = windows.filter((x) => x.win && x.win.tatkalState === 'OPEN_NOW').map((x) => x.train);
+  const opensTodayTrains = windows.filter((x) => x.win && x.win.tatkalState === 'OPENS_TODAY').map((x) => x.train);
+  const shiftedEarlierTrains = windows
+    .filter((x) => x.win && x.win.tatkalState === 'OPENED_EARLIER' && x.win.dayNum > 1)
+    .map((x) => x.train);
+  const outsideArpEntries = windows.filter((x) => x.win && x.win.outsideArp);
+  const upcomingTodayTrains = windows.filter((x) => x.win && !x.win.departedToday).map((x) => x.train);
+
+  const fmtNos = (arr, limit = 4) =>
+    arr
+      .slice(0, limit)
+      .map((t) => `#${t.trainNumber}`)
+      .join(', ') + (arr.length > limit ? ` +${arr.length - limit} more` : '');
+
+  // 1. Guardrails when Quota is TATKAL or PREMIUM TATKAL
+  if (activeQuota === 'TATKAL' || activeQuota === 'PREMIUM TATKAL') {
+    const checkClsForRule = activeClass || latestPlan.travelClass || '';
+    if (TATKAL_EXCLUDED_CLASSES.has(checkClsForRule)) {
+      const fallbackCls = checkClsForRule === 'EC' ? 'CC' : '2A';
+      alertLines.push(
+        `⚠️ IRCTC does not offer ${activeQuota} in ${checkClsForRule}. Switch class to ${fallbackCls} or 3A before arming.`
+      );
+      quickActions.push({
+        id: 'fix-tatkal-class',
+        label: `⚡ Switch Class to ${fallbackCls}`,
+        activeLabel: `✓ Class Set to ${fallbackCls}`,
+        onClick: (btn) => {
+          const cur = readFormAsPlan();
+          fillFormFromPlan({ ...cur, travelClass: fallbackCls });
+          sessionRequestedClass = fallbackCls;
+          queueDraftSave();
+          btn.classList.add('active');
+          btn.textContent = `✓ Class Set to ${fallbackCls}`;
+          showToast(`Switched Class to ${fallbackCls} for Tatkal!`);
+        }
+      });
+    }
+
+    const psgnCount = Array.isArray(latestPlan.passengers) ? latestPlan.passengers.length : 0;
+    if (psgnCount > 4) {
+      alertLines.push(
+        `⚠️ IRCTC limits Tatkal bookings to 4 passengers per PNR (you currently have ${psgnCount}). Split into two PNRs or use General quota.`
+      );
+    }
+
+    if (localIntent && localIntent.autoDefaultedTomorrowForTatkal) {
+      alertLines.push(
+        `📅 Quota set to ${activeQuota} and Journey Date set to tomorrow (${latestPlan.travelDate}).`
+      );
+    }
+
+    if (trains && trains.length > 0 && isoDate) {
+      if (openNowTrains.length > 0) {
+        alertLines.push(
+          `⚡ Tatkal Booking OPEN NOW (${clock.time12h}): ${openNowTrains.length} train(s) (${fmtNos(openNowTrains)}) have active Tatkal booking for ${latestPlan.travelDate}.`
+        );
+      } else if (opensTodayTrains.length > 0) {
+        alertLines.push(
+          `⏰ Tatkal Opens TODAY: ${opensTodayTrains.length} train(s) (${fmtNos(opensTodayTrains)}) open today at 10:00 AM IST (AC) / 11:00 AM IST (Non-AC).`
+        );
+      } else if (isoDate > clock.tomorrowIso) {
+        const sampleWin = windows[0] && windows[0].win;
+        const openDateStr = sampleWin ? isoToDdMmYyyy(sampleWin.tatkalDateIso) : '';
+        alertLines.push(
+          `ℹ️ Tatkal for ${latestPlan.travelDate} is not open yet — it opens ${openDateStr ? `on ${openDateStr} ` : '1 day before train origin '}at 10:00 AM IST (AC) / 11:00 AM IST (Non-AC). Check General Quota for currently open seats.`
+        );
+        quickActions.push({
+          id: 'switch-general',
+          label: 'Switch Quota to GENERAL',
+          onClick: (btn) => {
+            const cur = readFormAsPlan();
+            const toggled = cur.quota === 'GENERAL' ? activeQuota : 'GENERAL';
+            fillFormFromPlan({ ...cur, quota: toggled });
+            sessionRequestedQuota = toggled;
+            queueDraftSave();
+            btn.classList.toggle('active', toggled === 'GENERAL');
+            btn.textContent =
+              toggled === 'GENERAL'
+                ? `✓ Quota: GENERAL (Tap for ${activeQuota})`
+                : 'Switch Quota to GENERAL';
+            showToast(`Switched Quota to ${toggled}`);
+          }
+        });
+      }
+    }
+  } else if (isoDate === clock.tomorrowIso && trains && trains.length > 0) {
+    // 2. OPTION B: Tomorrow trip without explicit Tatkal — keep General & surface Tatkal open trains + 1-tap switch
+    if (openNowTrains.length > 0) {
+      const shiftNote =
+        shiftedEarlierTrains.length > 0
+          ? ` (${shiftedEarlierTrains.length} passing Day-2+ train(s) opened Tatkal earlier.)`
+          : '';
+      alertLines.push(
+        `⚡ Tomorrow Tatkal Update (${clock.time12h}): ${openNowTrains.length} train(s) (${fmtNos(openNowTrains)}) have Tatkal booking OPEN right now for ${latestPlan.travelDate}.${shiftNote} Form Quota is GENERAL — tap below to switch to Tatkal.`
+      );
+    } else if (opensTodayTrains.length > 0) {
+      alertLines.push(
+        `⏰ Tomorrow Tatkal Update (${clock.time12h}): ${opensTodayTrains.length} train(s) (${fmtNos(opensTodayTrains)}) have Tatkal opening TODAY at 10:00 AM IST (AC) / 11:00 AM IST (Non-AC). Tap below if you want to arm Tatkal Quota.`
+      );
+    }
+
+    if (openNowTrains.length > 0 || opensTodayTrains.length > 0) {
+      quickActions.push({
+        id: 'switch-tatkal-opt-b',
+        label: '⚡ Switch Quota to TATKAL',
+        onClick: (btn) => {
+          const cur = readFormAsPlan();
+          const nextQ = cur.quota === 'TATKAL' ? 'GENERAL' : 'TATKAL';
+          fillFormFromPlan({ ...cur, quota: nextQ });
+          sessionRequestedQuota = nextQ;
+          queueDraftSave();
+          btn.classList.toggle('active', nextQ === 'TATKAL');
+          btn.textContent =
+            nextQ === 'TATKAL'
+              ? '✓ Quota: TATKAL (Tap for GENERAL)'
+              : '⚡ Switch Quota to TATKAL';
+          showToast(`Quota switched to ${nextQ}!`);
+        }
+      });
+    }
+  } else if (isoDate === clock.todayIso && trains && trains.length > 0) {
+    // 3. Same-Day Travel ("Today")
+    const departedCount = trains.length - upcomingTodayTrains.length;
+    if (upcomingTodayTrains.length > 0) {
+      alertLines.push(
+        `🕒 Same-Day Travel (${clock.time12h}): ${upcomingTodayTrains.length} train(s) still depart later today${
+          departedCount > 0 ? ` (${departedCount} earlier train(s) already departed)` : ''
+        }. Tatkal is closed for today's origin departures — check General or post-chart Current Availability (CURR_AVBL).`
+      );
+    } else {
+      alertLines.push(
+        `⚠️ All ${trains.length} listed direct train(s) for today (${latestPlan.travelDate}) appear to have departed before ${clock.time12h}. Consider searching for tomorrow.`
+      );
+    }
+  } else if (outsideArpEntries.length > 0 && trains && trains.length > 0) {
+    // 4. Outside 60-Day ARP Cutoff
+    const earliestArpIso = outsideArpEntries
+      .map((x) => x.win.arpDateIso)
+      .sort()[0];
+    alertLines.push(
+      `🔔 Outside 60-Day ARP Window: Booking for ${latestPlan.travelDate} opens on ${isoToDdMmYyyy(earliestArpIso)} at 08:00 AM IST (shifted earlier for Day-2/Day-3 trains). Click 🔔 on your preferred train card to arm a Cloud Watchdog email reminder.`
+    );
+  }
+
+  // 5. Instant Best-Train Pick & 2-Sentence Comparison Verdict
+  let topTrainNo = (baseAdvisor && baseAdvisor.topTrainNo) || '';
+  let verdict = (baseAdvisor && baseAdvisor.verdict) || '';
+
+  if (trains && trains.length > 0) {
+    const picked = scoreAndPickBestTrain(
+      trains,
+      userText,
+      isoDate,
+      activeQuota,
+      effectiveCheckClass,
+      clock
+    );
+    const best = picked.bestTrain;
+    const runner = picked.runnerUp;
+
+    if (best && (!topTrainNo || !trains.some((t) => t.trainNumber === topTrainNo))) {
+      topTrainNo = best.trainNumber;
+    }
+
+    if (best && !verdict) {
+      const clsInfo =
+        effectiveCheckClass && best.classes && best.classes.includes(effectiveCheckClass)
+          ? ` with ${effectiveCheckClass}`
+          : best.classes && best.classes.length > 0
+          ? ` (${best.classes.slice(0, 4).join('/')})`
+          : '';
+      const durInfo = best.duration ? ` in ${best.duration}` : '';
+      const s1 = `Top pick: #${best.trainNumber} ${best.trainName} (${best.fromStation} ${best.depTime} → ${best.toStation} ${best.arrTime}${durInfo})${clsInfo}.`;
+
+      let s2 = '';
+      if (best.boardingDayNumber > 1) {
+        s2 = `Note: Day-${best.boardingDayNumber} boarding halt — its ARP and Tatkal windows open ${
+          best.boardingDayNumber - 1
+        } day(s) earlier than Day-1 trains.`;
+      } else if (runner) {
+        const altDur = runner.duration ? ` (${runner.duration})` : '';
+        s2 = `Strong backup: #${runner.trainNumber} ${runner.trainName} departing ${runner.fromStation} at ${runner.depTime}${altDur}.`;
+      }
+      verdict = `${s1}${s2 ? ` ${s2}` : ''}`;
+    }
+  }
+
+  const baseReplies = (baseAdvisor && Array.isArray(baseAdvisor.suggestedReplies) && baseAdvisor.suggestedReplies) || [];
+  let suggestedReplies = [...baseReplies];
+  if (suggestedReplies.length === 0 && trains && trains.length > 1) {
+    suggestedReplies = ['Show fastest morning train', 'Check 3A class options', 'Show 1-stop connecting trains'];
+  }
+
+  const tip = (baseAdvisor && baseAdvisor.tip) || '';
+  const clarifyingQuestion = (baseAdvisor && baseAdvisor.clarifyingQuestion) || '';
+  const agentAlert = alertLines.join(' ');
+
+  if (
+    !agentAlert &&
+    !tip &&
+    !verdict &&
+    !topTrainNo &&
+    !clarifyingQuestion &&
+    suggestedReplies.length === 0 &&
+    quickActions.length === 0
+  ) {
+    return null;
+  }
+
+  return {
+    agentAlert,
+    tip,
+    verdict,
+    topTrainNo,
+    clarifyingQuestion,
+    suggestedReplies: suggestedReplies.slice(0, 4),
+    quickActions
+  };
+}
+
 function extractAdvisorFromParsed(parsed) {
   if (!parsed || typeof parsed !== 'object') return null;
   const tip = typeof parsed.advisorTip === 'string' ? parsed.advisorTip.trim() : '';
@@ -2115,27 +2609,23 @@ function extractAdvisorFromParsed(parsed) {
   if (!tip && !verdict && !topTrainNo && !clarifyingQuestion && suggestedReplies.length === 0) {
     return null;
   }
-  return {
-    tip,
-    clarifyingQuestion,
-    suggestedReplies,
-    topTrainNo,
-    verdict
-  };
+  return { tip, clarifyingQuestion, suggestedReplies, topTrainNo, verdict };
 }
 
-function applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, listWrap, advisor, isAnalyzing = false) {
+function applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, listWrap, advisor) {
   if (!advisorHost || !clarifyHost || !chipsHost) return;
 
   advisorHost.replaceChildren();
   clarifyHost.replaceChildren();
   chipsHost.replaceChildren();
 
+  const agentAlert = (advisor && advisor.agentAlert) || '';
   const tip = (advisor && advisor.tip) || '';
   const verdict = (advisor && advisor.verdict) || '';
   const topTrainNo = String((advisor && advisor.topTrainNo) || '').trim();
   const question = (advisor && advisor.clarifyingQuestion) || '';
   const replies = (advisor && Array.isArray(advisor.suggestedReplies) && advisor.suggestedReplies) || [];
+  const quickActions = (advisor && Array.isArray(advisor.quickActions) && advisor.quickActions) || [];
 
   let matchedCard = null;
   if (listWrap) {
@@ -2148,7 +2638,7 @@ function applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, listWrap, advi
     });
   }
 
-  if (tip || verdict || isAnalyzing || (matchedCard && topTrainNo)) {
+  if (agentAlert || tip || verdict || quickActions.length > 0 || (matchedCard && topTrainNo)) {
     const box = document.createElement('div');
     box.className = 'ai-advisor-box';
 
@@ -2157,8 +2647,22 @@ function applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, listWrap, advi
 
     const kicker = document.createElement('span');
     kicker.className = 'ai-advisor-kicker';
-    kicker.textContent = verdict || topTrainNo ? '✨ AI Train & Quota Advisor' : '✨ AI Rail Advisor';
+    kicker.textContent =
+      verdict || topTrainNo || agentAlert ? '✨ AI Train & Quota Advisor' : '✨ AI Rail Advisor';
     head.appendChild(kicker);
+
+    const actionsWrap = document.createElement('div');
+    actionsWrap.className = 'ai-advisor-head-actions';
+
+    for (const act of quickActions) {
+      if (!act || typeof act.onClick !== 'function') continue;
+      const actBtn = document.createElement('button');
+      actBtn.type = 'button';
+      actBtn.className = 'ai-advisor-action-btn';
+      actBtn.textContent = act.label;
+      actBtn.addEventListener('click', () => act.onClick(actBtn));
+      actionsWrap.appendChild(actBtn);
+    }
 
     if (matchedCard && topTrainNo) {
       const pickBtn = document.createElement('button');
@@ -2170,10 +2674,18 @@ function applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, listWrap, advi
         const selBtn = matchedCard.querySelector('.train-select-primary');
         if (selBtn) selBtn.click();
       });
-      head.appendChild(pickBtn);
+      actionsWrap.appendChild(pickBtn);
     }
 
+    if (actionsWrap.children.length > 0) head.appendChild(actionsWrap);
     box.appendChild(head);
+
+    if (agentAlert) {
+      const alertEl = document.createElement('div');
+      alertEl.className = 'ai-advisor-alert';
+      alertEl.textContent = agentAlert;
+      box.appendChild(alertEl);
+    }
 
     if (tip) {
       const tipEl = document.createElement('div');
@@ -2187,11 +2699,6 @@ function applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, listWrap, advi
       verdictEl.className = 'ai-advisor-verdict';
       verdictEl.textContent = verdict;
       box.appendChild(verdictEl);
-    } else if (isAnalyzing) {
-      const loadingEl = document.createElement('div');
-      loadingEl.className = 'ai-advisor-verdict ai-advisor-loading';
-      loadingEl.textContent = 'Comparing live departures, travel times, and Day-shift windows...';
-      box.appendChild(loadingEl);
     }
 
     advisorHost.appendChild(box);
@@ -2223,7 +2730,7 @@ function applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, listWrap, advi
   }
 }
 
-// --- Chat Rendering: Tool Traces, Direct Trains, AI Advisor, Dual-Date Badges & 1-Stop Cards ---
+// --- Chat Rendering: Tool Traces, Live Window Badges, Direct Trains & 1-Stop Cards ---
 function addChatBubble(role, text, trainPayload = null, options = {}) {
   const { persist = true, scroll = true } = options;
 
@@ -2260,6 +2767,7 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
   }
 
   const requestedClass = ((trainPayload && trainPayload.requestedClass) || '').toUpperCase();
+  const renderClock = getIstClockContext();
   let directListWrap = null;
 
   // 1. Direct Train Cards
@@ -2286,6 +2794,7 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
                 fromStation: tr.fromStation,
                 toStation: tr.toStation,
                 depTime: tr.depTime,
+                depMins: tr.depMins,
                 arrTime: tr.arrTime,
                 duration: tr.duration,
                 boardingDayNumber: tr.boardingDayNumber || 1
@@ -2332,6 +2841,10 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
       dayShiftTag.className = 'wd-badge-shift hidden';
       titleRow.appendChild(dayShiftTag);
 
+      const windowBadge = document.createElement('span');
+      windowBadge.className = 'train-window-badge hidden';
+      titleRow.appendChild(windowBadge);
+
       const metaDiv = document.createElement('div');
       metaDiv.className = 'train-meta';
       infoCol.append(titleRow, metaDiv);
@@ -2351,6 +2864,21 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
           dayShiftTag.classList.remove('hidden');
         } else {
           dayShiftTag.classList.add('hidden');
+        }
+
+        const winInfo = evaluateVariantBookingWindow(
+          activeVariant,
+          tr.classes,
+          trainPayload.isoDate,
+          requestedClass,
+          renderClock
+        );
+        if (winInfo && winInfo.badge) {
+          windowBadge.className = `train-window-badge ${winInfo.badge.tone}`;
+          windowBadge.textContent = winInfo.badge.text;
+          windowBadge.title = winInfo.badge.title || '';
+        } else {
+          windowBadge.className = 'train-window-badge hidden';
         }
 
         const metaParts = [`${activeVariant.fromStation} → ${activeVariant.toStation}`];
@@ -2655,9 +3183,7 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
             conn,
             requestedClass || sessionRequestedClass || readFormAsPlan().travelClass
           );
-          if (ok) {
-            showToast(`Cloud Watchdog armed for both legs via ${conn.hub}!`);
-          }
+          if (ok) showToast(`Cloud Watchdog armed for both legs via ${conn.hub}!`);
         } catch (err) {
           showToast(err.message, true);
         } finally {
@@ -2677,14 +3203,7 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
   if (role === 'bot') {
     div.append(clarifyHost, chipsHost);
     if (trainPayload && trainPayload.advisor) {
-      applyAdvisorUiState(
-        advisorHost,
-        clarifyHost,
-        chipsHost,
-        directListWrap,
-        trainPayload.advisor,
-        false
-      );
+      applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, directListWrap, trainPayload.advisor);
     }
   }
 
@@ -2713,13 +3232,10 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
     }
   }
 
-  const updateAdvisor = (nextAdvisor, isAnalyzing = false) => {
-    applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, directListWrap, nextAdvisor, isAnalyzing);
+  const updateAdvisor = (nextAdvisor) => {
+    applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, directListWrap, nextAdvisor);
     if (sessionEntry) {
-      sessionEntry.trainPayload = {
-        ...(sessionEntry.trainPayload || {}),
-        advisor: nextAdvisor
-      };
+      sessionEntry.trainPayload = { ...(sessionEntry.trainPayload || {}), advisor: nextAdvisor };
       saveChatSession();
     }
   };
@@ -2727,9 +3243,9 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
   return { div, textNode, sessionEntry, updateAdvisor };
 }
 
-// --- Compact, Low-Latency Gemini Prompts ---
+// --- Clock-Aware, Low-Latency System Instruction ---
 function buildSystemInstruction(hasActiveTools = false) {
-  const dates = getIstDatesContext();
+  const clock = getIstClockContext();
   const currentPlan = readFormAsPlan();
   const isFirstTurn = chatHistory.length === 0;
 
@@ -2737,10 +3253,11 @@ function buildSystemInstruction(hasActiveTools = false) {
     originCodes: lastFromCodes,
     destinationCodes: lastToCodes,
     classInChat: sessionRequestedClass || null,
+    quotaInChat: sessionRequestedQuota || null,
     dateInChat: isFirstTurn ? null : currentPlan.travelDate || null
   };
 
-  const compactSavedTrips = (savedTrips || []).slice(0, 12).map((t) => ({
+  const compactSavedTrips = (savedTrips || []).slice(0, 10).map((t) => ({
     name: t.name,
     from: t.plan && t.plan.fromStation,
     to: t.plan && t.plan.toStation,
@@ -2754,13 +3271,12 @@ function buildSystemInstruction(hasActiveTools = false) {
 
   const toolGuidance = hasActiveTools
     ? `Tool Rules:
-- Call "inspect_train_schedule" when a 5-digit train number is mentioned to verify halts, direction, and Day-2/Day-3 shift. If WRONG_DIRECTION or NO_HALT, do NOT put that trainNumber in planUpdates; warn the user and call "search_direct_trains" if both stations are known.
-- Call "calculate_booking_windows" for ARP/Tatkal opening date questions or Day-2/Day-3 shifts.
+- Call "inspect_train_schedule" when a 5-digit train number is mentioned to verify halts, travel direction, and Day-2/Day-3 shift. If WRONG_DIRECTION or NO_HALT, do NOT put that trainNumber in planUpdates; warn clearly and call "search_direct_trains" if both stations are known.
 - Call "save_family_nickname" when asked to save/remember a family nickname.`
-    : `Speed Note: Do NOT invent train numbers. Set "searchTrains": true when both origin and destination are known and no specific 5-digit trainNumber was selected, or "wantConnecting": true if 1-stop connecting trains are requested.`;
+    : `Speed Note: Do NOT invent train numbers. Set "searchTrains": true whenever both origin and destination are known and no specific 5-digit trainNumber was selected, or "wantConnecting": true if 1-stop connecting trains are requested.`;
 
-  return `You are Vande Sisters 3.1, a fast Indian Railways IRCTC AI Concierge.
-IST Dates: Today=${dates.todayIst} | Tomorrow=${dates.tomorrowIst} | 60-Day ARP Cutoff=${dates.arp60DayIst}
+  return `You are Vande Sisters 3.1, a proactive, fast Indian Railways IRCTC AI Agent.
+Live IST Clock: Today=${clock.todayIst} | Current Time=${clock.time12h} (${clock.time24h}) | Tomorrow=${clock.tomorrowIst} | Day-After=${clock.dayAfterIst} | 60-Day ARP Opening Cutoff=${clock.arp60DayIst}
 Active Chat State: ${JSON.stringify(activeChatContext)}
 Saved Family Nicknames: ${JSON.stringify(familyAliases || [])}
 Saved Trips: ${JSON.stringify(compactSavedTrips)}
@@ -2768,14 +3284,19 @@ ${formContextBlock}
 
 ${toolGuidance}
 
-Rules:
-1. Understand English, Hindi, Hinglish, voice audio (put verbatim speech in "transcript", else ""), or ticket/timetable images. Keep "reply" concise and helpful.
-2. NEVER guess unstated stations or classes:
+Agent Rules:
+1. Understand English, Hindi, Hinglish, voice audio (put verbatim speech in "transcript", else ""), or ticket/timetable images. Keep "reply" concise, crisp, and agentic.
+2. IRCTC Booking Window Intelligence (calculated from Train Origin Date = Boarding Date minus (Day - 1)):
+   - 60-Day ARP opens at 08:00 AM IST, 60 days prior to train origin date.
+   - Tatkal opens 1 day prior to train origin date: 10:00 AM IST for AC (2A, 3A, 3E, CC) and 11:00 AM IST for Non-AC (SL, 2S). Tatkal is NOT offered in 1A or EC, and max 4 passengers are allowed per Tatkal PNR.
+   - OPTION B FOR TOMORROW: If the user books for tomorrow (${clock.tomorrowIst}) WITHOUT mentioning Tatkal, keep quota as "GENERAL" (do NOT force TATKAL), and mention in "reply" whether Tatkal is already open right now (after 10/11 AM IST) or opening today at 10/11 AM IST so they can switch if needed.
+   - EXPLICIT TATKAL: If the user says "tatkal" (or "premium tatkal"), you MUST set "quota": "TATKAL" (or "PREMIUM TATKAL") in "planUpdates". If no date was given for a Tatkal booking, set "travelDate" to tomorrow ("${isoToDdMmYyyy(clock.tomorrowIso)}").
+3. NEVER guess unstated stations or classes:
    - Missing origin -> "fromStationCodes": [], "fromStation": "", "searchTrains": false; ask in "clarifyingQuestion".
    - Missing destination -> "toStationCodes": [], "toStation": "", "searchTrains": false; ask in "clarifyingQuestion".
    - Only set "travelClass" in "planUpdates" if explicitly requested; otherwise "".
    - Set "isNewTrip": true for a brand-new trip request.
-3. Multi-terminal cities — include primary express terminals and leave "fromStation"/"toStation" as "" in "planUpdates":
+4. Multi-terminal cities — include primary express terminals and leave "fromStation"/"toStation" as "" in "planUpdates":
    - Mumbai: ["CSMT","MMCT","LTT","BDTS","PNVL","BVI"]
    - Delhi: ["NDLS","NZM","ANVT","DEE","DLI"]
    - Kolkata: ["HWH","SDAH","KOAA"]
@@ -2783,25 +3304,16 @@ Rules:
    - Chennai: ["MAS","MS"]
    - Hyderabad: ["SC","HYB","KCG"]
    - Single-station city/named terminal (e.g. Jaipur -> ["JP"], Pune -> ["PUNE"], Dhaulpur -> ["DHO"]): pass 1-element array and set that code in "planUpdates".
-4. When both stations are known, include 2-3 intermediate junction codes in "suggestedHubs".
-5. If user selects a train from lastShownTrains (or verified train), set "trainNumber", single "fromStation", single "toStation" in "planUpdates" and "searchTrains": false.
-6. Allowed "planUpdates" fields (include ONLY changed/stated fields):
+5. When both stations are known, include 2-3 intermediate junction codes in "suggestedHubs".
+6. If user selects a train from lastShownTrains (or verified train), set "trainNumber", single "fromStation", single "toStation" in "planUpdates" and "searchTrains": false.
+7. Allowed "planUpdates" fields (include ONLY changed/stated fields):
    mode ("NORMAL"|"ARP"), quota ("GENERAL"|"TATKAL"|"PREMIUM TATKAL"|"LADIES"|"LOWER BERTH/SR.CITIZEN"), travelDate ("DD/MM/YYYY"), fromStation, toStation, trainNumber, travelClass ("SL"|"3E"|"3A"|"2A"|"1A"|"CC"|"EC"|"2S"|""), backupClass, paymentMethod ("QR_SCAN"|"CREDIT_CARD"|"NETBANKING"|"E_WALLET"), netbankingBank, foodPreference ("WANT_FOOD"|"NO_FOOD"), reservationChoice ("", "Book, only if all berths are allotted in same coach.", "Book, only if at least 1 lower berth is allotted.", "Book, only if 2 lower berths are allotted."), passengers ([{ "name": "UPPERCASE NAME", "age": "", "gender": "", "berth": "" }]).
 
 Return ONLY valid JSON:
 {"transcript":"","reply":"","advisorTip":"","recommendedTrainNumber":"","analystVerdict":"","clarifyingQuestion":"","suggestedReplies":[],"isNewTrip":false,"applyToForm":true,"searchTrains":false,"wantConnecting":false,"fromStationCodes":[],"toStationCodes":[],"suggestedHubs":[],"planUpdates":{}}`;
 }
 
-function buildTrainAnalystInstruction() {
-  const dates = getIstDatesContext();
-  return `You are Vande Sisters 3.1's Live Train Analyst (Today IST: ${dates.todayIst}, 60-Day ARP cutoff: ${dates.arp60DayIst}).
-Compare the live trains for the user's request:
-1. Pick "topTrainNo" (exact trainNumber from list) honoring any time/train preference in userRequest, fast duration, convenient hours, class match, and regular daily/superfast reliability over 0xxxx Special trains.
-2. Write "verdict" (max 2 short sentences): name top pick with dep/arr & duration, why it wins, and warn if day > 1 (Day-2/Day-3 shift means ARP/Tatkal open 1-2 days earlier).
-3. Add 2-3 short 1-tap follow-ups (max 6 words each) in "suggestedReplies".
-Return ONLY valid JSON: {"topTrainNo":"","verdict":"","suggestedReplies":[]}`;
-}
-
+// --- Balanced JSON Extractor & Auto-Repair (Prevents Raw ```json Chat Leaks) ---
 function extractJsonObject(rawText) {
   const trimmed = (rawText || '').trim();
   if (!trimmed) return null;
@@ -2839,7 +3351,6 @@ function extractJsonObject(rawText) {
 
   for (let i = start; i < source.length; i++) {
     const ch = source[i];
-
     if (inString) {
       if (escaped) {
         escaped = false;
@@ -2938,12 +3449,67 @@ function salvageBrokenJsonPayload(rawText) {
     }
   }
 
-  return {
-    transcript: '',
-    reply: cleanReply,
-    applyToForm: false,
-    searchTrains: false
-  };
+  return { transcript: '', reply: cleanReply, applyToForm: false, searchTrains: false };
+}
+
+// --- Deterministic Form Update & IRCTC Rule Enforcer ---
+function enforceDeterministicAgentRules(updates, localIntent, treatAsNewTrip, isFirstChatTurn) {
+  const next = updates && typeof updates === 'object' ? { ...updates } : {};
+  const clock = getIstClockContext();
+  const currentForm = readFormAsPlan();
+
+  // 1. Deterministic Quota sync when user explicitly says Tatkal / Premium Tatkal / Ladies / Sr Citizen / General
+  if (localIntent && localIntent.explicitQuota) {
+    next.quota = localIntent.explicitQuota;
+  } else if (
+    localIntent &&
+    localIntent.relativeTag === 'TOMORROW' &&
+    !localIntent.explicitQuota &&
+    (treatAsNewTrip || !sessionRequestedQuota)
+  ) {
+    // OPTION B: Tomorrow without explicit Tatkal keeps GENERAL (never silently forces TATKAL)
+    next.quota = 'GENERAL';
+  }
+
+  // 2. Deterministic Date sync from local parser if LLM missed relative date
+  if (localIntent && localIntent.isoDate && (!next.travelDate || !String(next.travelDate).trim())) {
+    next.travelDate = isoToDdMmYyyy(localIntent.isoDate);
+  }
+
+  // 3. Deterministic Class sync if LLM missed explicit class keyword
+  if (localIntent && localIntent.explicitClass && (!next.travelClass || !String(next.travelClass).trim())) {
+    next.travelClass = localIntent.explicitClass;
+  }
+
+  // 4. Smart Tomorrow Default when user asks to book Tatkal with NO date specified
+  const targetQuota = String(
+    next.quota || (treatAsNewTrip ? 'GENERAL' : sessionRequestedQuota || currentForm.quota || 'GENERAL')
+  ).toUpperCase();
+  const existingDateStr =
+    (next.travelDate && String(next.travelDate).trim()) ||
+    (!treatAsNewTrip && !isFirstChatTurn ? currentForm.travelDate : '');
+
+  if (
+    (targetQuota === 'TATKAL' || targetQuota === 'PREMIUM TATKAL') &&
+    !existingDateStr &&
+    localIntent &&
+    !localIntent.isPureTimingQuestion
+  ) {
+    next.travelDate = isoToDdMmYyyy(clock.tomorrowIso);
+    localIntent.autoDefaultedTomorrowForTatkal = true;
+  }
+
+  // 5. Clock-aware ARP vs NORMAL Booking Mode sync
+  const resolvedIso = anyDateToIso(next.travelDate || existingDateStr || '');
+  if (targetQuota === 'TATKAL' || targetQuota === 'PREMIUM TATKAL') {
+    next.mode = 'NORMAL';
+  } else if (resolvedIso && resolvedIso === clock.arp60DayIso) {
+    next.mode = clock.nowMins < 480 ? 'ARP' : 'NORMAL';
+  } else if (resolvedIso && resolvedIso < clock.arp60DayIso && !next.mode) {
+    next.mode = 'NORMAL';
+  }
+
+  return next;
 }
 
 function mergeAndApplyAiUpdates(
@@ -2966,13 +3532,16 @@ function mergeAndApplyAiUpdates(
     merged.trainNumber = '';
     merged.travelClass = 'SL';
     merged.backupClass = '';
+    sessionRequestedQuota = '';
   }
 
   if (safeUpdates.mode && VALID_MODES.has(String(safeUpdates.mode).toUpperCase())) {
     merged.mode = String(safeUpdates.mode).toUpperCase();
   }
   if (safeUpdates.quota && VALID_QUOTAS.has(String(safeUpdates.quota).toUpperCase())) {
-    merged.quota = String(safeUpdates.quota).toUpperCase();
+    const q = String(safeUpdates.quota).toUpperCase();
+    merged.quota = q;
+    sessionRequestedQuota = q;
   }
 
   const prevFrom = current.fromStation;
@@ -3087,8 +3656,8 @@ function mergeAndApplyAiUpdates(
   return merged;
 }
 
-// --- Sticky Healthy Model Ordering & Zero-Thinking Low-Latency Caller ---
-function getOrderedModelIndices() {
+// --- Model-Aware thinkingLevel & Server-Failover Gemini Caller ---
+function getOrderedModelsList() {
   const now = Date.now();
   const healthy = [];
   const cooling = [];
@@ -3097,21 +3666,28 @@ function getOrderedModelIndices() {
   for (let offset = 0; offset < total; offset++) {
     const idx = (preferredModelIdx + offset) % total;
     const model = FREE_GEMINI_MODELS[idx];
-    const until = modelCooldownUntil.get(model) || 0;
-    if (until > now) cooling.push(idx);
-    else healthy.push(idx);
+    if ((modelCooldownUntil.get(model) || 0) > now) cooling.push(model);
+    else healthy.push(model);
   }
-
   return [...healthy, ...cooling];
 }
 
-function markModelHealthy(idx) {
-  preferredModelIdx = idx;
-  modelCooldownUntil.delete(FREE_GEMINI_MODELS[idx]);
+function markModelUsed(modelName) {
+  const idx = FREE_GEMINI_MODELS.indexOf(modelName);
+  if (idx !== -1) preferredModelIdx = idx;
+  if (modelName) {
+    modelCooldownUntil.delete(modelName);
+    if (activeModelBadge) activeModelBadge.textContent = modelName;
+  }
 }
 
-function markModelCoolingDown(modelName) {
-  modelCooldownUntil.set(modelName, Date.now() + MODEL_COOLDOWN_MS);
+function getThinkingLevelForModel(modelName) {
+  if (localModelThinkingMode.has(modelName)) {
+    return localModelThinkingMode.get(modelName);
+  }
+  const m = String(modelName || '').toLowerCase();
+  if (m.startsWith('gemini-4') || m.startsWith('gemini-3.8')) return 'LOW';
+  return 'MINIMAL';
 }
 
 async function callGeminiRaw(apiKey, modelName, contents, options = {}) {
@@ -3120,9 +3696,9 @@ async function callGeminiRaw(apiKey, modelName, contents, options = {}) {
     tools = null,
     toolMode = 'AUTO',
     jsonMode = true,
-    maxOutputTokens = 750,
+    maxOutputTokens = 700,
     timeoutMs = TEXT_CALL_TIMEOUT_MS,
-    disableThinking = true
+    modelsList = null
   } = options;
 
   const generationConfig = {
@@ -3133,25 +3709,21 @@ async function callGeminiRaw(apiKey, modelName, contents, options = {}) {
   if (jsonMode && (!tools || tools.length === 0)) {
     generationConfig.responseMimeType = 'application/json';
   }
-  if (disableThinking && !noThinkingConfigModels.has(modelName)) {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+
+  const tMode = getThinkingLevelForModel(modelName);
+  if (tMode === 'MINIMAL' || tMode === 'LOW') {
+    generationConfig.thinkingConfig = { thinkingLevel: tMode };
   }
 
   const payload = {
-    systemInstruction: {
-      parts: [{ text: systemInstructionText }]
-    },
+    systemInstruction: { parts: [{ text: systemInstructionText }] },
     contents,
     generationConfig
   };
 
   if (Array.isArray(tools) && tools.length > 0) {
     payload.tools = tools;
-    payload.toolConfig = {
-      functionCallingConfig: {
-        mode: toolMode
-      }
-    };
+    payload.toolConfig = { functionCallingConfig: { mode: toolMode } };
   }
 
   const controller = new AbortController();
@@ -3160,7 +3732,7 @@ async function callGeminiRaw(apiKey, modelName, contents, options = {}) {
   let resp;
   try {
     if (IS_LOCAL_DEV) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+      const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){modelName}:generateContent?key=${encodeURIComponent(
         apiKey
       )}`;
       resp = await fetch(url, {
@@ -3176,7 +3748,11 @@ async function callGeminiRaw(apiKey, modelName, contents, options = {}) {
           'Content-Type': 'application/json',
           'x-family-passcode': getFamilyPasscode()
         },
-        body: JSON.stringify({ model: modelName, ...payload }),
+        body: JSON.stringify({
+          model: modelName,
+          models: Array.isArray(modelsList) ? modelsList : getOrderedModelsList(),
+          ...payload
+        }),
         signal: controller.signal
       });
     }
@@ -3199,15 +3775,16 @@ async function callGeminiRaw(apiKey, modelName, contents, options = {}) {
     }
     const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
 
-    // Instant retry on same model if thinkingConfig isn't supported by that model
+    // Local dev step-down if a model rejects thinkingLevel
     if (
+      IS_LOCAL_DEV &&
       resp.status === 400 &&
-      disableThinking &&
-      !noThinkingConfigModels.has(modelName) &&
-      /thinking|budget|unknown name/i.test(msg)
+      tMode !== 'NONE' &&
+      /thinking|level|budget|unknown name|invalid value/i.test(msg)
     ) {
-      noThinkingConfigModels.add(modelName);
-      return callGeminiRaw(apiKey, modelName, contents, { ...options, disableThinking: false });
+      const nextMode = tMode === 'MINIMAL' ? 'LOW' : 'NONE';
+      localModelThinkingMode.set(modelName, nextMode);
+      return callGeminiRaw(apiKey, modelName, contents, options);
     }
 
     const err = new Error(msg);
@@ -3215,6 +3792,9 @@ async function callGeminiRaw(apiKey, modelName, contents, options = {}) {
     throw err;
   }
 
+  const serverUsedModel =
+    (data && data._activeModel) || resp.headers.get('X-Active-Gemini-Model') || modelName;
+  markModelUsed(serverUsedModel);
   return data;
 }
 
@@ -3230,16 +3810,6 @@ function extractTextFromCandidateData(data) {
   return (textParts.length > 0 ? textParts : parts).map((p) => p.text || '').join('\n');
 }
 
-async function callGeminiModel(apiKey, modelName, contents, customSystemInstruction = null, extraOpts = {}) {
-  const data = await callGeminiRaw(apiKey, modelName, contents, {
-    systemInstructionText: customSystemInstruction || buildSystemInstruction(false),
-    tools: null,
-    jsonMode: true,
-    ...extraOpts
-  });
-  return extractTextFromCandidateData(data);
-}
-
 async function callGeminiWithFallback(
   apiKey,
   contents,
@@ -3247,54 +3817,58 @@ async function callGeminiWithFallback(
   quietRetry = false,
   extraOpts = {}
 ) {
-  let lastErr = null;
-  const order = getOrderedModelIndices();
+  const ordered = getOrderedModelsList();
 
-  for (let step = 0; step < order.length; step++) {
-    const idx = order[step];
-    const model = FREE_GEMINI_MODELS[idx];
-    try {
-      if (step > 0 && !quietRetry) {
-        aiSendBtn.textContent = `Switching model (${step + 1}/${order.length})...`;
-        updateThinkingBubble('⚡ Switching to fastest available AI model...');
-      }
-      const rawText = await callGeminiModel(apiKey, model, contents, customSystemInstruction, extraOpts);
-      markModelHealthy(idx);
-      activeModelBadge.textContent = model;
-      return rawText;
-    } catch (err) {
-      lastErr = err;
-      if (err.status === 401 || err.status === 403) {
-        throw err;
-      }
-      markModelCoolingDown(model);
-      const retryable =
-        [400, 404, 429, 500, 502, 503, 504].includes(err.status) ||
-        /high demand|overloaded|unavailable|quota|not found|not supported|deprecated|timed out/i.test(err.message);
-
-      if (retryable && step < order.length - 1) {
-        await new Promise((r) => setTimeout(r, 80));
-        continue;
-      }
-      throw err;
-    }
+  // On hosted Vercel, /api/gemini handles multi-model rotation server-side in a single HTTP trip!
+  if (!IS_LOCAL_DEV) {
+    const data = await callGeminiRaw(apiKey, ordered[0], contents, {
+      systemInstructionText: customSystemInstruction || buildSystemInstruction(false),
+      tools: null,
+      jsonMode: true,
+      modelsList: ordered,
+      ...extraOpts
+    });
+    return extractTextFromCandidateData(data);
   }
 
-  throw lastErr || new Error('All free Gemini models are temporarily busy. Please try again in a moment.');
+  let lastErr = null;
+  for (let i = 0; i < ordered.length; i++) {
+    const model = ordered[i];
+    try {
+      if (i > 0 && !quietRetry) {
+        aiSendBtn.textContent = `Switching model (${i + 1}/${ordered.length})...`;
+        updateThinkingBubble('⚡ Switching to fastest available AI model...');
+      }
+      const data = await callGeminiRaw(apiKey, model, contents, {
+        systemInstructionText: customSystemInstruction || buildSystemInstruction(false),
+        tools: null,
+        jsonMode: true,
+        ...extraOpts
+      });
+      return extractTextFromCandidateData(data);
+    } catch (err) {
+      lastErr = err;
+      if (err.status === 401 || err.status === 403) throw err;
+      modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
+    }
+  }
+  throw lastErr || new Error('All free Gemini models are temporarily busy.');
 }
 
-async function runAgentLoopForSingleModel(apiKey, modelName, initialContents, activeTools, timeoutMs, onStatus) {
+async function runAgentLoop(apiKey, initialContents, activeTools, timeoutMs, onStatus) {
   const workingContents = [...initialContents];
   const toolTraces = [];
   const sysText = buildSystemInstruction(true);
+  const ordered = getOrderedModelsList();
 
   for (let step = 0; step <= MAX_AGENT_TOOL_STEPS; step++) {
     const forceFinalAnswer = step === MAX_AGENT_TOOL_STEPS;
-    const data = await callGeminiRaw(apiKey, modelName, workingContents, {
+    const data = await callGeminiRaw(apiKey, ordered[0], workingContents, {
       systemInstructionText: sysText,
       tools: forceFinalAnswer ? null : activeTools,
       toolMode: forceFinalAnswer ? 'NONE' : 'AUTO',
       jsonMode: forceFinalAnswer,
+      modelsList: ordered,
       timeoutMs
     });
 
@@ -3306,10 +3880,7 @@ async function runAgentLoopForSingleModel(apiKey, modelName, initialContents, ac
     const fnCallParts = parts.filter((p) => p && p.functionCall && p.functionCall.name);
 
     if (fnCallParts.length === 0 || forceFinalAnswer) {
-      return {
-        rawText: extractTextFromCandidateData(data),
-        toolTraces
-      };
+      return { rawText: extractTextFromCandidateData(data), toolTraces };
     }
 
     workingContents.push(candidateContent);
@@ -3333,11 +3904,7 @@ async function runAgentLoopForSingleModel(apiKey, modelName, initialContents, ac
       });
     }
 
-    workingContents.push({
-      role: 'user',
-      parts: responseParts
-    });
-
+    workingContents.push({ role: 'user', parts: responseParts });
     if (onStatus) onStatus('Finalizing answer...');
   }
 
@@ -3347,56 +3914,23 @@ async function runAgentLoopForSingleModel(apiKey, modelName, initialContents, ac
 async function callGeminiSmart(apiKey, contents, activeTools, hasMedia, onStatus) {
   const timeoutMs = hasMedia ? MEDIA_CALL_TIMEOUT_MS : TEXT_CALL_TIMEOUT_MS;
 
-  // Fast Path: 1-shot strict JSON mode when no pre-reply tool calls are needed
   if (!activeTools || activeTools.length === 0) {
     const rawText = await callGeminiWithFallback(apiKey, contents, buildSystemInstruction(false), false, {
       timeoutMs,
-      maxOutputTokens: 700
+      maxOutputTokens: 680
     });
     return { rawText, toolTraces: [] };
   }
 
-  let lastErr = null;
-  const order = getOrderedModelIndices();
-
-  for (let step = 0; step < order.length; step++) {
-    const idx = order[step];
-    const model = FREE_GEMINI_MODELS[idx];
-    try {
-      if (step > 0 && onStatus) {
-        onStatus(`Switching model (${step + 1}/${order.length})...`);
-      }
-      const res = await runAgentLoopForSingleModel(apiKey, model, contents, activeTools, timeoutMs, onStatus);
-      markModelHealthy(idx);
-      activeModelBadge.textContent = model;
-      return res;
-    } catch (err) {
-      lastErr = err;
-      if (err.status === 401 || err.status === 403) {
-        throw err;
-      }
-      markModelCoolingDown(model);
-      const retryable =
-        [400, 404, 429, 500, 502, 503, 504].includes(err.status) ||
-        /high demand|overloaded|unavailable|quota|not found|not supported|deprecated|tool|function|timed out/i.test(
-          err.message
-        );
-
-      if (retryable && step < order.length - 1) {
-        await new Promise((r) => setTimeout(r, 80));
-        continue;
-      }
-      break;
-    }
+  try {
+    return await runAgentLoop(apiKey, contents, activeTools, timeoutMs, onStatus);
+  } catch (err) {
+    if (err.status === 401 || err.status === 403) throw err;
+    const fallbackRaw = await callGeminiWithFallback(apiKey, contents, buildSystemInstruction(false), false, {
+      timeoutMs
+    });
+    return { rawText: fallbackRaw, toolTraces: [] };
   }
-
-  if (lastErr && (lastErr.status === 401 || lastErr.status === 403)) {
-    throw lastErr;
-  }
-  const fallbackRaw = await callGeminiWithFallback(apiKey, contents, buildSystemInstruction(false), false, {
-    timeoutMs
-  });
-  return { rawText: fallbackRaw, toolTraces: [] };
 }
 
 function summarizeTrainsForContext(trains) {
@@ -3414,7 +3948,7 @@ function summarizeTrainsForContext(trains) {
   }));
 }
 
-function buildCompactHistorySnapshot(parsed, toolTraces) {
+function buildCompactHistorySnapshot(parsed, toolTraces, compactTrains = null) {
   const compact = {
     reply: parsed.reply || '',
     fromStationCodes: parsed.fromStationCodes || [],
@@ -3423,18 +3957,19 @@ function buildCompactHistorySnapshot(parsed, toolTraces) {
   };
   if (parsed.recommendedTrainNumber) compact.recommendedTrainNumber = parsed.recommendedTrainNumber;
   if (toolTraces && toolTraces.length > 0) compact.toolsUsed = toolTraces.map((t) => t.label);
+  if (compactTrains) compact.lastShownTrains = compactTrains;
   return compact;
 }
 
-function attachSearchContextToLastModelTurn(compactTrains, analystResult = null) {
+function attachSearchContextToLastModelTurn(compactTrains, advisor = null) {
   for (let i = chatHistory.length - 1; i >= 0; i--) {
     if (chatHistory[i].role === 'model' && chatHistory[i].parts && chatHistory[i].parts[0]) {
       try {
         const obj = JSON.parse(chatHistory[i].parts[0].text || '{}');
         obj.lastShownTrains = compactTrains;
-        if (analystResult) {
-          obj.analystPick = analystResult.topTrainNo || '';
-          obj.analystVerdict = analystResult.verdict || '';
+        if (advisor) {
+          obj.analystPick = advisor.topTrainNo || '';
+          obj.analystVerdict = advisor.verdict || '';
         }
         chatHistory[i].parts[0].text = JSON.stringify(obj);
         saveChatSession();
@@ -3444,102 +3979,88 @@ function attachSearchContextToLastModelTurn(compactTrains, analystResult = null)
   }
 }
 
-async function analyzeTrainsWithGemini(
-  geminiKey,
-  userRequest,
-  plan,
-  explicitClass,
-  trains,
-  baseAdvisor,
-  bubbleHandle,
-  seq
+// --- Parallel Gemini + RailRadar Execution & Agentic Response Handler ---
+async function runGeminiAndHandleResponse(
+  userParts,
+  displayMsg,
+  isVoice = false,
+  rawPromptText = '',
+  hasImage = false
 ) {
-  const compact = summarizeTrainsForContext(trains);
-  attachSearchContextToLastModelTurn(compact, baseAdvisor);
-
-  if (trains.length < 2) return;
-
-  if (baseAdvisor && baseAdvisor.verdict && baseAdvisor.topTrainNo) {
-    bubbleHandle.updateAdvisor(baseAdvisor, false);
-    return;
-  }
-
-  // Highlight an instant 0ms local pick right away while the 2-sentence verdict generates
-  const instantPickNo = (baseAdvisor && baseAdvisor.topTrainNo) || pickBestTrainLocally(trains, explicitClass);
-  const interimAdvisor = {
-    ...(baseAdvisor || {}),
-    topTrainNo: instantPickNo
-  };
-  bubbleHandle.updateAdvisor(interimAdvisor, true);
-
-  try {
-    const promptPayload = {
-      userRequest,
-      requestedClass: explicitClass || 'NONE_SPECIFIED',
-      travelDate: plan.travelDate,
-      quota: plan.quota,
-      trains: compact
-    };
-    const raw = await callGeminiWithFallback(
-      geminiKey,
-      [{ role: 'user', parts: [{ text: JSON.stringify(promptPayload) }] }],
-      buildTrainAnalystInstruction(),
-      true,
-      { maxOutputTokens: 280, timeoutMs: 7000 }
-    );
-    if (seq !== activeAnalysisSeq) return;
-
-    const analysis = extractJsonObject(raw);
-    if (!analysis || !analysis.verdict) {
-      bubbleHandle.updateAdvisor(interimAdvisor, false);
-      return;
-    }
-
-    const nextReplies =
-      Array.isArray(analysis.suggestedReplies) && analysis.suggestedReplies.length > 0
-        ? analysis.suggestedReplies
-            .map((s) => String(s || '').trim())
-            .filter((s) => s.length > 0 && s.length <= 64)
-            .slice(0, 4)
-        : (baseAdvisor && baseAdvisor.suggestedReplies) || [];
-
-    const mergedAdvisor = {
-      tip: (baseAdvisor && baseAdvisor.tip) || '',
-      clarifyingQuestion: (baseAdvisor && baseAdvisor.clarifyingQuestion) || '',
-      suggestedReplies: nextReplies,
-      topTrainNo: String(analysis.topTrainNo || instantPickNo || '').trim(),
-      verdict: String(analysis.verdict || '').trim()
-    };
-
-    bubbleHandle.updateAdvisor(mergedAdvisor, false);
-    attachSearchContextToLastModelTurn(compact, mergedAdvisor);
-  } catch (_) {
-    if (seq === activeAnalysisSeq) {
-      bubbleHandle.updateAdvisor(interimAdvisor, false);
-    }
-  }
-}
-
-async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false, rawPromptText = '', hasImage = false) {
   const geminiKey = IS_LOCAL_DEV ? getGeminiKey() : '';
   const isFirstChatTurn = chatHistory.length === 0;
   const prevRouteWasIncomplete = lastFromCodes.length === 0 || lastToCodes.length === 0;
+  const clock = getIstClockContext();
 
   turnSearchCache = { directSearch: null, connectingSearch: null };
 
-  // Pre-fetch any 5-digit train schedule concurrently while Gemini is thinking
   if (rawPromptText) {
     warmTrainSchedulesInBackground(rawPromptText);
+  }
+
+  // 1. 0ms Local Intent Parse + Parallel Speculative RailRadar Prefetch
+  const localIntent =
+    !isVoice && !hasImage && rawPromptText
+      ? parseLocalRailwayIntent(rawPromptText, clock)
+      : {
+          fromCodes: [],
+          toCodes: [],
+          isoDate: '',
+          relativeTag: '',
+          explicitQuota: '',
+          explicitClass: '',
+          hasTrainNo: false,
+          wantsConnecting: false,
+          isPureTimingQuestion: false
+        };
+
+  let specFrom = localIntent.fromCodes;
+  let specTo = localIntent.toCodes;
+  if (specFrom.length === 0 && !isFirstChatTurn && lastFromCodes.length > 0 && specTo.length > 0) {
+    specFrom = lastFromCodes;
+  }
+  if (specTo.length === 0 && !isFirstChatTurn && lastToCodes.length > 0 && specFrom.length > 0) {
+    specTo = lastToCodes;
+  }
+
+  const currentFormBefore = readFormAsPlan();
+  const specIsoDate =
+    localIntent.isoDate ||
+    (localIntent.explicitQuota === 'TATKAL' || localIntent.explicitQuota === 'PREMIUM TATKAL'
+      ? !isFirstChatTurn && currentFormBefore.travelDate
+        ? anyDateToIso(currentFormBefore.travelDate)
+        : clock.tomorrowIso
+      : !isFirstChatTurn && currentFormBefore.travelDate
+      ? anyDateToIso(currentFormBefore.travelDate)
+      : '');
+
+  let speculativeRailPromise = null;
+  let speculativeKey = '';
+  if (
+    specFrom.length > 0 &&
+    specTo.length > 0 &&
+    !localIntent.hasTrainNo &&
+    !localIntent.wantsConnecting &&
+    !localIntent.isPureTimingQuestion
+  ) {
+    speculativeKey = `${[...specFrom].sort().join(',')}|${[...specTo].sort().join(',')}|${specIsoDate || 'ANY'}`;
+    speculativeRailPromise = fetchSortedTrains(specFrom, specTo, specIsoDate).catch(() => null);
   }
 
   const activeTools = selectToolsForTurn(rawPromptText, hasImage, isVoice);
   const hasMedia = Boolean(isVoice || hasImage);
 
   const userBubble = addChatBubble('user', displayMsg);
-  showThinkingBubble(isVoice ? '🎤 Transcribing & planning...' : '✨ Thinking...');
+  showThinkingBubble(
+    isVoice
+      ? '🎤 Transcribing & planning...'
+      : speculativeRailPromise
+      ? '⚡ Checking trains & windows in parallel...'
+      : '✨ Thinking...'
+  );
 
   const nextContents = [...chatHistory.slice(-6), { role: 'user', parts: userParts }];
-  const myAnalysisSeq = ++activeAnalysisSeq;
+  ++activeAnalysisSeq;
 
   aiSendBtn.disabled = true;
   aiMicBtn.disabled = true;
@@ -3559,8 +4080,8 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
       if (salvaged) {
         try {
           const strictRaw = await callGeminiWithFallback(geminiKey, nextContents, null, true, {
-            maxOutputTokens: 700,
-            timeoutMs: 7000
+            maxOutputTokens: 680,
+            timeoutMs: 6500
           });
           parsed = extractJsonObject(strictRaw);
         } catch (_) {}
@@ -3590,6 +4111,7 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
     }
 
     let effectiveUserText = displayMsg;
+    let activeLocalIntent = localIntent;
     if (isVoice) {
       const spoken = String(parsed.transcript || '').trim();
       const label = spoken ? `🎤 "${spoken}"` : '🎤 Voice request';
@@ -3599,32 +4121,35 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
         promptHistory.push(spoken);
         promptNavIndex = promptHistory.length;
         effectiveUserText = spoken;
+        activeLocalIntent = parseLocalRailwayIntent(spoken, clock);
       }
     }
 
-    const historySnapshot = buildCompactHistorySnapshot(parsed, toolTraces);
-    chatHistory.push({ role: 'user', parts: [{ text: effectiveUserText }] });
-    chatHistory.push({ role: 'model', parts: [{ text: JSON.stringify(historySnapshot) }] });
-
-    const advisor = extractAdvisorFromParsed(parsed);
-    const updates = parsed.planUpdates || {};
-    let fromCodes = sanitizeCodeList(parsed.fromStationCodes, updates.fromStation);
-    let toCodes = sanitizeCodeList(parsed.toStationCodes, updates.toStation);
+    const baseAdvisor = extractAdvisorFromParsed(parsed);
+    const rawUpdates = parsed.planUpdates || {};
+    let fromCodes = sanitizeCodeList(parsed.fromStationCodes, rawUpdates.fromStation);
+    let toCodes = sanitizeCodeList(parsed.toStationCodes, rawUpdates.toStation);
     const suggestedHubs = sanitizeCodeList(parsed.suggestedHubs);
-    const wantConnecting = Boolean(parsed.wantConnecting);
+    const wantConnecting = Boolean(parsed.wantConnecting || activeLocalIntent.wantsConnecting);
 
     if (fromCodes.length === 0 && turnSearchCache.directSearch) {
       fromCodes = turnSearchCache.directSearch.fromCodes;
+    } else if (fromCodes.length === 0 && activeLocalIntent.fromCodes.length > 0) {
+      fromCodes = activeLocalIntent.fromCodes;
     }
+
     if (toCodes.length === 0 && turnSearchCache.directSearch) {
       toCodes = turnSearchCache.directSearch.toCodes;
+    } else if (toCodes.length === 0 && activeLocalIntent.toCodes.length > 0) {
+      toCodes = activeLocalIntent.toCodes;
     }
 
     const hasAnyRouteOrDateInput =
       fromCodes.length > 0 ||
       toCodes.length > 0 ||
-      Boolean(updates.travelDate && String(updates.travelDate).trim()) ||
-      Boolean(updates.trainNumber && String(updates.trainNumber).trim());
+      Boolean(rawUpdates.travelDate && String(rawUpdates.travelDate).trim()) ||
+      Boolean(activeLocalIntent.isoDate) ||
+      Boolean(rawUpdates.trainNumber && String(rawUpdates.trainNumber).trim());
 
     const treatAsNewTrip =
       (isFirstChatTurn && hasAnyRouteOrDateInput) ||
@@ -3635,10 +4160,25 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
       lastToCodes = [];
     }
 
+    // Enforce deterministic Quota (Tatkal / Option B Tomorrow), Date & ARP Mode rules
+    const enforcedUpdates = enforceDeterministicAgentRules(
+      rawUpdates,
+      activeLocalIntent,
+      treatAsNewTrip,
+      isFirstChatTurn
+    );
+    parsed.planUpdates = enforcedUpdates;
+
+    const historySnapshot = buildCompactHistorySnapshot(parsed, toolTraces);
+    chatHistory.push({ role: 'user', parts: [{ text: effectiveUserText }] });
+    chatHistory.push({ role: 'model', parts: [{ text: JSON.stringify(historySnapshot) }] });
+
     let latestPlan = readFormAsPlan();
-    if (parsed.applyToForm !== false) {
+    const shouldApplyForm =
+      parsed.applyToForm !== false || Boolean(activeLocalIntent.explicitQuota || activeLocalIntent.isoDate);
+    if (shouldApplyForm && !activeLocalIntent.isPureTimingQuestion) {
       latestPlan = mergeAndApplyAiUpdates(
-        updates,
+        enforcedUpdates,
         fromCodes,
         toCodes,
         Boolean(parsed.searchTrains),
@@ -3692,7 +4232,7 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
         addChatBubble(
           'bot',
           `${parsed.reply || 'Updated details on the right.'}\n\nNote: ${connRes.error}`,
-          advisor || toolTraces.length > 0 ? { advisor, toolTraces } : null
+          baseAdvisor || toolTraces.length > 0 ? { advisor: baseAdvisor, toolTraces } : null
         );
         return;
       }
@@ -3700,7 +4240,7 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
         addChatBubble(
           'bot',
           `${parsed.reply || ''} Checked hubs [${connRes.hubsChecked.join(', ')}] for ${fromCodes[0]} → ${toCodes[0]} on ${latestPlan.travelDate}, with no 90m–6h transfers found.`,
-          advisor || toolTraces.length > 0 ? { advisor, toolTraces } : null
+          baseAdvisor || toolTraces.length > 0 ? { advisor: baseAdvisor, toolTraces } : null
         );
         return;
       }
@@ -3712,7 +4252,7 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
           connections: connRes.connections,
           hubsChecked: connRes.hubsChecked,
           requestedClass: sessionRequestedClass,
-          advisor,
+          advisor: baseAdvisor,
           toolTraces
         }
       );
@@ -3730,15 +4270,30 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
     const shouldFetchTrains =
       fromCodes.length > 0 &&
       toCodes.length > 0 &&
+      !activeLocalIntent.isPureTimingQuestion &&
       (Boolean(parsed.searchTrains) ||
         completedPendingRoute ||
+        Boolean(
+          (activeLocalIntent.fromCodes.length > 0 || activeLocalIntent.explicitQuota || activeLocalIntent.isoDate) &&
+            !enforcedUpdates.trainNumber &&
+            !latestPlan.trainNumber
+        ) ||
         Boolean(turnSearchCache.directSearch && !latestPlan.trainNumber));
 
     if (!shouldFetchTrains) {
+      const noSearchAdvisor = buildProactiveAgentBriefing(
+        effectiveUserText,
+        latestPlan,
+        isoDate,
+        sessionRequestedClass,
+        [],
+        baseAdvisor,
+        activeLocalIntent
+      );
       addChatBubble(
         'bot',
         parsed.reply || 'Updated your trip details.',
-        advisor || toolTraces.length > 0 ? { advisor, toolTraces } : null
+        noSearchAdvisor || toolTraces.length > 0 ? { advisor: noSearchAdvisor, toolTraces } : null
       );
       showToast('Processed request!');
       return;
@@ -3748,17 +4303,26 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
     updateThinkingBubble('🚄 Loading live direct trains...');
 
     try {
-      const rr =
-        turnSearchCache.directSearch && turnSearchCache.directSearch.rr && turnSearchCache.directSearch.rr.ok
-          ? turnSearchCache.directSearch.rr
-          : await fetchSortedTrains(fromCodes, toCodes, isoDate);
+      const normFrom = prioritizePrimaryTerminals(sanitizeCodeList(fromCodes));
+      const normTo = prioritizePrimaryTerminals(sanitizeCodeList(toCodes));
+      const finalKey = `${[...normFrom].sort().join(',')}|${[...normTo].sort().join(',')}|${isoDate || 'ANY'}`;
+
+      let rr = null;
+      if (turnSearchCache.directSearch && turnSearchCache.directSearch.rr && turnSearchCache.directSearch.rr.ok) {
+        rr = turnSearchCache.directSearch.rr;
+      } else if (speculativeRailPromise && speculativeKey === finalKey) {
+        rr = await speculativeRailPromise;
+      }
+      if (!rr) {
+        rr = await fetchSortedTrains(normFrom, normTo, isoDate);
+      }
 
       if (!rr.ok) {
         if (rr.missingKey && IS_LOCAL_DEV) apiKeyPanel.classList.remove('hidden');
         addChatBubble(
           'bot',
           `${parsed.reply || 'Details filled on the right.'}\n\nNote: ${rr.error}`,
-          advisor || toolTraces.length > 0 ? { advisor, toolTraces } : null
+          baseAdvisor || toolTraces.length > 0 ? { advisor: baseAdvisor, toolTraces } : null
         );
         return;
       }
@@ -3767,7 +4331,7 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
         if (isoDate && !IS_LOCAL_DEV) {
           aiSendBtn.textContent = 'Checking 1-stop hubs...';
           updateThinkingBubble('🔀 No direct trains — checking 1-stop junctions...');
-          const connRes = await fetchConnectingJourneys(fromCodes[0], toCodes[0], isoDate, suggestedHubs);
+          const connRes = await fetchConnectingJourneys(normFrom[0], normTo[0], isoDate, suggestedHubs);
           if (connRes.ok && connRes.connections.length > 0) {
             addChatBubble(
               'bot',
@@ -3776,7 +4340,7 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
                 connections: connRes.connections,
                 hubsChecked: connRes.hubsChecked,
                 requestedClass: sessionRequestedClass,
-                advisor,
+                advisor: baseAdvisor,
                 toolTraces
               }
             );
@@ -3790,22 +4354,24 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
           `${parsed.reply || 'Details filled.'} Checked [${rr.checkedFromCodes.join(', ')}] → [${rr.checkedToCodes.join(', ')}]${
             latestPlan.travelDate ? ` on ${latestPlan.travelDate}` : ''
           }, and no direct or 1-stop connecting trains were returned.`,
-          advisor || toolTraces.length > 0 ? { advisor, toolTraces } : null
+          baseAdvisor || toolTraces.length > 0 ? { advisor: baseAdvisor, toolTraces } : null
         );
         return;
       }
 
-      const initialTopPick =
-        (advisor && advisor.topTrainNo) || pickBestTrainLocally(rr.trains, sessionRequestedClass);
-      const initialAdvisor =
-        advisor || initialTopPick
-          ? {
-              ...(advisor || {}),
-              topTrainNo: initialTopPick
-            }
-          : null;
+      const fullAdvisor = buildProactiveAgentBriefing(
+        effectiveUserText,
+        latestPlan,
+        isoDate,
+        sessionRequestedClass,
+        rr.trains,
+        baseAdvisor,
+        activeLocalIntent
+      );
 
-      const botBubble = addChatBubble(
+      attachSearchContextToLastModelTurn(summarizeTrainsForContext(rr.trains), fullAdvisor);
+
+      addChatBubble(
         'bot',
         parsed.reply || 'Details filled! Click Seats ↗, 🔔 Watch, or Select to load a train:',
         {
@@ -3815,23 +4381,12 @@ async function runGeminiAndHandleResponse(userParts, displayMsg, isVoice = false
           toCodes: rr.checkedToCodes,
           isoDate,
           suggestedHubs,
-          advisor: initialAdvisor,
+          advisor: fullAdvisor,
           toolTraces
         }
       );
       showToast(
         `Found ${rr.trains.length} train(s) across [${rr.checkedToCodes.join(', ')}] — click Seats ↗, 🔔, or Select!`
-      );
-
-      analyzeTrainsWithGemini(
-        geminiKey,
-        effectiveUserText,
-        latestPlan,
-        sessionRequestedClass,
-        rr.trains,
-        initialAdvisor,
-        botBubble,
-        myAnalysisSeq
       );
     } catch (rrErr) {
       addChatBubble('err', `Details filled on the right, but RailRadar train search failed: ${rrErr.message}`);
@@ -3965,6 +4520,7 @@ resetChatBtn.addEventListener('click', () => {
   lastFromCodes = [];
   lastToCodes = [];
   sessionRequestedClass = '';
+  sessionRequestedQuota = '';
   try {
     sessionStorage.removeItem(CHAT_SESSION_STORAGE);
   } catch (_) {}
