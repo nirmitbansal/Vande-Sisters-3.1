@@ -98,7 +98,7 @@ async function handleCdpClick(tabId, msg) {
       button: 'none',
       buttons: 0
     });
-    await sleep(randInt(5, 12));
+    await sleep(randInt(3, 8));
   }
 
   const moved = await sendCdp(tabId, 'Input.dispatchMouseEvent', {
@@ -122,7 +122,7 @@ async function handleCdpClick(tabId, msg) {
 
   if (holdMs > 0) await sleep(holdMs);
 
-  const released = await sendCdp(tabId, 'Input.dispatchMouseEvent', {
+  return sendCdp(tabId, 'Input.dispatchMouseEvent', {
     type: 'mouseReleased',
     x,
     y,
@@ -130,13 +130,13 @@ async function handleCdpClick(tabId, msg) {
     buttons: 0,
     clickCount: 1
   });
-  return released;
 }
 
 async function handleCdpKey(tabId, msg) {
   const key = msg.key || '';
   const code = msg.code || '';
   const keyCode = msg.keyCode || 0;
+  const holdMs = msg.fast ? randInt(1, 3) : randInt(8, 16);
 
   if (key === 'Enter') {
     const down = await sendCdp(tabId, 'Input.dispatchKeyEvent', {
@@ -149,7 +149,7 @@ async function handleCdpKey(tabId, msg) {
       nativeVirtualKeyCode: 13
     });
     if (!down) return false;
-    await sleep(randInt(12, 24));
+    await sleep(holdMs);
     return sendCdp(tabId, 'Input.dispatchKeyEvent', {
       type: 'keyUp',
       key: 'Enter',
@@ -167,7 +167,7 @@ async function handleCdpKey(tabId, msg) {
     nativeVirtualKeyCode: keyCode
   });
   if (!down) return false;
-  await sleep(randInt(12, 22));
+  await sleep(holdMs);
   return sendCdp(tabId, 'Input.dispatchKeyEvent', {
     type: 'keyUp',
     key,
@@ -177,7 +177,13 @@ async function handleCdpKey(tabId, msg) {
   });
 }
 
-async function handleCdpTypeText(tabId, text) {
+async function handleCdpInsertText(tabId, text) {
+  const str = String(text || '');
+  if (!str) return true;
+  return sendCdp(tabId, 'Input.insertText', { text: str });
+}
+
+async function handleCdpTypeText(tabId, text, fast = false) {
   const str = String(text || '');
   if (!str) return true;
 
@@ -207,7 +213,12 @@ async function handleCdpTypeText(tabId, text) {
     });
     if (!down) return false;
 
-    await sleep(randInt(12, 24));
+    if (fast) {
+      await sleep(1);
+    } else {
+      await sleep(randInt(6, 12));
+    }
+
     await sendCdp(tabId, 'Input.dispatchKeyEvent', {
       type: 'keyUp',
       key: ch,
@@ -215,7 +226,12 @@ async function handleCdpTypeText(tabId, text) {
       windowsVirtualKeyCode: vk,
       nativeVirtualKeyCode: vk
     });
-    await sleep(randInt(16, 34));
+
+    if (fast) {
+      await sleep(2);
+    } else {
+      await sleep(randInt(8, 16));
+    }
   }
   return true;
 }
@@ -272,7 +288,6 @@ async function handleBookingConfirmedAlert(ticket) {
       } catch (_) {}
     }
 
-    // Queue fallback so the web portal sends it automatically when open
     await chrome.storage.local.set({
       pendingBookingAlert: { ...ticket, dedupeKey }
     });
@@ -306,8 +321,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'CDP_INSERT_TEXT') {
+    handleCdpInsertText(tabId, msg.text).then((ok) => sendResponse({ ok }));
+    return true;
+  }
+
   if (msg.type === 'CDP_TYPE_TEXT') {
-    handleCdpTypeText(tabId, msg.text).then((ok) => sendResponse({ ok }));
+    handleCdpTypeText(tabId, msg.text, Boolean(msg.fast)).then((ok) => sendResponse({ ok }));
     return true;
   }
 
