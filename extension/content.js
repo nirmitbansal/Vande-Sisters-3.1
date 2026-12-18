@@ -62,8 +62,8 @@ let ipayQrModalFirstSeenAt = 0;
 
 let lastModifySearchTime = 0;
 let nextKeepAliveDelayMs = 5200;
-let nextRushClassDelayMs = 480;
-let rushOpenOffsetSec = 0.05 + Math.random() * 0.11;
+let nextRushClassDelayMs = 340;
+let rushOpenOffsetSec = 0.02 + Math.random() * 0.035;
 let rushSawPreOpen = false;
 let rushFinalHitDone = false;
 let rushCheckedClassAfterHit = false;
@@ -224,18 +224,28 @@ function log(msg, badgeText = null, badgeColor = '#137333') {
   if (badgeText) updateBadge(badgeText, badgeColor);
 }
 
+let sharedAudioCtx = null;
 function beep(count = 1, freq = 880) {
-  try {
-    const ctx = new AudioContext();
-    for (let i = 0; i < count; i++) {
-      const osc = ctx.createOscillator();
-      osc.frequency.value = freq;
-      osc.connect(ctx.destination);
-      const start = ctx.currentTime + i * 0.22;
-      osc.start(start);
-      osc.stop(start + 0.14);
-    }
-  } catch (_) {}
+  setTimeout(() => {
+    try {
+      if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        sharedAudioCtx = new Ctx();
+      }
+      if (sharedAudioCtx.state === 'suspended') {
+        sharedAudioCtx.resume().catch(() => {});
+      }
+      for (let i = 0; i < count; i++) {
+        const osc = sharedAudioCtx.createOscillator();
+        osc.frequency.value = freq;
+        osc.connect(sharedAudioCtx.destination);
+        const start = sharedAudioCtx.currentTime + i * 0.22;
+        osc.start(start);
+        osc.stop(start + 0.14);
+      }
+    } catch (_) {}
+  }, 0);
 }
 
 function isVisible(el) {
@@ -512,7 +522,7 @@ function setNativeValueOnly(input, value) {
   else input.value = value;
 }
 
-// One-shot bulk input filler (replaces per-character typing for non-Master-List Name & Age)
+// 0ms synchronous bulk input filler for Angular reactive inputs (non-Master-List Name & Age)
 async function fillInputInstant(input, text) {
   if (!input) return false;
   const str = String(text || '');
@@ -526,48 +536,39 @@ async function fillInputInstant(input, text) {
     return true;
   }
 
-  if ((input.value || '').length > 0) {
+  setNativeValueOnly(input, str);
+  input.dispatchEvent(
+    typeof InputEvent !== 'undefined'
+      ? new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: str })
+      : new Event('input', { bubbles: true })
+  );
+
+  if ((input.value || '') !== str) {
     if (input.select) {
       try { input.select(); } catch (_) {}
-    } else {
-      setNativeValueOnly(input, '');
-      input.dispatchEvent(
-        typeof InputEvent !== 'undefined'
-          ? new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'deleteContentBackward', data: null })
-          : new Event('input', { bubbles: true })
-      );
     }
-  }
-
-  const cdpInserted = await sendCdpMessage({ type: 'CDP_INSERT_TEXT', text: str });
-  if (!cdpInserted || (input.value || '') !== str) {
-    setNativeValueOnly(input, str);
-    input.dispatchEvent(
-      typeof InputEvent !== 'undefined'
-        ? new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: str })
-        : new Event('input', { bubbles: true })
-    );
+    const cdpInserted = await sendCdpMessage({ type: 'CDP_INSERT_TEXT', text: str });
+    if (!cdpInserted || (input.value || '') !== str) {
+      setNativeValueOnly(input, str);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
   }
 
   inputDispatchChangeAndBlur(input);
   return true;
 }
 
-// High-speed burst typer for PrimeNG <p-autocomplete> triggers (station codes & 3-char Master List prefix)
+// Unthrottled burst typer for PrimeNG <p-autocomplete> triggers (station codes & Master List prefix)
 async function typeTextForAutocomplete(input, text, appendOnly = false) {
   try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
 
   if (!appendOnly && (input.value || '').length > 0) {
-    if (input.select) input.select();
-    await sendCdpMessage({ type: 'CDP_KEY', key: 'Backspace', code: 'Backspace', keyCode: 8, fast: true });
-    if ((input.value || '').length > 0) {
-      setNativeValueOnly(input, '');
-      input.dispatchEvent(
-        typeof InputEvent !== 'undefined'
-          ? new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'deleteContentBackward', data: null })
-          : new Event('input', { bubbles: true })
-      );
-    }
+    setNativeValueOnly(input, '');
+    input.dispatchEvent(
+      typeof InputEvent !== 'undefined'
+        ? new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'deleteContentBackward', data: null })
+        : new Event('input', { bubbles: true })
+    );
   } else if (appendOnly && input.setSelectionRange) {
     const len = (input.value || '').length;
     try { input.setSelectionRange(len, len); } catch (_) {}
@@ -599,7 +600,6 @@ async function typeTextForAutocomplete(input, text, appendOnly = false) {
         : new Event('input', { bubbles: true })
     );
     input.dispatchEvent(new KeyboardEvent('keyup', keyOpts));
-    await sleep(1);
   }
 }
 
@@ -911,9 +911,9 @@ function rollKeepAliveIntervalMs(secsToOpen) {
 function rollPostOpenClassIntervalMs() {
   if (sawHighLoadRecently) {
     sawHighLoadRecently = false;
-    return randInt(880, 1180);
+    return randInt(820, 1080);
   }
-  return randInt(420, 680);
+  return randInt(300, 460);
 }
 
 function isLoggedIn() {
@@ -1610,7 +1610,7 @@ async function clickCalendarDay(popup, targetDay) {
     chosenTd.querySelector('span:not(.p-ink)') ||
     chosenTd;
 
-  await dispatchZeroScrollClick(clickTarget);
+  dispatchDirectDomOptionClick(clickTarget);
   return true;
 }
 
@@ -1685,8 +1685,6 @@ async function fillTravelDate(ddmmyyyy) {
   }
 
   if (!isSameInputDate(dateInput.value, target)) return false;
-
-  await sleep(fastDelay());
   return true;
 }
 
@@ -1714,10 +1712,7 @@ async function selectQuota(quotaName) {
   const labelEl = quotaWrap.querySelector('.ui-dropdown-label, .p-dropdown-label') || quotaWrap;
   if (normalize(labelEl.textContent) === target) return true;
 
-  const trigger = quotaWrap.querySelector('.ui-dropdown, .p-dropdown, [role="button"]') || quotaWrap;
-  await fastFillClick(trigger);
-
-  const option = await fastWaitForMatch(() => {
+  const findQuotaOpt = () => {
     const items = Array.from(
       document.querySelectorAll('li.ui-dropdown-item, li.p-dropdown-item, p-dropdownitem li, [role="option"]')
     ).filter(isVisible);
@@ -1725,11 +1720,23 @@ async function selectQuota(quotaName) {
       items.find((li) => normalize(li.textContent) === target) ||
       items.find((li) => normalize(li.textContent).includes(target))
     );
-  }, 1500, 6);
+  };
+
+  const trigger = quotaWrap.querySelector('.ui-dropdown, .p-dropdown, [role="button"]') || quotaWrap;
+  dispatchDirectDomOptionClick(trigger);
+  let option = await fastWaitForMatch(findQuotaOpt, 24, 3);
+  if (!option) {
+    await fastFillClick(trigger);
+    option = await fastWaitForMatch(findQuotaOpt, 1200, 4);
+  }
 
   if (option) {
-    await dispatchZeroScrollClick(option);
-    await fastWaitForMatch(() => (normalize(labelEl.textContent) === target ? true : null), 90, 6);
+    dispatchDirectDomOptionClick(option);
+    const doneFast = await fastWaitForMatch(() => (normalize(labelEl.textContent) === target ? true : null), 24, 3);
+    if (!doneFast && isVisible(option)) {
+      await dispatchZeroScrollClick(option);
+      await fastWaitForMatch(() => (normalize(labelEl.textContent) === target ? true : null), 70, 4);
+    }
     return true;
   }
   return false;
@@ -1921,6 +1928,13 @@ function findEnabledBookNowBtn(card) {
   );
 }
 
+function snapshotCardDateBoxes(card) {
+  if (!card) return '';
+  return findTrainDateBoxes(card)
+    .map((b) => getCleanText(b))
+    .join('|');
+}
+
 async function clickClassTab(card, travelClass, avoidJump = false) {
   const code = normalize(travelClass);
   const needle = `(${code})`;
@@ -1933,26 +1947,58 @@ async function clickClassTab(card, travelClass, avoidJump = false) {
     })
     .sort((a, b) => getCleanText(a).length - getCleanText(b).length);
 
-  if (tabs.length > 0) {
-    await humanClick(tabs[0], {
-      scrollMode: avoidJump ? 'ifNeeded' : 'comfortable',
-      holdMin: 8,
-      holdMax: 18,
-      skipApproachMove: true
-    });
-    return true;
+  if (tabs.length === 0) return false;
+
+  const primaryTab = tabs[0];
+  const beforeSnap = snapshotCardDateBoxes(card);
+  scrollIntoViewIfNeeded(primaryTab, avoidJump ? 0 : 20);
+
+  // 1. Instant 0ms synchronous DOM click on the class tab (and tight single-class parent tile if distinct)
+  dispatchDirectDomOptionClick(primaryTab);
+  const tabTile = primaryTab.closest('.pre-avl, li, td');
+  if (
+    tabTile &&
+    tabTile !== primaryTab &&
+    card.contains(tabTile) &&
+    getCleanText(tabTile).length < 44 &&
+    !isLoadingOverlayVisible() &&
+    snapshotCardDateBoxes(card) === beforeSnap
+  ) {
+    dispatchDirectDomOptionClick(tabTile);
   }
-  return false;
+
+  // 2. Micro-poll 18ms (3ms interval) to confirm XHR loader or date-box update started; fallback to trusted click only if inert
+  const reacted = await fastWaitForMatch(
+    () => (isLoadingOverlayVisible() || snapshotCardDateBoxes(card) !== beforeSnap ? true : null),
+    18,
+    3
+  );
+  if (!reacted && isVisible(primaryTab)) {
+    await fastFillClick(primaryTab);
+  }
+  return true;
 }
 
-async function waitForDateBoxAfterClassClick(card, targetDate, boxTimeoutMs = 420, abortAtSecFloat = null) {
-  await sleep(randInt(18, 30));
+async function waitForDateBoxAfterClassClick(
+  card,
+  targetDate,
+  boxTimeoutMs = 420,
+  abortAtSecFloat = null,
+  hadPreExistingBoxes = false
+) {
+  // Only pause 8ms for loader mount if stale date boxes from a prior class tab were already visible
+  if (hadPreExistingBoxes) {
+    await sleep(8);
+  }
 
   const spinStart = Date.now();
   while (isLoadingOverlayVisible() && Date.now() - spinStart < 4000) {
     if (abortAtSecFloat !== null && getDeviceTimeInfo().secFloat >= abortAtSecFloat) return null;
-    await sleep(10);
+    await sleep(3);
   }
+
+  const immediateBox = !isLoadingOverlayVisible() ? findMatchingDateBox(card, targetDate) : null;
+  if (immediateBox) return immediateBox;
 
   const boxStart = Date.now();
   while (Date.now() - boxStart < boxTimeoutMs) {
@@ -1961,28 +2007,68 @@ async function waitForDateBoxAfterClassClick(card, targetDate, boxTimeoutMs = 42
       const box = findMatchingDateBox(card, targetDate);
       if (box) return box;
     }
-    await sleep(10);
+    await sleep(3);
   }
 
   return findMatchingDateBox(card, targetDate);
 }
 
-async function trySelectBoxAndBookNow(card, matchedBox, targetDate, bookWaitMs = 500) {
+async function submitBookNowBtnInstant(bookBtn, useFallbackRealClick = false) {
+  if (!bookBtn) return false;
+  completedSteps.add('train-booked');
+  stageSubmitSawActivity = false;
+  trainBookedAt = Date.now();
+  sawRetryableSubmitError = false;
+  inFlightHoldUntil = Date.now() + 8000;
+  log('Clicking Book Now...', 'Submitted Book Now — Waiting for Passenger Page...');
+  scrollIntoViewIfNeeded(bookBtn, 12);
+  if (useFallbackRealClick) {
+    await fastFillClick(bookBtn);
+  } else {
+    dispatchDirectDomOptionClick(bookBtn);
+  }
+  return true;
+}
+
+async function trySelectBoxAndBookNow(card, matchedBox, targetDate, bookWaitMs = 420) {
   if (!matchedBox || !isDateBoxEnabled(matchedBox)) return false;
 
   lastDateBoxClickTime = Date.now();
-  await humanClick(matchedBox, { scrollMode: 'ifNeeded', holdMin: 1, holdMax: 3, skipApproachMove: true });
+  scrollIntoViewIfNeeded(matchedBox, 12);
+
+  // 1. Instant 0ms synchronous DOM click on the date box (plus inner leaf node if Angular bound (click) inside .pre-avl)
+  dispatchDirectDomOptionClick(matchedBox);
+  let bookBtn = findEnabledBookNowBtn(card);
+
+  if (!bookBtn) {
+    await Promise.resolve();
+    bookBtn = findEnabledBookNowBtn(card);
+  }
+
+  if (!bookBtn) {
+    const innerLeaf = Array.from(matchedBox.querySelectorAll('div, span, strong, p')).find(
+      (c) => isVisible(c) && getCleanText(c).length >= 4
+    );
+    if (innerLeaf) {
+      dispatchDirectDomOptionClick(innerLeaf);
+      await Promise.resolve();
+      bookBtn = findEnabledBookNowBtn(card);
+    }
+  }
+
+  // 2. Micro-poll 18ms (2ms interval); if Book Now still isn't enabled, fire hardware-trusted fastFillClick on matchedBox
+  if (!bookBtn) {
+    bookBtn = await fastWaitForMatch(() => findEnabledBookNowBtn(card), Math.min(18, bookWaitMs), 2);
+  }
+  if (!bookBtn && isVisible(matchedBox)) {
+    await fastFillClick(matchedBox);
+    bookBtn = await fastWaitForMatch(() => findEnabledBookNowBtn(card), Math.max(40, bookWaitMs - 18), 3);
+  }
+
   log(`Selected date box: ${getCleanText(matchedBox)}`, `Selected ${targetDate.variants[0].toUpperCase()}`);
 
-  const bookBtn = await fastWaitForMatch(() => findEnabledBookNowBtn(card), bookWaitMs, 4);
   if (bookBtn) {
-    completedSteps.add('train-booked');
-    trainBookedAt = Date.now();
-    sawRetryableSubmitError = false;
-    inFlightHoldUntil = Date.now() + 8000;
-    log('Clicking Book Now...', 'Submitted Book Now — Waiting for Passenger Page...');
-    await humanClick(bookBtn, { scrollMode: 'ifNeeded', holdMin: 1, holdMax: 3, skipApproachMove: true });
-    return true;
+    return submitBookNowBtnInstant(bookBtn, false);
   }
 
   return false;
@@ -1998,12 +2084,7 @@ async function handleTimedRushTrainList(plan, targetDate) {
   if (card && !needsClassRefresh) {
     const readyBookBtn = findEnabledBookNowBtn(card);
     if (readyBookBtn) {
-      completedSteps.add('train-booked');
-      trainBookedAt = Date.now();
-      sawRetryableSubmitError = false;
-      inFlightHoldUntil = Date.now() + 8000;
-      log('Clicking Book Now...', 'Submitted Book Now — Waiting for Passenger Page...');
-      await humanClick(readyBookBtn, { scrollMode: 'ifNeeded', holdMin: 1, holdMax: 3, skipApproachMove: true });
+      await submitBookNowBtnInstant(readyBookBtn, false);
       return;
     }
   }
@@ -2023,12 +2104,13 @@ async function handleTimedRushTrainList(plan, targetDate) {
     if (config.checkClassPreOpen && !rushCheckedClassAfterHit && secsToOpen > 3.0) {
       if (card) {
         rushCheckedClassAfterHit = true;
+        const hadBoxesBefore = findTrainDateBoxes(card).length > 0;
         if (await clickClassTab(card, activeClass, true)) {
           lastClassClickTime = Date.now();
           updateBadge(`Pre-open ${activeClass} (${clock.formatted})`, '#137333');
-          const preBox = await waitForDateBoxAfterClassClick(card, targetDate, 420, openTriggerSec);
+          const preBox = await waitForDateBoxAfterClassClick(card, targetDate, 380, openTriggerSec, hadBoxesBefore);
           if (preBox && isDateBoxEnabled(preBox)) {
-            if (await trySelectBoxAndBookNow(card, preBox, targetDate, 420)) return;
+            if (await trySelectBoxAndBookNow(card, preBox, targetDate, 380)) return;
           }
         }
         return;
@@ -2043,7 +2125,7 @@ async function handleTimedRushTrainList(plan, targetDate) {
           lastModifySearchTime = Date.now();
           nextKeepAliveDelayMs = rollKeepAliveIntervalMs(secsToOpen);
           rushCheckedClassAfterHit = false;
-          await humanClick(modifyBtn, { scrollMode: 'ifNeeded', holdMin: 16, holdMax: 32, skipApproachMove: true });
+          await humanClick(modifyBtn, { scrollMode: 'ifNeeded', holdMin: 10, holdMax: 20, skipApproachMove: true });
           updateBadge(`${config.label} Warmup (${clock.formatted})`, '#1a73e8');
         }
         return;
@@ -2066,15 +2148,23 @@ async function handleTimedRushTrainList(plan, targetDate) {
       lastModifySearchTime = Date.now();
       lastClassClickTime = 0;
       needsClassRefresh = true;
-      await humanClick(modifyBtn, { scrollMode: 'ifNeeded', holdMin: 10, holdMax: 22, skipApproachMove: true });
+      dispatchDirectDomOptionClick(modifyBtn);
       beep(1, 980);
       updateBadge(`OPENING HIT (${clock.formatted})!`, '#137333');
+      const loaderStarted = await fastWaitForMatch(
+        () => (isLoadingOverlayVisible() || isActionControlDisabledOrBusy(modifyBtn) ? true : null),
+        22,
+        3
+      );
+      if (!loaderStarted && isVisible(modifyBtn) && !isActionControlDisabledOrBusy(modifyBtn)) {
+        await fastFillClick(modifyBtn);
+      }
       return;
     }
     rushFinalHitDone = true;
   }
 
-  if (rushFinalHitDone && Date.now() - lastModifySearchTime < 120) return;
+  if (rushFinalHitDone && Date.now() - lastModifySearchTime < 25) return;
 
   if (!card) {
     updateBadge(`Finding Train ${plan.trainNumber}...`, '#1a73e8');
@@ -2085,12 +2175,13 @@ async function handleTimedRushTrainList(plan, targetDate) {
 
   if (!needsClassRefresh && matchedBox && isDateBoxEnabled(matchedBox)) {
     rushConsecutiveUnavailable = 0;
-    if (!(await trySelectBoxAndBookNow(card, matchedBox, targetDate, 500))) needsClassRefresh = true;
+    if (!(await trySelectBoxAndBookNow(card, matchedBox, targetDate, 420))) needsClassRefresh = true;
     return;
   }
 
   if (Date.now() - lastClassClickTime < nextRushClassDelayMs) return;
 
+  const hadBoxesBefore = findTrainDateBoxes(card).length > 0;
   const clickedClass = await clickClassTab(card, activeClass, true);
   if (!clickedClass) {
     if (canFallbackToBackupClass(plan)) {
@@ -2108,10 +2199,10 @@ async function handleTimedRushTrainList(plan, targetDate) {
   const classTag = triedBackupClass ? `Backup ${activeClass}` : activeClass;
   updateBadge(`Checking ${classTag} (#${rushClassAttempts})...`, '#137333');
 
-  matchedBox = await waitForDateBoxAfterClassClick(card, targetDate, 1400, null);
+  matchedBox = await waitForDateBoxAfterClassClick(card, targetDate, 1400, null, hadBoxesBefore);
   if (matchedBox && isDateBoxEnabled(matchedBox)) {
     rushConsecutiveUnavailable = 0;
-    if (!(await trySelectBoxAndBookNow(card, matchedBox, targetDate, 500))) needsClassRefresh = true;
+    if (!(await trySelectBoxAndBookNow(card, matchedBox, targetDate, 420))) needsClassRefresh = true;
     return;
   }
 
@@ -2243,38 +2334,35 @@ function canSafelyClickLabelForInput(label, input) {
 async function tickOtherPrefCheckbox(item) {
   if (isOtherPrefCheckboxChecked(item)) return true;
 
-  if (item.primeBox && isVisuallyRenderedBox(item.primeBox)) {
-    await fastFillClick(item.primeBox);
-    if (isOtherPrefCheckboxChecked(item)) return true;
-    await sleep(4);
-    if (isOtherPrefCheckboxChecked(item)) return true;
-
-    if (canSafelyClickLabelForInput(item.label, item.input)) {
-      await fastFillClick(item.label);
-      if (isOtherPrefCheckboxChecked(item)) return true;
-    }
-    if (item.pChk && isVisuallyRenderedBox(item.pChk)) {
-      await fastFillClick(item.pChk);
-    }
-    return isOtherPrefCheckboxChecked(item);
+  // 1. Sub-millisecond (0ms) synchronous DOM click path for Angular PrimeNG <p-checkbox> & native checkboxes
+  const syncTargets = [];
+  if (item.primeBox && isVisuallyRenderedBox(item.primeBox)) syncTargets.push(item.primeBox);
+  if (canSafelyClickLabelForInput(item.label, item.input)) syncTargets.push(item.label);
+  if (item.input && !syncTargets.includes(item.input)) syncTargets.push(item.input);
+  if (item.pChk && isVisuallyRenderedBox(item.pChk) && !syncTargets.includes(item.pChk)) syncTargets.push(item.pChk);
+  if (item.roleEl && isVisuallyRenderedBox(item.roleEl) && !syncTargets.includes(item.roleEl)) {
+    syncTargets.push(item.roleEl);
   }
 
-  if (item.input && isVisuallyRenderedBox(item.input)) {
-    await fastFillClick(item.input);
+  for (const target of syncTargets) {
+    if (target === item.input && typeof item.input.click === 'function') {
+      item.input.click();
+    } else {
+      dispatchDirectDomOptionClick(target);
+    }
+    if (isOtherPrefCheckboxChecked(item)) return true;
+    // Flush microtask queue (~0.01ms) before trying next target so OnPush PrimeNG checkboxes never double-toggle
+    await Promise.resolve();
+    if (isOtherPrefCheckboxChecked(item)) return true;
+  }
+
+  // 2. Trusted CDP click fallback only if synchronous DOM click was ignored
+  if (item.primeBox && isVisuallyRenderedBox(item.primeBox)) {
+    await fastFillClick(item.primeBox);
     if (isOtherPrefCheckboxChecked(item)) return true;
   }
   if (canSafelyClickLabelForInput(item.label, item.input)) {
     await fastFillClick(item.label);
-    if (isOtherPrefCheckboxChecked(item)) return true;
-  }
-  if (item.input && !item.input.checked) {
-    item.input.click();
-    if (isOtherPrefCheckboxChecked(item)) return true;
-  }
-
-  const wrapper = item.pChk || item.roleEl;
-  if (wrapper && isVisuallyRenderedBox(wrapper)) {
-    await fastFillClick(wrapper);
     if (isOtherPrefCheckboxChecked(item)) return true;
   }
 
@@ -2326,15 +2414,25 @@ async function applyFoodPreferenceOnPsgn(plan) {
   if (wantNoFood) {
     if (!isOtherPrefCheckboxChecked(foodItem)) {
       await tickOtherPrefCheckbox(foodItem);
-      await sleep(8);
+      await fastWaitForMatch(
+        () =>
+          document.querySelector('p-confirmdialog, p-dialog, .ui-dialog, .p-dialog, [role="dialog"], .modal.show')
+            ? true
+            : null,
+        30,
+        3
+      );
     }
     await confirmNoFoodDialogIfOpen();
     return true;
   }
 
   if (isOtherPrefCheckboxChecked(foodItem)) {
-    await fastFillClick(foodItem.anchorEl);
-    await sleep(4);
+    dispatchDirectDomOptionClick(foodItem.anchorEl);
+    await Promise.resolve();
+    if (isOtherPrefCheckboxChecked(foodItem)) {
+      await fastFillClick(foodItem.anchorEl);
+    }
   }
   return true;
 }
@@ -2456,34 +2554,44 @@ function findOtherPreferencesCheckboxes() {
 async function selectAllOtherPreferencesCheckboxes() {
   const sec = findOtherPreferencesSection();
   if (sec && sec.collapsedToggle && isVisible(sec.collapsedToggle)) {
-    await fastFillClick(sec.collapsedToggle);
-    await sleep(6);
+    dispatchDirectDomOptionClick(sec.collapsedToggle);
+    await Promise.resolve();
+    if (sec.collapsedToggle.getAttribute('aria-expanded') === 'false') {
+      await fastFillClick(sec.collapsedToggle);
+    }
   }
 
-  const initialBoxes = await fastWaitForMatch(() => {
-    const found = findOtherPreferencesCheckboxes();
-    return found.length > 0 ? found : null;
-  }, 90, 6);
+  let checkboxes = findOtherPreferencesCheckboxes();
+  if (checkboxes.length === 0) {
+    checkboxes =
+      (await fastWaitForMatch(() => {
+        const found = findOtherPreferencesCheckboxes();
+        return found.length > 0 ? found : null;
+      }, 60, 3)) || [];
+  }
 
-  if (!initialBoxes || initialBoxes.length === 0) return 0;
+  if (checkboxes.length === 0) {
+    await ensureConfirmBerthsOnlyChecked();
+    return 0;
+  }
 
-  for (let pass = 0; pass < 2; pass++) {
-    const checkboxes = findOtherPreferencesCheckboxes();
-    if (checkboxes.length === 0) break;
-
-    let clickedAny = false;
-    for (const item of checkboxes) {
-      if (isOtherPrefCheckboxChecked(item)) continue;
-      clickedAny = true;
+  for (const item of checkboxes) {
+    if (!isOtherPrefCheckboxChecked(item)) {
       await tickOtherPrefCheckbox(item);
     }
+  }
 
-    if (checkboxes.every(isOtherPrefCheckboxChecked) || !clickedAny) break;
-    await sleep(4);
+  // Second verification sweep only if any checkbox remained unchecked
+  if (!checkboxes.every(isOtherPrefCheckboxChecked)) {
+    for (const item of findOtherPreferencesCheckboxes()) {
+      if (!isOtherPrefCheckboxChecked(item)) {
+        await tickOtherPrefCheckbox(item);
+      }
+    }
   }
 
   await ensureConfirmBerthsOnlyChecked();
-  return findOtherPreferencesCheckboxes().filter(isOtherPrefCheckboxChecked).length;
+  return checkboxes.filter(isOtherPrefCheckboxChecked).length;
 }
 
 async function ensureConfirmBerthsOnlyChecked() {
@@ -2608,19 +2716,27 @@ async function selectReservationChoice(choiceText) {
   const labelEl = dd.querySelector('.ui-dropdown-label, .p-dropdown-label') || dd;
   if (matchesReservationChoiceText(getCleanText(labelEl), desired)) return true;
 
-  const trigger = dd.querySelector('.ui-dropdown, .p-dropdown, [role="button"]') || dd;
-  await fastFillClick(trigger);
-
-  const option = await fastWaitForMatch(() => {
+  const findResOpt = () => {
     const items = Array.from(
       document.querySelectorAll('li.ui-dropdown-item, li.p-dropdown-item, p-dropdownitem li, [role="option"]')
     ).filter(isVisible);
     return items.find((li) => matchesReservationChoiceText(getCleanText(li), desired)) || null;
-  }, 450, 6);
+  };
+
+  const trigger = dd.querySelector('.ui-dropdown, .p-dropdown, [role="button"]') || dd;
+  dispatchDirectDomOptionClick(trigger);
+  let option = await fastWaitForMatch(findResOpt, 24, 3);
+  if (!option) {
+    await fastFillClick(trigger);
+    option = await fastWaitForMatch(findResOpt, 320, 4);
+  }
 
   if (option) {
-    await dispatchZeroScrollClick(option);
-    await sleep(4);
+    dispatchDirectDomOptionClick(option);
+    await Promise.resolve();
+    if (!matchesReservationChoiceText(getCleanText(labelEl), desired) && isVisible(option)) {
+      await dispatchZeroScrollClick(option);
+    }
     return true;
   }
 
@@ -2731,22 +2847,32 @@ async function selectPaymentModeRadioOnPsgn(wantBhimUpi) {
   const opposite = wantBhimUpi ? cardsEntry : bhimEntry;
 
   if (target) {
-    if (target.isChecked() && (!opposite || !opposite.radio.checked)) return true;
+    const isTargetActive = () => target.isChecked() && (!opposite || !opposite.radio.checked);
+    if (isTargetActive()) return true;
 
     const clickCandidates = [
       target.primeBox,
       target.linkedLabel,
-      target.pRadio,
-      target.radio
+      target.radio,
+      target.pRadio
     ].filter((el) => el && isVisible(el));
 
+    // 1. Sub-millisecond (0ms) synchronous DOM click path on PrimeNG <p-radiobutton>
+    for (const el of clickCandidates) {
+      if (el === target.radio && typeof target.radio.click === 'function') {
+        target.radio.click();
+      } else {
+        dispatchDirectDomOptionClick(el);
+      }
+      if (isTargetActive()) return true;
+      await Promise.resolve();
+      if (isTargetActive()) return true;
+    }
+
+    // 2. Trusted CDP click fallback only if synchronous DOM click didn't activate the radio
     for (const el of clickCandidates) {
       await fastFillClick(el);
-      const ok = await fastWaitForMatch(
-        () => (target.isChecked() && (!opposite || !opposite.radio.checked) ? true : null),
-        95,
-        6
-      );
+      const ok = await fastWaitForMatch(() => (isTargetActive() ? true : null), 45, 3);
       if (ok) return true;
     }
 
@@ -2755,8 +2881,8 @@ async function selectPaymentModeRadioOnPsgn(wantBhimUpi) {
     if (opposite && opposite.radio) opposite.radio.checked = false;
     target.radio.dispatchEvent(new Event('input', { bubbles: true }));
     target.radio.dispatchEvent(new Event('change', { bubbles: true }));
-    await sleep(8);
-    if (target.isChecked() && (!opposite || !opposite.radio.checked)) return true;
+    await Promise.resolve();
+    if (isTargetActive()) return true;
   }
 
   // Fallback leaf-label locator (strictly rejects any container holding >1 radio or opposite option text)
@@ -2781,9 +2907,12 @@ async function selectPaymentModeRadioOnPsgn(wantBhimUpi) {
         (node) => node && node.querySelectorAll('input[type="radio"]').length === 1
       ) || leafEl;
     const box = singleRow.querySelector('.ui-radiobutton-box, .p-radiobutton-box, input[type="radio"]');
-    if (box && isVisible(box)) await fastFillClick(box);
-    else await fastFillClick(leafEl);
-    await sleep(12);
+    const targetNode = box && isVisible(box) ? box : leafEl;
+    dispatchDirectDomOptionClick(targetNode);
+    await Promise.resolve();
+    if (isExpectedPsgnPaymentModeActive(wantBhimUpi)) return true;
+    await fastFillClick(targetNode);
+    await sleep(6);
     if (isExpectedPsgnPaymentModeActive(wantBhimUpi)) return true;
   }
 
@@ -2815,8 +2944,12 @@ async function ensurePassengerRowsCount(targetCount) {
     if (currentCount >= targetCount) return true;
     const addBtn = findAddPassengerBtn();
     if (!addBtn) break;
-    await dispatchZeroScrollClick(addBtn);
-    const grew = await fastWaitForMatch(() => getPassengerNameInputs().length > currentCount, 300, 6);
+    dispatchDirectDomOptionClick(addBtn);
+    let grew = await fastWaitForMatch(() => getPassengerNameInputs().length > currentCount, 24, 2);
+    if (!grew) {
+      await dispatchZeroScrollClick(addBtn);
+      grew = await fastWaitForMatch(() => getPassengerNameInputs().length > currentCount, 260, 4);
+    }
     if (!grew) break;
   }
   return getPassengerNameInputs().length >= targetCount;
@@ -3118,8 +3251,8 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
   if (
     await fastWaitForMatch(
       () => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null),
-      320,
-      6
+      220,
+      3
     )
   ) {
     return true;
@@ -3143,8 +3276,8 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
   const populated = Boolean(
     await fastWaitForMatch(
       () => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null),
-      380,
-      6
+      280,
+      3
     )
   );
 
@@ -3159,7 +3292,7 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
 }
 
 async function waitMasterOptionAfterQuery(nameInput, rawName, waitMs, breakEarlyOnUnmatchedPanel = false) {
-  const firstBudget = Math.min(360, waitMs);
+  const firstBudget = Math.min(340, waitMs);
   const outcome = await fastWaitForMatch(() => {
     const match = findMasterListOption(nameInput, rawName);
     if (match) return { found: match };
@@ -3167,11 +3300,11 @@ async function waitMasterOptionAfterQuery(nameInput, rawName, waitMs, breakEarly
       return { panelOpenNoMatch: true };
     }
     return null;
-  }, firstBudget, 6);
+  }, firstBudget, 3);
 
   if (outcome && outcome.found) return outcome.found;
   if (outcome && outcome.panelOpenNoMatch) {
-    await sleep(25);
+    await sleep(8);
     return findMasterListOption(nameInput, rawName);
   }
 
@@ -3185,15 +3318,15 @@ async function waitMasterOptionAfterQuery(nameInput, rawName, waitMs, breakEarly
         return { panelOpenNoMatch: true };
       }
       return null;
-    }, waitMs - firstBudget, 6);
+    }, waitMs - firstBudget, 3);
 
     if (secondOutcome && secondOutcome.found) return secondOutcome.found;
     if (secondOutcome && secondOutcome.panelOpenNoMatch) {
-      await sleep(25);
+      await sleep(8);
       return findMasterListOption(nameInput, rawName);
     }
   } else if (hasAnyVisibleMasterOption(nameInput)) {
-    await sleep(25);
+    await sleep(8);
     return findMasterListOption(nameInput, rawName);
   }
 
@@ -3299,8 +3432,12 @@ async function fillSinglePassenger(rowIndex, passengerObj) {
   if (rowIndex > 0 && getPassengerNameInputs().length <= rowIndex) {
     const addBtn = findAddPassengerBtn();
     if (addBtn) {
-      await dispatchZeroScrollClick(addBtn);
-      await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 550, 6);
+      dispatchDirectDomOptionClick(addBtn);
+      const grewFast = await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 24, 2);
+      if (!grewFast) {
+        await dispatchZeroScrollClick(addBtn);
+        await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 450, 4);
+      }
     }
   }
 
@@ -4231,8 +4368,8 @@ function resetStageCounters() {
 
   lastModifySearchTime = 0;
   nextKeepAliveDelayMs = randInt(4650, 6150);
-  nextRushClassDelayMs = randInt(420, 680);
-  rushOpenOffsetSec = 0.05 + Math.random() * 0.11;
+  nextRushClassDelayMs = randInt(300, 460);
+  rushOpenOffsetSec = 0.02 + Math.random() * 0.035;
   rushSawPreOpen = false;
   rushFinalHitDone = false;
   rushCheckedClassAfterHit = false;
@@ -4374,10 +4511,21 @@ async function runEngine() {
         return;
       }
 
-      await sleep(8);
-      let searched = await clickByText(document, 'button', 'Search Trains');
-      if (!searched) searched = await clickByText(document, 'button[type="submit"]', 'Search');
-      if (!searched) searched = await clickByText(document, 'button.train_Search', 'Search');
+      const searchBtn =
+        Array.from(document.querySelectorAll('button.train_Search, button[type="submit"], button')).find(
+          (el) =>
+            isVisible(el) &&
+            !isActionControlDisabledOrBusy(el) &&
+            (getCleanText(el) === 'search trains' || getCleanText(el) === 'search')
+        ) || null;
+      let searched = false;
+      if (searchBtn) {
+        dispatchDirectDomOptionClick(searchBtn);
+        searched = true;
+      } else {
+        searched = await clickByText(document, 'button', 'Search Trains');
+        if (!searched) searched = await clickByText(document, 'button[type="submit"]', 'Search');
+      }
 
       if (searched) updateBadge('Searching Trains...', '#137333');
       else completedSteps.delete('search-submitted');
@@ -4388,12 +4536,21 @@ async function runEngine() {
     if (url.includes('/train-list')) {
       if (completedSteps.has('train-booked')) {
         const now = Date.now();
-        if (now < inFlightHoldUntil || hasDisabledVisibleButtonByText('Book Now')) {
-          if (hasDisabledVisibleButtonByText('Book Now')) trainBookedAt = now;
+        const bookDisabled = hasDisabledVisibleButtonByText('Book Now');
+        if (bookDisabled) {
+          stageSubmitSawActivity = true;
+          trainBookedAt = now;
+        }
+        const noBookSubmitStarted = !stageSubmitSawActivity && trainBookedAt > 0 && now - trainBookedAt > 1500;
+        if (!noBookSubmitStarted && (now < inFlightHoldUntil || bookDisabled)) {
           updateBadge('Waiting for IRCTC Passenger Page...', '#1a73e8');
           return;
         }
-        const bookHoldBudgetMs = sawRetryableSubmitError ? randInt(1600, 2200) : 22000;
+        const bookHoldBudgetMs = sawRetryableSubmitError
+          ? randInt(1450, 1950)
+          : !stageSubmitSawActivity
+          ? 1500
+          : 22000;
         if (trainBookedAt && now - trainBookedAt > bookHoldBudgetMs) {
           completedSteps.delete('train-booked');
           trainBookedAt = 0;
@@ -4426,12 +4583,7 @@ async function runEngine() {
 
       const readyBookBtn = !needsClassRefresh ? findEnabledBookNowBtn(card) : null;
       if (readyBookBtn) {
-        completedSteps.add('train-booked');
-        trainBookedAt = Date.now();
-        sawRetryableSubmitError = false;
-        inFlightHoldUntil = Date.now() + 8000;
-        updateBadge('Submitted Book Now — Waiting for Passenger Page...', '#137333');
-        await realClick(readyBookBtn);
+        await submitBookNowBtnInstant(readyBookBtn, false);
         return;
       }
 
@@ -4467,9 +4619,10 @@ async function runEngine() {
 
       if (!matchedBox || !isDateBoxEnabled(matchedBox) || needsClassRefresh) {
         const now = Date.now();
-        if (now - lastClassClickTime < randInt(980, 1280)) return;
+        if (now - lastClassClickTime < randInt(520, 680)) return;
 
         await dismissVisibleErrorToasts();
+        const hadBoxesBefore = findTrainDateBoxes(card).length > 0;
 
         const clicked = await clickClassTab(card, activeClass);
         if (!clicked) {
@@ -4486,7 +4639,7 @@ async function runEngine() {
         const labelPrefix = triedBackupClass ? `backup ${activeClass}` : activeClass;
         updateBadge(`Checking ${plan.trainNumber} (${labelPrefix})...`, '#137333');
 
-        await sleep(randInt(35, 65));
+        if (hadBoxesBefore) await sleep(8);
 
         const outcome = await fastWaitForMatch(() => {
           if (isLoadingOverlayVisible()) return null;
@@ -4501,7 +4654,7 @@ async function runEngine() {
           const inlineUnavail = getCardInlineUnavailableReason(card);
           if (inlineUnavail) return { type: 'unavailable', label: inlineUnavail };
           return null;
-        }, 2500, 12);
+        }, 2500, 3);
 
         if (outcome && outcome.type === 'outside_arp') {
           await pauseForJourneyCheck(plan, 'outside_arp', outcome.label);
@@ -4649,8 +4802,8 @@ async function runEngine() {
           stageSubmitSawActivity = true;
           lastContinueClickTime = now;
         }
-        // If 2.0s elapsed with ZERO spinner, ZERO disabled state, and ZERO toast, the click never triggered a submit — allow clean retry
-        const noSubmitStarted = !stageSubmitSawActivity && now - lastContinueClickTime > 2000;
+        // If 1.5s elapsed with ZERO spinner, ZERO disabled state, and ZERO toast, the click never triggered a submit — allow clean retry
+        const noSubmitStarted = !stageSubmitSawActivity && now - lastContinueClickTime > 1500;
         if (!noSubmitStarted && (now < inFlightHoldUntil || btnDisabled)) {
           updateBadge('Waiting for IRCTC Review Page (Single Request Active)...', '#1a73e8');
           return;
@@ -4658,9 +4811,9 @@ async function runEngine() {
       }
 
       const psgnRetryWaitMs = sawRetryableSubmitError
-        ? randInt(1650, 2250)
+        ? randInt(1450, 1950)
         : !stageSubmitSawActivity
-        ? 2000
+        ? 1500
         : randInt(28000, 32000);
       if ((lastContinueClickTime === 0 || now - lastContinueClickTime > psgnRetryWaitMs) && continueRetries < 3) {
         await ensureConfirmBerthsOnlyChecked();
@@ -4679,23 +4832,29 @@ async function runEngine() {
           }
         }
 
+        const psgnContBtn =
+          Array.from(document.querySelectorAll('button, input[type="submit"]')).find((el) => {
+            if (!isVisible(el) || isActionControlDisabledOrBusy(el)) return false;
+            const t = normalize(el.value || getCleanText(el));
+            return t === 'continue';
+          }) || null;
+
+        if (!psgnContBtn) return;
+
         // Lock single-flight timer BEFORE dispatching click so overlapping events can never double-submit
-        const prevClickTs = lastContinueClickTime;
-        const prevHoldTs = inFlightHoldUntil;
         stageSubmitSawActivity = false;
         lastContinueClickTime = Date.now();
         inFlightHoldUntil = lastContinueClickTime + 14000;
 
-        let clickedCont = await clickByText(document, 'button', 'Continue', true);
-        if (!clickedCont) clickedCont = await clickByText(document, 'button', 'Continue');
-        if (clickedCont) {
-          sawRetryableSubmitError = false;
-          continueRetries++;
-          updateBadge('Submitted — Waiting for IRCTC Review Page...', '#137333');
+        scrollIntoViewIfNeeded(psgnContBtn, 16);
+        if (continueRetries === 0) {
+          dispatchDirectDomOptionClick(psgnContBtn);
         } else {
-          lastContinueClickTime = prevClickTs;
-          inFlightHoldUntil = prevHoldTs;
+          await realClick(psgnContBtn);
         }
+        sawRetryableSubmitError = false;
+        continueRetries++;
+        updateBadge('Submitted — Waiting for IRCTC Review Page...', '#137333');
       }
       return;
     }
@@ -5110,6 +5269,7 @@ async function runEngine() {
 
 function isFastCheckoutStageUrl(u) {
   return (
+    u.includes('/train-list') ||
     u.includes('/psgninput') ||
     u.includes('/reviewBooking') ||
     u.includes('/bkgPaymentOptions') ||

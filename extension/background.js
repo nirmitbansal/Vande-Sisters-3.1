@@ -150,7 +150,7 @@ async function handleCdpKey(tabId, msg) {
       nativeVirtualKeyCode: 13
     });
     if (!down) return false;
-    await sleep(fast ? randInt(2, 5) : randInt(12, 24));
+    if (!fast) await sleep(randInt(12, 24));
     return sendCdp(tabId, 'Input.dispatchKeyEvent', {
       type: 'keyUp',
       key: 'Enter',
@@ -168,7 +168,7 @@ async function handleCdpKey(tabId, msg) {
     nativeVirtualKeyCode: keyCode
   });
   if (!down) return false;
-  await sleep(fast ? randInt(2, 5) : randInt(12, 22));
+  if (!fast) await sleep(randInt(12, 22));
   return sendCdp(tabId, 'Input.dispatchKeyEvent', {
     type: 'keyUp',
     key,
@@ -214,7 +214,7 @@ async function handleCdpTypeText(tabId, text, fast = true) {
     });
     if (!down) return false;
 
-    await sleep(fast ? randInt(1, 3) : randInt(12, 24));
+    if (!fast) await sleep(randInt(12, 24));
     await sendCdp(tabId, 'Input.dispatchKeyEvent', {
       type: 'keyUp',
       key: ch,
@@ -222,7 +222,7 @@ async function handleCdpTypeText(tabId, text, fast = true) {
       windowsVirtualKeyCode: vk,
       nativeVirtualKeyCode: vk
     });
-    await sleep(fast ? randInt(2, 4) : randInt(16, 34));
+    if (!fast) await sleep(randInt(16, 34));
   }
   return true;
 }
