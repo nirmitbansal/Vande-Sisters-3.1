@@ -132,16 +132,73 @@ const randFloat = (min, max) => min + Math.random() * (max - min);
 const fastDelay = () => randInt(3, 6);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// --- Browser-Level Trusted Input Bridge (via background.js chrome.debugger) ---
+// --- Browser-Level Trusted Input Bridge + Human-Override Preemption Tracker ---
+let activeAgentCdpCount = 0;
+let agentCdpDispatchUntil = 0;
+let system2InFlight = false;
+let system2AbortSeq = 0;
+let lastHumanManualActionAt = 0;
+let lastSystem2CallAt = 0;
+let system2StageAttempts = 0;
+let ipayPageEnteredAt = 0;
+const system2ClickedSignatures = new Set();
+
+function isTrustedHumanManualEvent(ev) {
+  if (!ev || !ev.isTrusted) return false;
+  return activeAgentCdpCount === 0 && Date.now() > agentCdpDispatchUntil;
+}
+
+function abortSystem2OnHumanAction() {
+  lastHumanManualActionAt = Date.now();
+  system2AbortSeq++;
+  if (system2InFlight) {
+    try {
+      chrome.runtime.sendMessage({ type: 'SYSTEM2_ABORT' });
+    } catch (_) {}
+  }
+}
+
 function sendCdpMessage(payload) {
+  const isInputDispatch =
+    payload &&
+    (payload.type === 'CDP_CLICK' ||
+      payload.type === 'CDP_KEY' ||
+      payload.type === 'CDP_INSERT_TEXT' ||
+      payload.type === 'CDP_TYPE_TEXT');
+
+  if (isInputDispatch) {
+    activeAgentCdpCount++;
+    agentCdpDispatchUntil = Date.now() + 220;
+  }
+
+  return new Promise((resolve) => {
+    const finish = (ok) => {
+      if (isInputDispatch) {
+        activeAgentCdpCount = Math.max(0, activeAgentCdpCount - 1);
+        agentCdpDispatchUntil = Date.now() + 140;
+      }
+      resolve(ok);
+    };
+    try {
+      chrome.runtime.sendMessage(payload, (resp) => {
+        if (chrome.runtime.lastError || !resp || !resp.ok) finish(false);
+        else finish(true);
+      });
+    } catch (_) {
+      finish(false);
+    }
+  });
+}
+
+function sendRuntimeMessageAsync(payload) {
   return new Promise((resolve) => {
     try {
       chrome.runtime.sendMessage(payload, (resp) => {
-        if (chrome.runtime.lastError || !resp || !resp.ok) resolve(false);
-        else resolve(true);
+        if (chrome.runtime.lastError) resolve(null);
+        else resolve(resp || null);
       });
     } catch (_) {
-      resolve(false);
+      resolve(null);
     }
   });
 }
@@ -756,8 +813,10 @@ function extendAllSubmitTimersForInFlight(holdMs = 16000) {
 }
 
 async function inspectAndHandleIrctcToasts() {
-  const onTrainListSearching =
-    window.location.href.includes('/train-list') && !completedSteps.has('train-booked');
+  const u = window.location.href;
+  const onTrainListSearching = u.includes('/train-list') && !completedSteps.has('train-booked');
+  const onPaymentOptionsSubmitting =
+    u.includes('/bkgPaymentOptions') && completedSteps.has('payment-triggered');
 
   const banners = Array.from(
     document.querySelectorAll(
@@ -780,6 +839,11 @@ async function inspectAndHandleIrctcToasts() {
       }
       extendAllSubmitTimersForInFlight(17000);
       return 'under_process';
+    }
+
+    // Let Stage 6 inspect & cascade across payment gateway tiers on /bkgPaymentOptions
+    if (onPaymentOptionsSubmitting) {
+      continue;
     }
 
     if (isRetryableServerFailureText(txt)) {
@@ -1140,6 +1204,217 @@ function isWithinPeakOpeningRushWindow() {
   return inArp8Am || inTatkal10Am || inTatkal11Am;
 }
 
+const SYSTEM2_FORBIDDEN_CLICK_RE =
+  /\b(cancel|back|logout|sign\s*out|abort|decline|delete|remove|reset|clear|home|modify\s*search)\b/i;
+
+function hasHumanRequiredInputVisible() {
+  const sensitiveInputs = Array.from(
+    document.querySelectorAll(
+      'input[formcontrolname*="captcha" i], app-captcha input:not([type="hidden"]), .captcha_div input[type="text"], input[id*="captcha" i], input[placeholder*="Captcha" i], input[name*="captcha" i], input[type="password"], input[placeholder*="OTP" i], input[id*="otp" i], input[placeholder*="CVV" i], input[placeholder*="PIN" i]'
+    )
+  ).filter(isVisible);
+  return sensitiveInputs.length > 0;
+}
+
+function buildCompactPlanForSystem2(plan) {
+  if (!plan) return {};
+  return {
+    mode: plan.mode || 'NORMAL',
+    quota: plan.quota || 'GENERAL',
+    fromStation: plan.fromStation || '',
+    toStation: plan.toStation || '',
+    travelDate: plan.travelDate || '',
+    trainNumber: plan.trainNumber || '',
+    travelClass: getActiveTravelClass(plan) || plan.travelClass || '',
+    paymentMethod: getNormalizedPaymentMethod(plan),
+    netbankingBank: plan.netbankingBank || '',
+    foodPreference: getNormalizedFoodPreference(plan),
+    passengersCount: Array.isArray(plan.passengers) ? plan.passengers.length : 0
+  };
+}
+
+function isSystem2CandidateSafe(el, txt, contextText) {
+  if (!el || !isVisible(el) || isActionControlDisabledOrBusy(el)) return false;
+  if (el.closest('header, app-header, nav, .h_container')) return false;
+  const clean = normalize(txt);
+  if (!clean) return false;
+  if (SYSTEM2_FORBIDDEN_CLICK_RE.test(clean)) return false;
+
+  // Hard Prefrontal Veto: NEVER allow Yes/OK/Proceed/Continue on any berth-unmet or Waiting List prompt!
+  if (isSeatUnavailablePromptText(contextText) && /\b(yes|ok|proceed|continue|confirm|book)\b/i.test(clean)) {
+    return false;
+  }
+  return true;
+}
+
+function collectSystem2Candidates(scopeRoot = document) {
+  const root = scopeRoot && scopeRoot.querySelectorAll ? scopeRoot : document;
+  const rawNodes = Array.from(
+    root.querySelectorAll(
+      'button, a, input[type="submit"], input[type="button"], input[type="radio"], [role="button"], [role="tab"], [role="radio"], label, li, .bank-type, .pre-avl, div, span'
+    )
+  );
+
+  const candidates = [];
+  const elById = new Map();
+  const seenSignatures = new Set();
+
+  for (const el of rawNodes) {
+    if (!isVisible(el) || isActionControlDisabledOrBusy(el)) continue;
+    if (el.closest('header, app-header, nav, .h_container')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 22 || r.height < 14 || r.width > 1220 || r.height > 270) continue;
+    if (r.bottom < 0 || r.top > (window.innerHeight || 900) + 40) continue;
+
+    const tag = (el.tagName || '').toLowerCase();
+    const role = el.getAttribute('role') || '';
+    const st = window.getComputedStyle(el);
+    const isNativeAction =
+      tag === 'button' ||
+      tag === 'a' ||
+      tag === 'label' ||
+      (tag === 'input' && /^(submit|button|radio)$/i.test(el.type || '')) ||
+      role === 'button' ||
+      role === 'tab' ||
+      role === 'radio';
+    const looksClickableCard =
+      st.cursor === 'pointer' ||
+      (parseFloat(st.borderTopWidth) >= 0.5 && r.width >= 95 && r.height >= 28 && r.height <= 230);
+
+    if (!isNativeAction && !looksClickableCard) continue;
+
+    // Skip huge wrapper containers holding multiple distinct buttons
+    if ((tag === 'div' || tag === 'li') && el.querySelectorAll('button, input[type="radio"]').length > 2) {
+      continue;
+    }
+
+    const txt = normalize(el.value || el.getAttribute('aria-label') || getCleanText(el));
+    if (!txt || txt.length > 220) continue;
+    if (SYSTEM2_FORBIDDEN_CLICK_RE.test(txt)) continue;
+
+    const dedupeSig = `${txt.slice(0, 72)}|${Math.round(r.top / 16)}`;
+    if (seenSignatures.has(dedupeSig)) continue;
+    seenSignatures.add(dedupeSig);
+
+    const id = candidates.length;
+    elById.set(id, el);
+    candidates.push({
+      id,
+      tag,
+      role: role || undefined,
+      text: txt.slice(0, 140),
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      w: Math.round(r.width),
+      h: Math.round(r.height)
+    });
+
+    if (candidates.length >= 32) break;
+  }
+
+  return { candidates, elById };
+}
+
+async function trySystem2VisionSelfHeal({ stage, stuckReason, goal, scopeRoot = document }) {
+  const now = Date.now();
+  // Never run System 2 if user just clicked manually, or if cooldown / attempt cap is active
+  if (!state.armed || system2InFlight || system2StageAttempts >= 3) return false;
+  if (now - lastSystem2CallAt < 2400 || now - lastHumanManualActionAt < 2000) return false;
+  if (isLoadingOverlayVisible() || hasHumanRequiredInputVisible()) return false;
+
+  const pageBodyText = normalize((document.body && document.body.innerText) || '');
+  const scopeText = scopeRoot !== document ? getCleanText(scopeRoot) : '';
+  const combinedContext = `${scopeText} ${pageBodyText.slice(0, 600)}`.trim();
+  if (isSeatUnavailablePromptText(combinedContext)) return false;
+
+  const { candidates, elById } = collectSystem2Candidates(scopeRoot);
+  if (candidates.length === 0) return false;
+
+  const callSeq = system2AbortSeq;
+  const startUrl = window.location.href;
+  const scopeWasDialog = scopeRoot !== document;
+
+  system2InFlight = true;
+  lastSystem2CallAt = now;
+  system2StageAttempts++;
+  updateBadge('🧠 AI Vision Self-Healing... (or click manually)', '#7c3aed');
+
+  try {
+    const resp = await sendRuntimeMessageAsync({
+      type: 'SYSTEM2_VISION_HEAL',
+      payload: {
+        stage,
+        url: startUrl,
+        stuckReason,
+        goal,
+        planSummary: buildCompactPlanForSystem2(state.plan),
+        dialogText: scopeText.slice(0, 360),
+        pageExcerpt: pageBodyText.slice(0, 520),
+        candidates
+      }
+    });
+
+    // INSTANT HUMAN-OVERRIDE PREEMPTION:
+    // If the user clicked manually, disarmed, or the page/dialog already moved forward while Gemini was thinking,
+    // discard the AI click immediately so we NEVER double-click or conflict with the human!
+    if (
+      !state.armed ||
+      callSeq !== system2AbortSeq ||
+      Date.now() - lastHumanManualActionAt < 2200 ||
+      window.location.href !== startUrl ||
+      (scopeWasDialog && (!scopeRoot.isConnected || !isVisible(scopeRoot)))
+    ) {
+      if (callSeq !== system2AbortSeq || Date.now() - lastHumanManualActionAt < 2200) {
+        updateBadge('Manual click detected — Continuing...', '#137333');
+      }
+      return true;
+    }
+
+    if (!resp || !resp.ok || !resp.decision) return false;
+    const { action, targetId, confidence, reason } = resp.decision;
+    if (action === 'WAIT_LOADING') return true;
+    if (action !== 'CLICK' || confidence < 0.72) return false;
+
+    const targetEl = elById.get(targetId);
+    if (!targetEl || !targetEl.isConnected || !isVisible(targetEl)) return false;
+
+    const targetTxt = normalize(targetEl.value || targetEl.getAttribute('aria-label') || getCleanText(targetEl));
+    const clickSig = `${stage}|${targetEl.tagName}|${targetTxt.slice(0, 56)}`;
+    if (system2ClickedSignatures.has(clickSig)) return false;
+    if (!isSystem2CandidateSafe(targetEl, targetTxt, `${combinedContext} ${targetTxt}`)) return false;
+
+    // Final micro-check right before dispatching the click
+    if (callSeq !== system2AbortSeq || Date.now() - lastHumanManualActionAt < 2200) {
+      updateBadge('Manual click detected — Continuing...', '#137333');
+      return true;
+    }
+
+    system2ClickedSignatures.add(clickSig);
+    const shortReason = reason || targetTxt.slice(0, 32) || 'Recovered UI step';
+    updateBadge(`🧠 AI Healed: ${shortReason}`, '#137333');
+
+    if (startUrl.includes('irctcpayments.com')) {
+      dispatchDirectDomOptionClick(targetEl);
+    } else {
+      await fastFillClick(targetEl);
+    }
+
+    chrome.storage.local.set({
+      lastSystem2Heal: {
+        stage,
+        reason: shortReason,
+        usedVision: Boolean(resp.usedVision),
+        model: resp.model || '',
+        at: Date.now()
+      }
+    });
+    await sleep(35);
+    return true;
+  } finally {
+    system2InFlight = false;
+  }
+}
+
 async function handleDialogs() {
   const dialogs = Array.from(
     document.querySelectorAll('p-confirmdialog, p-dialog, .ui-dialog, .p-dialog, [role="dialog"], .modal.show')
@@ -1271,6 +1546,16 @@ async function handleDialogs() {
     if (!hasInteractiveInput && !hasYesNoChoice && !isValidationNotice && dialogButtons.length === 1 && /^(ok|close|got it)$/i.test(btnLabels[0] || '')) {
       await clickWithoutScrollJump(dialogButtons[0]);
       await sleep(randInt(25, 50));
+      continue;
+    }
+
+    const healedDialog = await trySystem2VisionSelfHeal({
+      stage: 'unexpected-dialog',
+      stuckReason: `Unrecognized IRCTC modal: ${txt.slice(0, 140)}`,
+      goal: 'Acknowledge or dismiss benign advisory/info popup safely to continue checkout, or wait if human input is required.',
+      scopeRoot: dialog
+    });
+    if (healedDialog) {
       continue;
     }
 
@@ -3523,8 +3808,71 @@ function getEffectiveBgSum(el) {
 }
 
 function hasSelectPaymentTypeToast() {
-  const toasts = Array.from(document.querySelectorAll('p-toastitem, .ui-toast-message, .p-toast-message, [role="alert"]')).filter(isVisible);
-  return toasts.some((el) => getCleanText(el).includes('please select payment type'));
+  const toasts = Array.from(
+    document.querySelectorAll('p-toastitem, .ui-toast-message, .p-toast-message, [role="alert"], .error-msg')
+  ).filter(isVisible);
+  return toasts.some((el) => {
+    const t = getCleanText(el);
+    return (
+      t.includes('select payment') ||
+      t.includes('payment type') ||
+      t.includes('payment option') ||
+      t.includes('select bank') ||
+      t.includes('choose payment')
+    );
+  });
+}
+
+async function inspectStage6PaymentErrorToast() {
+  const banners = Array.from(
+    document.querySelectorAll(
+      'p-toastitem, .ui-toast-message, .p-toast-message, [role="alert"], .alert-danger, .error-msg'
+    )
+  ).filter(isVisible);
+
+  for (const el of banners) {
+    const txt = getCleanText(el);
+    if (!txt || isUnderProcessMessageText(txt)) continue;
+
+    const dismissAllVisibleToasts = async () => {
+      const closeBtns = Array.from(
+        document.querySelectorAll(
+          'p-toastitem .ui-toast-close-icon, p-toastitem .p-toast-icon-close, .ui-toast-close-icon, .p-toast-icon-close, .alert-danger button.close'
+        )
+      ).filter(isVisible);
+      for (const btn of closeBtns) {
+        await dispatchZeroScrollClick(btn);
+      }
+    };
+
+    if (
+      txt.includes('select payment') ||
+      txt.includes('payment type') ||
+      txt.includes('payment option') ||
+      txt.includes('select bank') ||
+      txt.includes('choose payment')
+    ) {
+      await dismissAllVisibleToasts();
+      return 'select_payment';
+    }
+
+    const cls = `${typeof el.className === 'string' ? el.className : ''} ${
+      el.parentElement && typeof el.parentElement.className === 'string' ? el.parentElement.className : ''
+    }`;
+    const rgb = parseRgb(window.getComputedStyle(el).backgroundColor);
+    const isPinkErrorBg = Boolean(rgb && rgb.a >= 0.4 && rgb.r > 220 && rgb.r - rgb.g > 25);
+    const isErrorBanner =
+      isPinkErrorBg ||
+      /\b(ui-toast-message-error|p-toast-message-error|alert-danger|error-msg)\b/i.test(cls) ||
+      Boolean(el.querySelector('.pi-times, .fa-times-circle')) ||
+      /\b(undefined|unable to process|service unavailable|error|failed|gateway|try after)\b/i.test(txt);
+
+    if (isErrorBanner) {
+      await dismissAllVisibleToasts();
+      return 'gateway_error';
+    }
+  }
+  return 'none';
 }
 
 function getPaymentMethodsTopY() {
@@ -3575,11 +3923,19 @@ function isSingleLeftPaymentTabContainer(el, matcherFn) {
 function getRightGatewayPaneSignature() {
   const minTopY = getPaymentMethodsTopY();
   const minLeftX = getRightGatewayMinLeftX();
+  const maxCardWidth = Math.max(1150, Math.round((window.innerWidth || 1280) * 0.68));
   const labels = [];
   for (const el of document.querySelectorAll('div, li, label, span, strong')) {
     if (!isVisible(el) || el.closest('header, app-header, nav, .h_container')) continue;
     const r = el.getBoundingClientRect();
-    if (r.top < minTopY || r.left < minLeftX || r.width < 80 || r.width > 580 || r.height < 24 || r.height > 180) {
+    if (
+      r.top < minTopY ||
+      r.left < minLeftX ||
+      r.width < 80 ||
+      r.width > maxCardWidth ||
+      r.height < 24 ||
+      r.height > 260
+    ) {
       continue;
     }
     const t = getCleanText(el);
@@ -3603,64 +3959,51 @@ function findSingleLeftTabRow(innerTab, matcherFn) {
   return best;
 }
 
-async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 95) {
+async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 180) {
   const innerTab = findLeftPaymentTab(matcherFn);
   if (!innerTab) return false;
-  const rowTab = findSingleLeftTabRow(innerTab, matcherFn);
-  const prevSig = getRightGatewayPaneSignature();
-
-  // 1. Instant 0ms synchronous DOM click on inner label (and row container if distinct & not yet switched)
-  dispatchDirectDomOptionClick(innerTab);
   if (readyCheckFn && readyCheckFn()) return true;
 
-  if (rowTab && rowTab !== innerTab && getRightGatewayPaneSignature() === prevSig) {
-    dispatchDirectDomOptionClick(rowTab);
-    if (readyCheckFn && readyCheckFn()) return true;
-  }
+  const rowTab = findSingleLeftTabRow(innerTab, matcherFn);
+  const target = rowTab || innerTab;
+  await fastFillClick(target);
 
   if (!readyCheckFn) {
-    await sleep(8);
+    await sleep(16);
     return true;
   }
 
-  // 2. Micro-poll every 3ms; if tab hasn't reacted within 28ms, fire trusted fastFillClick once
-  const firstWait = Math.min(28, maxWaitMs);
-  const quickOk = await fastWaitForMatch(readyCheckFn, firstWait, 3);
-  if (quickOk) return true;
-
-  const targetForTrusted = rowTab || innerTab;
-  if (targetForTrusted && isVisible(targetForTrusted)) {
-    await fastFillClick(targetForTrusted);
-  }
-  if (maxWaitMs > firstWait) {
-    await fastWaitForMatch(readyCheckFn, maxWaitMs - firstWait, 4);
+  const ok = await fastWaitForMatch(readyCheckFn, maxWaitMs, 4);
+  if (!ok && rowTab && innerTab !== rowTab && isVisible(innerTab)) {
+    await fastFillClick(innerTab);
+    await fastWaitForMatch(readyCheckFn, 110, 4);
   }
   return true;
 }
 
 function getRightGatewayMinLeftX() {
   const vw = window.innerWidth || 1280;
-  const sampleLeftTab = findLeftPaymentTab(
-    (t) =>
-      t.includes('multiple payment service') ||
-      t.includes('netbanking') ||
-      t.includes('irctc ipay') ||
-      t.includes('bhim')
-  );
+  const matcher = (t) =>
+    t.includes('multiple payment service') ||
+    t.includes('netbanking') ||
+    t.includes('irctc ipay') ||
+    t.includes('bhim');
+  const sampleLeftTab = findLeftPaymentTab(matcher);
   if (sampleLeftTab) {
-    const tabBox = sampleLeftTab.closest('li, [role="tab"], .bank-type, div') || sampleLeftTab;
+    const rowTab = findSingleLeftTabRow(sampleLeftTab, matcher);
+    const tabBox = rowTab || sampleLeftTab.closest('li, [role="tab"], .bank-type, div') || sampleLeftTab;
     const r = tabBox.getBoundingClientRect();
-    if (r.width >= 60 && r.right > vw * 0.16 && r.right < vw * 0.5) {
-      return r.right - 10;
+    if (r.width >= 60 && r.right > vw * 0.12 && r.right < vw * 0.46) {
+      return r.right - 12;
     }
   }
-  return vw * 0.24;
+  return vw * 0.18;
 }
 
 function hasGatewayChargesSubtext(txt) {
   return Boolean(
     txt &&
-      /\b(pg\s*charges|transaction\s*charge|charges\s*\(upto\)|upi:\s*nil|net\s*banking|netbanking|debit\s*card|credit\s*card|powered\s*by)\b/i.test(
+      /\b(pg\s*charges|transaction\s*charge|charges\s*\(upto\)|upi\s*&\s*rupay|upi\s*qr|upi:\s*nil|net\s*banking|netbanking|debit\s*card|credit\s*card|powered\s*by)\b/i.test(
         txt
       )
   );
@@ -3679,6 +4022,7 @@ function isSafeFromForeignLabel(el, cardEl) {
 function findRightGatewayCard(matchTextFn, rejectTextFn = null) {
   const minTopY = getPaymentMethodsTopY();
   const minLeftX = getRightGatewayMinLeftX();
+  const maxCardWidth = Math.max(1150, Math.round((window.innerWidth || 1280) * 0.68));
 
   const candidates = Array.from(document.querySelectorAll('span, div, label, p, strong, li'))
     .filter((el) => {
@@ -3687,7 +4031,8 @@ function findRightGatewayCard(matchTextFn, rejectTextFn = null) {
       const r = el.getBoundingClientRect();
       if (r.top < minTopY || r.left < minLeftX) return false;
       const txt = getCleanText(el);
-      if (!txt || txt.length > 360 || txt.includes('pay & book') || txt.includes('back')) return false;
+      if (!txt || txt.length > 440 || txt.includes('pay & book') || txt === 'back') return false;
+      if (txt.includes('journey summary') || txt.includes('fare summary')) return false;
       if (rejectTextFn && rejectTextFn(txt)) return false;
       return matchTextFn(txt);
     })
@@ -3703,12 +4048,33 @@ function findRightGatewayCard(matchTextFn, rejectTextFn = null) {
   while (curr && curr !== document.body) {
     if (!isVisible(curr)) break;
     const txt = getCleanText(curr);
-    if (!matchTextFn(txt) || txt.length > 380 || (rejectTextFn && rejectTextFn(txt)) || txt.includes('pay & book') || txt.includes('back')) {
+    if (
+      !matchTextFn(txt) ||
+      txt.length > 480 ||
+      (rejectTextFn && rejectTextFn(txt)) ||
+      txt.includes('pay & book') ||
+      txt.includes('journey summary') ||
+      txt.includes('fare summary')
+    ) {
       break;
     }
 
     const r = curr.getBoundingClientRect();
-    if (r.width > 580 || r.height > 180 || curr.querySelectorAll('img').length > 2) break;
+    if (r.left < minLeftX - 16 || r.width > maxCardWidth || r.height > 260) break;
+
+    // Stop before walking into a multi-card grid wrapper containing 2+ bordered gateway boxes
+    const childBorderedCards = Array.from(curr.children).filter((ch) => {
+      if (!isVisible(ch)) return false;
+      const cr = ch.getBoundingClientRect();
+      if (cr.width < 100 || cr.height < 30) return false;
+      return (
+        parseFloat(window.getComputedStyle(ch).borderTopWidth) >= 0.5 ||
+        Array.from(ch.children).some(
+          (g) => isVisible(g) && parseFloat(window.getComputedStyle(g).borderTopWidth) >= 0.5
+        )
+      );
+    });
+    if (childBorderedCards.length >= 2) break;
 
     cardEl = curr;
     if (parseFloat(window.getComputedStyle(curr).borderTopWidth) >= 0.5 && r.width >= 110 && r.height >= 34) {
@@ -3723,7 +4089,6 @@ function findRightGatewayCard(matchTextFn, rejectTextFn = null) {
 
 function findSiblingGatewayCards(targetCardEl, isSameCardTextFn) {
   if (!targetCardEl) return [];
-  const targetRect = targetCardEl.getBoundingClientRect();
   const siblings = [];
 
   let listParent = targetCardEl.parentElement;
@@ -3737,14 +4102,14 @@ function findSiblingGatewayCards(targetCardEl, isSameCardTextFn) {
       if (!txt || txt.includes('pay & book') || txt.includes('back') || isSameCardTextFn(txt)) continue;
 
       const r = child.getBoundingClientRect();
-      if (Math.abs(r.width - targetRect.width) > 100 || r.height < 30 || r.height > 180) continue;
+      if (r.width < 100 || r.height < 30 || r.height > 260) continue;
 
       let box = child;
       if (parseFloat(window.getComputedStyle(box).borderTopWidth) < 0.5) {
         const innerBordered = Array.from(child.querySelectorAll('div, li, label')).find((d) => {
           if (!isVisible(d)) return false;
           const dr = d.getBoundingClientRect();
-          return parseFloat(window.getComputedStyle(d).borderTopWidth) >= 0.5 && Math.abs(dr.width - targetRect.width) <= 100 && dr.height >= 30;
+          return parseFloat(window.getComputedStyle(d).borderTopWidth) >= 0.5 && dr.width >= 100 && dr.height >= 30;
         });
         if (innerBordered) box = innerBordered;
       }
@@ -3767,7 +4132,9 @@ function isOtherSiblingCardSelected(cardInfo, isSameCardTextFn) {
     if (hasGatewayChargesSubtext(getCleanText(other))) return true;
     if (other.querySelector('input[type="radio"]:checked')) return true;
     const cls = typeof other.className === 'string' ? other.className : '';
-    if (/\b(bank-active|active-bank|select-bank|selected-bank|bank-select|ui-state-active|p-highlight)\b/i.test(cls)) return true;
+    if (/\b(bank-active|active-bank|select-bank|selected-bank|bank-select|ui-state-active|p-highlight)\b/i.test(cls)) {
+      return true;
+    }
     if (bgSum - getEffectiveBgSum(other) >= 15) return true;
   }
   return false;
@@ -3783,10 +4150,17 @@ function isGatewayCardSelected(cardInfo, isSameCardTextFn, rejectTextFn = null) 
   }
   if (hasGatewayChargesSubtext(txt) || cardEl.querySelector('input[type="radio"]:checked')) return true;
 
+  const checkIcon = cardEl.querySelector(
+    '.fa-check-circle, .fa-check, .pi-check-circle, .pi-check, [class*="check-circle"], [aria-checked="true"]'
+  );
+  if (checkIcon && isVisible(checkIcon)) return true;
+
   let node = innerEl;
   while (node && node !== document.body) {
     const cls = typeof node.className === 'string' ? node.className : '';
-    if (/\b(bank-active|active-bank|select-bank|selected-bank|bank-select|ui-state-active|p-highlight)\b/i.test(cls)) return true;
+    if (/\b(bank-active|active-bank|select-bank|selected-bank|bank-select|ui-state-active|p-highlight|active)\b/i.test(cls)) {
+      return true;
+    }
     if (node === cardEl) break;
     node = node.parentElement;
   }
@@ -3796,13 +4170,46 @@ function isGatewayCardSelected(cardInfo, isSameCardTextFn, rejectTextFn = null) 
   const siblings = findSiblingGatewayCards(cardEl, isSameCardTextFn);
 
   if (siblings.length > 0) {
-    if (Math.max(...siblings.map(getEffectiveBgSum)) - cardBgSum >= 15) return true;
+    if (Math.max(...siblings.map(getEffectiveBgSum)) - cardBgSum >= 12) return true;
     const siblingBorders = siblings.map((s) => window.getComputedStyle(s).borderColor);
     if (cardBorder && siblingBorders.every((b) => b !== cardBorder)) return true;
-  } else if (cardBgSum >= 630 && cardBgSum <= 740) {
+  } else if (cardBgSum >= 620 && cardBgSum <= 750) {
     return true;
   }
 
+  return false;
+}
+
+async function clickGatewayCardDomHierarchy(cardInfo, findFn, isSameTextFn, rejectTextFn) {
+  const { innerEl, directParent, cardEl } = cardInfo;
+  scrollIntoViewIfNeeded(cardEl, 16);
+
+  // Order from innerEl -> directParent -> cardEl -> logo, checking selection after each so an expanded card is never double-toggled
+  const targets = [];
+  const primeRadioBox = cardEl.querySelector('.ui-radiobutton-box, .p-radiobutton-box, [role="radio"]');
+  if (primeRadioBox && isVisible(primeRadioBox) && isSafeFromForeignLabel(primeRadioBox, cardEl)) {
+    targets.push(primeRadioBox);
+  }
+  for (const cand of [innerEl, directParent, cardEl, cardEl.querySelector('img')]) {
+    if (cand && isVisible(cand) && isSafeFromForeignLabel(cand, cardEl) && !targets.includes(cand)) {
+      targets.push(cand);
+    }
+  }
+
+  const ownRadio = Array.from(cardEl.querySelectorAll('input[type="radio"]')).find((r) => cardEl.contains(r));
+
+  for (const t of targets) {
+    dispatchDirectDomOptionClick(t);
+    if (ownRadio && !ownRadio.checked) {
+      ownRadio.click();
+      ownRadio.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const matched = await fastWaitForMatch(() => {
+      const live = findFn();
+      return live && isGatewayCardSelected(live, isSameTextFn, rejectTextFn) ? true : null;
+    }, 18, 3);
+    if (matched) return true;
+  }
   return false;
 }
 
@@ -3812,32 +4219,29 @@ async function clickGatewayCardCleanly(cardInfo, attempt) {
   const ownRadio = Array.from(cardEl.querySelectorAll('input[type="radio"]')).find((r) => cardEl.contains(r));
 
   if (attempt === 0) {
-    await fastFillClick(isSafeFromForeignLabel(innerEl, cardEl) ? innerEl : cardEl);
-    return;
-  }
-  if (attempt === 1) {
-    if (directParent && cardEl.contains(directParent) && isSafeFromForeignLabel(directParent, cardEl)) {
-      await fastFillClick(directParent);
-    } else if (isSafeFromForeignLabel(cardEl, cardEl)) {
-      await fastFillClick(cardEl);
-    }
+    await fastFillClick(isSafeFromForeignLabel(cardEl, cardEl) ? cardEl : innerEl);
     if (ownRadio && !ownRadio.checked) {
       ownRadio.click();
       ownRadio.dispatchEvent(new Event('change', { bubbles: true }));
     }
     return;
   }
-  if (attempt === 2) {
-    const rect = cardEl.getBoundingClientRect();
-    const cx = Math.round(rect.left + Math.min(110, rect.width * 0.36));
-    const cy = Math.round(rect.top + rect.height * 0.5);
-    const hitEl = document.elementFromPoint(cx, cy);
-    const target = hitEl && cardEl.contains(hitEl) && isSafeFromForeignLabel(hitEl, cardEl) ? hitEl : cardEl;
-    await humanClick(target, { scrollMode: 'none', holdMin: 2, holdMax: 6, customPoint: { x: cx, y: cy }, skipApproachMove: true });
+  if (attempt === 1) {
+    const target =
+      directParent && cardEl.contains(directParent) && isSafeFromForeignLabel(directParent, cardEl)
+        ? directParent
+        : isSafeFromForeignLabel(innerEl, cardEl)
+        ? innerEl
+        : cardEl;
+    await fastFillClick(target);
     return;
   }
-  const logoImg = cardEl.querySelector('img');
-  await fastFillClick(logoImg && isVisible(logoImg) && isSafeFromForeignLabel(logoImg, cardEl) ? logoImg : cardEl);
+  const rect = cardEl.getBoundingClientRect();
+  const cx = Math.round(rect.left + Math.min(95, rect.width * 0.42));
+  const cy = Math.round(rect.top + rect.height * 0.5);
+  const hitEl = document.elementFromPoint(cx, cy);
+  const target = hitEl && cardEl.contains(hitEl) && isSafeFromForeignLabel(hitEl, cardEl) ? hitEl : cardEl;
+  await humanClick(target, { scrollMode: 'none', holdMin: 1, holdMax: 4, customPoint: { x: cx, y: cy }, skipApproachMove: true });
 }
 
 async function selectGatewayCardWithVerify(
@@ -3845,61 +4249,51 @@ async function selectGatewayCardWithVerify(
   isSameTextFn,
   rejectTextFn,
   forceClick = false,
-  allowSingleCardClickFallback = false,
+  _allowSingleCardClickFallback = false,
   initialWaitMs = 240
 ) {
-  let card = await fastWaitForMatch(findFn, initialWaitMs, 4);
+  let card = findFn() || (await fastWaitForMatch(findFn, initialWaitMs, 4));
   if (!card) return false;
   if (!forceClick && isGatewayCardSelected(card, isSameTextFn, rejectTextFn)) return true;
 
-  // Fast Path (0ms): Synchronous native DOM click on safe card target + own radio input
-  const fastTarget = isSafeFromForeignLabel(card.innerEl, card.cardEl) ? card.innerEl : card.cardEl;
-  scrollIntoViewIfNeeded(card.cardEl, 16);
-  dispatchDirectDomOptionClick(fastTarget);
-  const ownRadio = Array.from(card.cardEl.querySelectorAll('input[type="radio"]')).find((r) =>
-    card.cardEl.contains(r)
-  );
-  if (ownRadio && !ownRadio.checked) {
-    ownRadio.click();
-    ownRadio.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-  if (
-    await fastWaitForMatch(() => {
-      const updated = findFn();
-      return updated && isGatewayCardSelected(updated, isSameTextFn, rejectTextFn) ? true : null;
-    }, 36, 3)
-  ) {
-    return true;
-  }
-
+  // 1. Trusted hardware CDP_CLICK (fastFillClick) first so Angular & payment telemetry receive isTrusted: true
   for (let attempt = 0; attempt < 3; attempt++) {
     card = findFn();
     if (!card) return false;
+    if (!forceClick && attempt > 0 && isGatewayCardSelected(card, isSameTextFn, rejectTextFn)) {
+      return true;
+    }
     await clickGatewayCardCleanly(card, attempt);
     const confirmed = await fastWaitForMatch(() => {
       const updated = findFn();
       return updated && isGatewayCardSelected(updated, isSameTextFn, rejectTextFn) ? true : null;
-    }, 110, 4);
+    }, 140, 4);
     if (confirmed) return true;
-    if (allowSingleCardClickFallback && attempt >= 0) {
-      const updated = findFn();
-      if (updated && !isOtherSiblingCardSelected(updated, isSameTextFn)) return true;
-    }
   }
-  return false;
+
+  // 2. Coordinate-independent DOM hierarchy click fallback only if debugger was detached/canceled
+  card = findFn();
+  if (card) {
+    const domOk = await clickGatewayCardDomHierarchy(card, findFn, isSameTextFn, rejectTextFn);
+    if (domOk) return true;
+  }
+
+  const finalCheck = findFn();
+  return Boolean(finalCheck && isGatewayCardSelected(finalCheck, isSameTextFn, rejectTextFn));
 }
 
 function hasAnyRightGatewayCardVisible() {
   const minTopY = getPaymentMethodsTopY();
   const minLeftX = getRightGatewayMinLeftX();
+  const maxCardWidth = Math.max(1150, Math.round((window.innerWidth || 1280) * 0.68));
   return Array.from(document.querySelectorAll('div, li, label')).some((el) => {
     if (!isVisible(el) || el.closest('header, app-header, nav, .h_container')) return false;
     const r = el.getBoundingClientRect();
     if (r.top < minTopY || r.left < minLeftX) return false;
-    if (r.width < 110 || r.width > 580 || r.height < 34 || r.height > 180) return false;
+    if (r.width < 110 || r.width > maxCardWidth || r.height < 34 || r.height > 260) return false;
     if (parseFloat(window.getComputedStyle(el).borderTopWidth) < 0.5) return false;
     const txt = getCleanText(el);
-    if (!txt || txt.length > 360 || txt.includes('pay & book') || txt === 'back') return false;
+    if (!txt || txt.length > 440 || txt.includes('pay & book') || txt === 'back') return false;
     if (txt.includes('journey summary') || txt.includes('fare summary')) return false;
     return true;
   });
@@ -4107,6 +4501,7 @@ async function handleIrctcIpayGatewayPage() {
     return;
   }
 
+  if (!ipayPageEnteredAt) ipayPageEnteredAt = Date.now();
   let now = Date.now();
   let modalVisible = hasVisibleIpayQrModal();
   if (modalVisible && !ipayQrModalFirstSeenAt) {
@@ -4202,6 +4597,12 @@ async function handleIrctcIpayGatewayPage() {
           updateBadge('Scan QR to Complete Payment', '#137333');
         }
       }
+    } else if (now - ipayPageEnteredAt > 1650) {
+      await trySystem2VisionSelfHeal({
+        stage: 'irctcpayments-qr',
+        stuckReason: 'IRCTC iPay QR control not matched by standard selectors',
+        goal: 'Expand UPI / QR option and click Pay Using QR or Show QR so the user can scan the UPI QR code.'
+      });
     }
   }
 }
@@ -4308,24 +4709,20 @@ function findPayAndBookBtn() {
 }
 
 async function clickPayAndBookWithBadge(badgeText) {
+  // Let Angular commit selectedBank / bankId model bindings across 1-2 frames before submitting Pay & Book
+  await sleep(28);
   const payBtn = findPayAndBookBtn() || (await fastWaitForMatch(findPayAndBookBtn, 450, 4));
   if (payBtn) {
     completedSteps.add('payment-triggered');
-    stageSubmitSawActivity = false;
+    stageSubmitSawActivity = true;
     lastPayBookClickTime = Date.now();
     sawRetryableSubmitError = false;
-    inFlightHoldUntil = Date.now() + 9000;
+    inFlightHoldUntil = Date.now() + 12000;
     payBookRetries++;
     state.paymentStarted = true;
-    // Fire storage persist non-blocking so Pay & Book click executes in 0ms!
     chrome.storage.local.set({ paymentStarted: true });
     updateBadge(badgeText, '#1a73e8');
-    scrollIntoViewIfNeeded(payBtn, 16);
-    if (payBookRetries === 1) {
-      dispatchDirectDomOptionClick(payBtn);
-    } else {
-      await realClick(payBtn);
-    }
+    await fastFillClick(payBtn);
     beep(1, 920);
     return true;
   }
@@ -4365,6 +4762,9 @@ function resetStageCounters() {
   lastIpayShowQrClickAt = 0;
   ipayShowQrAttempts = 0;
   ipayQrModalFirstSeenAt = 0;
+  ipayPageEnteredAt = 0;
+  system2StageAttempts = 0;
+  system2ClickedSignatures.clear();
 
   lastModifySearchTime = 0;
   nextKeepAliveDelayMs = randInt(4650, 6150);
@@ -4950,6 +5350,7 @@ async function runEngine() {
     // STAGE 6: Payment Options Page (/nget/payment/bkgPaymentOptions)
     if (url.includes('/bkgPaymentOptions')) {
       if (!paymentPageEnteredAt) paymentPageEnteredAt = Date.now();
+      if (Date.now() - paymentPageEnteredAt < 45) return;
 
       if (hasVisibleEwalletManualPrompt()) {
         detachTrustedInput();
@@ -4973,7 +5374,9 @@ async function runEngine() {
           if (!anyQrSelected) return;
         } else if (effectiveMethod === 'CREDIT_CARD') {
           const check = findIpayNewCard();
-          if (!check || !isGatewayCardSelected(check, isIpayNewText)) return;
+          if (!check || !isGatewayCardSelected(check, isIpayNewText, (t) => t.includes('credit card/debit card/upi'))) {
+            return;
+          }
         } else if (effectiveMethod === 'NETBANKING') {
           const isBank = makeBankCardMatcher(plan.netbankingBank);
           const check = findNetbankingBankCard(plan.netbankingBank);
@@ -4997,23 +5400,44 @@ async function runEngine() {
           stageSubmitSawActivity = true;
           lastPayBookClickTime = now;
         }
-        const sawToast = hasSelectPaymentTypeToast() && now - lastPayBookClickTime > 1250;
-        const noPaySubmitStarted = !stageSubmitSawActivity && now - lastPayBookClickTime > 2000;
-        if (!sawToast && !noPaySubmitStarted && (now < inFlightHoldUntil || payBtnDisabled)) {
-          return;
-        }
-        const payRetryWaitMs = sawRetryableSubmitError
-          ? randInt(1650, 2250)
-          : !stageSubmitSawActivity
-          ? 2000
-          : randInt(22000, 26000);
-        const timedOut = now - lastPayBookClickTime > payRetryWaitMs;
-        if ((sawToast || timedOut || noPaySubmitStarted) && payBookRetries < 3) {
-          completedSteps.delete('payment-triggered');
+
+        const toastKind = now - lastPayBookClickTime > 260 ? await inspectStage6PaymentErrorToast() : 'none';
+        const hasGatewayFailure = toastKind === 'gateway_error' || sawRetryableSubmitError;
+
+        if (hasGatewayFailure && effectiveMethod === 'QR_SCAN') {
           sawRetryableSubmitError = false;
-          forceCardClick = Boolean(sawToast);
+          if (completedSteps.has('qr-trying-mps')) {
+            completedSteps.delete('qr-trying-mps');
+            completedSteps.add('qr-mps-paytm-absent');
+            completedSteps.delete('payment-triggered');
+            payBookRetries = 0;
+            updateBadge('Paytm unavailable -> Switching to IRCTC iPay QR...', '#e37400');
+          } else if (completedSteps.has('qr-trying-ipay')) {
+            completedSteps.delete('qr-trying-ipay');
+            completedSteps.add('qr-ipay-absent');
+            completedSteps.delete('payment-triggered');
+            payBookRetries = 0;
+            updateBadge('IRCTC iPay error -> Switching to BHIM / Paytm UPI...', '#e37400');
+          } else if (payBookRetries < 2) {
+            completedSteps.delete('payment-triggered');
+            forceCardClick = true;
+          } else {
+            return;
+          }
         } else {
-          return;
+          const sawSelectToast = toastKind === 'select_payment';
+          if (!sawSelectToast && !hasGatewayFailure && (now < inFlightHoldUntil || payBtnDisabled)) {
+            return;
+          }
+          const payRetryWaitMs = hasGatewayFailure ? randInt(1200, 1650) : 12000;
+          const timedOut = now - lastPayBookClickTime > payRetryWaitMs;
+          if ((sawSelectToast || hasGatewayFailure || timedOut) && payBookRetries < 2) {
+            completedSteps.delete('payment-triggered');
+            sawRetryableSubmitError = false;
+            forceCardClick = true;
+          } else {
+            return;
+          }
         }
       }
 
@@ -5026,6 +5450,12 @@ async function runEngine() {
             () => isEwalletSufficientBalanceReady() || isEwalletInsufficientBalance() || findPayAndBookBtn()
           );
           if (!clickedTab) {
+            const healedEw = await trySystem2VisionSelfHeal({
+              stage: 'payment-ewallet',
+              stuckReason: 'IRCTC e-Wallet tab selector did not match',
+              goal: 'Click the IRCTC e-Wallet payment category tab on the left.'
+            });
+            if (healedEw) return;
             completedSteps.add('payment-manual-handoff');
             beep(2, 780);
             updateBadge('Select e-Wallet manually', '#e37400');
@@ -5073,6 +5503,12 @@ async function runEngine() {
         );
 
         if (!selected) {
+          const healedCc = await trySystem2VisionSelfHeal({
+            stage: 'payment-ipay-card',
+            stuckReason: 'IRCTC iPay New gateway card was not selected by standard selectors',
+            goal: 'Select the IRCTC iPay / Credit-Debit-UPI gateway option card on the right.'
+          });
+          if (healedCc) return;
           completedSteps.add('payment-manual-handoff');
           beep(2, 780);
           updateBadge('Click IRCTC iPay New manually', '#e37400');
@@ -5116,6 +5552,12 @@ async function runEngine() {
 
         const verifiedCard = findBankFn();
         if (!selected || !verifiedCard || isOtherSiblingCardSelected(verifiedCard, isBankText)) {
+          const healedNb = await trySystem2VisionSelfHeal({
+            stage: 'payment-netbanking',
+            stuckReason: `Netbanking card for ${bankName} was not matched`,
+            goal: `Select ${bankName} under Netbanking so Pay & Book can be clicked.`
+          });
+          if (healedNb) return;
           completedSteps.add('payment-manual-handoff');
           beep(2, 780);
           updateBadge(`Click ${bankName} manually`, '#e37400');
@@ -5180,6 +5622,7 @@ async function runEngine() {
               isGatewayCardSelected(verifiedPaytm, isPaytmMpsText, paytmReject) &&
               !isOtherSiblingCardSelected(verifiedPaytm, isPaytmMpsText)
             ) {
+              completedSteps.add('qr-trying-mps');
               await clickPayAndBookWithBadge('Opening Paytm...');
               return;
             }
@@ -5201,18 +5644,21 @@ async function runEngine() {
             completedSteps.add('qr-ipay-tab-selected');
           }
 
+          const ipayReject = (t) => t.includes('credit card/debit card/upi');
           const ipayCard = findIpayNewCard() || (await fastWaitForMatch(findIpayNewCard, 32, 3));
           if (ipayCard) {
             updateBadge('Selecting IRCTC iPay New (QR)...', '#137333');
             const ipaySelected = await selectGatewayCardWithVerify(
               findIpayNewCard,
               isIpayNewText,
-              (t) => t.includes('credit card/debit card/upi'),
+              ipayReject,
               forceCardClick,
-              true,
+              false,
               36
             );
-            if (ipaySelected && findIpayNewCard()) {
+            const verifiedIpay = findIpayNewCard();
+            if (ipaySelected && verifiedIpay && isGatewayCardSelected(verifiedIpay, isIpayNewText, ipayReject)) {
+              completedSteps.add('qr-trying-ipay');
               await clickPayAndBookWithBadge('Opening IRCTC iPay QR...');
               return;
             }
@@ -5249,11 +5695,19 @@ async function runEngine() {
             isGatewayCardSelected(verifiedBhimPaytm, isPaytmUpiBhimText, paytmReject) &&
             !isOtherSiblingCardSelected(verifiedBhimPaytm, isPaytmUpiBhimText)
           ) {
+            completedSteps.add('qr-trying-bhim');
             await clickPayAndBookWithBadge('Opening Paytm UPI...');
             return;
           }
         }
       }
+
+      const healedQr = await trySystem2VisionSelfHeal({
+        stage: 'payment-qr-options',
+        stuckReason: 'All 3 standard QR gateway selectors (Paytm MPS, IRCTC iPay New, BHIM Paytm UPI) fell through',
+        goal: 'Select a UPI / QR-capable payment gateway (IRCTC iPay, Paytm, or BHIM/UPI) or click Pay & Book if already selected.'
+      });
+      if (healedQr) return;
 
       completedSteps.add('payment-manual-handoff');
       beep(2, 780);
@@ -5261,7 +5715,14 @@ async function runEngine() {
       return;
     }
 
-    updateBadge('Waiting - Handle manually if needed', '#e37400');
+    const healedUnknownStage = await trySystem2VisionSelfHeal({
+      stage: 'unknown-irctc-stage',
+      stuckReason: `Unrecognized IRCTC checkout route: ${url}`,
+      goal: 'Advance safely toward ticket booking / payment if an obvious Continue or Proceed button is visible.'
+    });
+    if (!healedUnknownStage) {
+      updateBadge('Waiting - Handle manually if needed', '#e37400');
+    }
   } finally {
     isBusy = false;
   }
@@ -5896,10 +6357,35 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   );
 
   document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (!state.armed) return;
+      if (isTrustedHumanManualEvent(e)) {
+        abortSystem2OnHumanAction();
+      }
+    },
+    true
+  );
+
+  document.addEventListener(
+    'mousedown',
+    (e) => {
+      if (!state.armed) return;
+      if (isTrustedHumanManualEvent(e)) {
+        abortSystem2OnHumanAction();
+      }
+    },
+    true
+  );
+
+  document.addEventListener(
     'keydown',
     (e) => {
-      if (!state.armed || isBusy || e.key !== 'Enter') return;
-      if (window.location.href.includes('/reviewBooking')) {
+      if (!state.armed) return;
+      if ((e.key === 'Enter' || e.key === ' ') && isTrustedHumanManualEvent(e)) {
+        abortSystem2OnHumanAction();
+      }
+      if (!isBusy && e.key === 'Enter' && window.location.href.includes('/reviewBooking')) {
         lockActiveStageSubmit(true);
       }
     },

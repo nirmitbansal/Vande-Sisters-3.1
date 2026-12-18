@@ -556,14 +556,21 @@ const TOOL_INSPECT_SCHEDULE = {
 const TOOL_SAVE_NICKNAME = {
   name: 'save_family_nickname',
   description:
-    'Save or update a Family Nickname shortcut mapped to an exact uppercase IRCTC Master List passenger name.',
+    'Save or update a persistent Family Memory Profile (nickname, IRCTC Master List name, default berth, preferred class, food preference, preferred city terminals, lower-berth guard, or elder comfort hours).',
   parameters: {
     type: 'OBJECT',
     properties: {
       nickname: { type: 'STRING' },
-      masterName: { type: 'STRING' }
+      masterName: { type: 'STRING', description: 'Exact uppercase IRCTC Master List name (optional if updating an existing nickname).' },
+      defaultBerth: { type: 'STRING', description: 'Lower, Side Lower, Middle, Upper, Side Upper, or Window Side.' },
+      preferredClass: { type: 'STRING', description: 'SL, 3E, 3A, 2A, 1A, CC, EC, or 2S.' },
+      foodPreference: { type: 'STRING', description: 'NO_FOOD or WANT_FOOD.' },
+      preferredTerminals: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Preferred station codes like ["BDTS","BVI"] or ["TNA"].' },
+      requireLowerBerthGuard: { type: 'BOOLEAN' },
+      seniorOrElder: { type: 'BOOLEAN' },
+      notes: { type: 'STRING' }
     },
-    required: ['nickname', 'masterName']
+    required: ['nickname']
   }
 };
 
@@ -1812,6 +1819,14 @@ function sanitizePassengerObjects(rawList) {
       else if (/\b(upper\s*berth|\bub\b|\bupper\b)\b/.test(rawLow)) berth = 'Upper';
       else if (/\b(middle\s*berth|\bmb\b|\bmiddle\b)\b/.test(rawLow)) berth = 'Middle';
       else if (/\b(window\s*(?:side|seat)?|\bws\b)\b/.test(rawLow)) berth = 'Window Side';
+    }
+
+    if (!berth && window.VandeFamilyMemory && typeof window.VandeFamilyMemory.findProfile === 'function') {
+      const memProf =
+        window.VandeFamilyMemory.findProfile(parsed.name) || window.VandeFamilyMemory.findProfile(finalName);
+      if (memProf && memProf.defaultBerth && memProf.defaultBerth !== 'No Preference') {
+        berth = memProf.defaultBerth;
+      }
     }
 
     out.push({
@@ -3283,32 +3298,96 @@ async function runToolSearchDirectTrains(args) {
   };
 }
 
+function getMatchedProfilesForPassengers(passengersList) {
+  if (!window.VandeFamilyMemory || typeof window.VandeFamilyMemory.findProfile !== 'function') return [];
+  const list = Array.isArray(passengersList) ? passengersList : [];
+  const matched = [];
+  const seenIds = new Set();
+  for (const p of list) {
+    const pName = typeof p === 'string' ? p : p && p.name;
+    if (!pName) continue;
+    const prof = window.VandeFamilyMemory.findProfile(pName);
+    if (prof && !seenIds.has(prof.id)) {
+      seenIds.add(prof.id);
+      matched.push(prof);
+    }
+  }
+  return matched;
+}
+
+function getActivePreferredTerminalsSet(passengersList = null) {
+  const psgns = passengersList || (readFormAsPlan().passengers || []);
+  const profiles = getMatchedProfilesForPassengers(psgns);
+  const codes = new Set();
+  for (const prof of profiles) {
+    for (const c of prof.preferredTerminals || []) {
+      if (c) codes.add(String(c).toUpperCase());
+    }
+  }
+  return codes;
+}
+
+function applyAiMemoryUpdates(memoryUpdates) {
+  if (!Array.isArray(memoryUpdates) || memoryUpdates.length === 0) return [];
+  if (!window.VandeFamilyMemory || typeof window.VandeFamilyMemory.upsertProfile !== 'function') return [];
+  const savedSummaries = [];
+  for (const item of memoryUpdates) {
+    if (!item || typeof item !== 'object') continue;
+    const saved = window.VandeFamilyMemory.upsertProfile(item);
+    if (saved) {
+      const sum = window.VandeFamilyMemory.formatSummary(saved);
+      savedSummaries.push(sum ? `${saved.nickname} (${sum})` : saved.nickname);
+    }
+  }
+  return savedSummaries;
+}
+
 function runToolSaveFamilyNickname(args) {
   const nickname = String(args.nickname || '').trim().slice(0, 24);
-  const masterName = String(args.masterName || '').trim().toUpperCase().slice(0, 80);
+  const existing =
+    window.VandeFamilyMemory && typeof window.VandeFamilyMemory.findProfile === 'function'
+      ? window.VandeFamilyMemory.findProfile(nickname)
+      : familyAliases.find((a) => a.nickname.toLowerCase() === nickname.toLowerCase());
+  const masterName = String(args.masterName || (existing && existing.masterName) || '')
+    .trim()
+    .toUpperCase()
+    .slice(0, 80);
 
   if (!nickname || !masterName) {
     return {
-      trace: { label: 'Save Nickname (missing info)', warn: true },
-      result: { ok: false, error: 'Both nickname and exact IRCTC Master List name are required.' }
+      trace: { label: 'Save Family Profile (missing Master List name)', warn: true },
+      result: {
+        ok: false,
+        error: 'Both nickname and exact IRCTC Master List name are required when creating a new family profile.'
+      }
     };
   }
 
-  const idx = familyAliases.findIndex((a) => a.nickname.toLowerCase() === nickname.toLowerCase());
-  if (idx !== -1) {
-    familyAliases[idx] = { ...familyAliases[idx], nickname, masterName };
+  let saved = null;
+  if (window.VandeFamilyMemory && typeof window.VandeFamilyMemory.upsertProfile === 'function') {
+    saved = window.VandeFamilyMemory.upsertProfile({ ...args, nickname, masterName });
   } else {
-    familyAliases.push({ id: `alias_${Date.now()}`, nickname, masterName });
+    const idx = familyAliases.findIndex((a) => a.nickname.toLowerCase() === nickname.toLowerCase());
+    if (idx !== -1) familyAliases[idx] = { ...familyAliases[idx], nickname, masterName };
+    else familyAliases.push({ id: `alias_${Date.now()}`, nickname, masterName });
+    if (typeof renderAliasesUI === 'function') renderAliasesUI();
+    if (typeof sendToExtension === 'function') {
+      sendToExtension({ action: 'SAVE_DATA', storagePatch: { familyAliases } });
+    }
+    saved = { nickname, masterName };
   }
 
-  if (typeof renderAliasesUI === 'function') renderAliasesUI();
-  if (typeof sendToExtension === 'function') {
-    sendToExtension({ action: 'SAVE_DATA', storagePatch: { familyAliases } });
-  }
+  const traitSummary =
+    saved && window.VandeFamilyMemory && typeof window.VandeFamilyMemory.formatSummary === 'function'
+      ? window.VandeFamilyMemory.formatSummary(saved)
+      : '';
 
   return {
-    trace: { label: `Saved Nickname: ${nickname} → ${masterName}`, warn: false },
-    result: { ok: true, nickname, masterName, totalNicknames: familyAliases.length }
+    trace: {
+      label: `Saved Memory: ${nickname} → ${masterName}${traitSummary ? ` (${traitSummary})` : ''}`,
+      warn: false
+    },
+    result: { ok: true, profile: saved, traitSummary, totalProfiles: familyAliases.length }
   };
 }
 
@@ -3491,6 +3570,11 @@ function scoreAndPickBestTrain(trains, userText, isoDate, activeQuota, requested
   const wantCls = String(requestedClass || '').trim().toUpperCase();
   const isTatkalFocus =
     String(activeQuota || '').includes('TATKAL') || isoDate === clock.tomorrowIso;
+  const currentPlanForMem = readFormAsPlan();
+  const matchedProfiles = getMatchedProfilesForPassengers(currentPlanForMem.passengers);
+  const prefTerminals = getActivePreferredTerminalsSet(currentPlanForMem.passengers);
+  const hasSeniorTraveler =
+    matchedProfiles.some((p) => p.seniorOrElder) || /\b(parents|elders|senior|mom|dad)\b/.test(lowerReq);
 
   const scored = trains.map((t) => {
     let score = 0;
@@ -3516,6 +3600,22 @@ function scoreAndPickBestTrain(trains, userText, isoDate, activeQuota, requested
     else if (wantEvening && t.depMins >= 900 && t.depMins <= 1230) score += 35;
     else if (wantNight && (t.depMins >= 1140 || t.depMins <= 120)) score += 35;
     else if (t.depMins >= 360 && t.depMins <= 1365) score += 16;
+
+    if (prefTerminals.size > 0) {
+      const variantsList = Array.isArray(t.variants) && t.variants.length > 0 ? t.variants : [t];
+      const hitsPrefTerminal = variantsList.some(
+        (v) => prefTerminals.has(v.fromStation) || prefTerminals.has(v.toStation)
+      );
+      if (hitsPrefTerminal) score += 28;
+    }
+
+    if (hasSeniorTraveler && !wantNight) {
+      const arrMins = hhmmToMinutes(t.arrTime || '');
+      const awkwardDep = t.depMins >= 45 && t.depMins <= 285;
+      const awkwardArr = arrMins >= 45 && arrMins <= 285;
+      if (awkwardDep) score -= 24;
+      if (awkwardArr) score -= 28;
+    }
 
     if (t.durationMins > 0) {
       score -= t.durationMins / (wantFastest ? 14 : 28);
@@ -3993,7 +4093,15 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
                 boardingDayNumber: tr.boardingDayNumber || 1
               }
             ];
-      let activeVariant = variants[0];
+      const activePrefTerminals = getActivePreferredTerminalsSet();
+      const preferredVariantIdx =
+        activePrefTerminals.size > 0
+          ? variants.findIndex(
+              (v) => activePrefTerminals.has(v.fromStation) || activePrefTerminals.has(v.toStation)
+            )
+          : -1;
+      const defaultVariantIdx = preferredVariantIdx !== -1 ? preferredVariantIdx : 0;
+      let activeVariant = variants[defaultVariantIdx];
 
       const topRow = document.createElement('div');
       topRow.className = 'train-card-top';
@@ -4096,7 +4204,7 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
         variants.forEach((v, idx) => {
           const chip = document.createElement('button');
           chip.type = 'button';
-          chip.className = `stop-chip ${idx === 0 ? 'active' : ''}`.trim();
+          chip.className = `stop-chip ${idx === defaultVariantIdx ? 'active' : ''}`.trim();
           chip.textContent = sameOrigin
             ? v.toStation
             : sameDest
@@ -4748,6 +4856,50 @@ function enforceDeterministicAgentRules(
     next.passengers.length > 0
   ) {
     next.passengers = sanitizePassengerObjects([...currentForm.passengers, ...next.passengers]);
+  }
+
+  // Recall Persistent Family Memory Profile defaults (explicit prompt choices ALWAYS win over saved memory!)
+  const effectivePassengersForMemory =
+    Array.isArray(next.passengers) && next.passengers.length > 0
+      ? next.passengers
+      : !treatAsNewTrip
+      ? currentForm.passengers || []
+      : [];
+  const matchedMemoryProfiles = getMatchedProfilesForPassengers(effectivePassengersForMemory);
+
+  if (matchedMemoryProfiles.length > 0) {
+    const hasExplicitClassNow =
+      Boolean(localIntent && localIntent.explicitClass) ||
+      Boolean(next.travelClass && String(next.travelClass).trim());
+    if (!hasExplicitClassNow && (treatAsNewTrip || !sessionRequestedClass)) {
+      const explicitProfCls = matchedMemoryProfiles.map((p) => p.preferredClass).find(Boolean);
+      const habitualCls = matchedMemoryProfiles
+        .map((p) => (p.learnedStats && p.learnedStats.bookingsCount >= 2 ? p.learnedStats.lastClass : ''))
+        .find(Boolean);
+      if (explicitProfCls || habitualCls) {
+        next.travelClass = explicitProfCls || habitualCls;
+      }
+    }
+
+    const hasExplicitFoodNow =
+      Boolean(localIntent && localIntent.explicitFood) ||
+      Boolean(next.foodPreference && String(next.foodPreference).trim());
+    if (!hasExplicitFoodNow) {
+      if (matchedMemoryProfiles.some((p) => p.foodPreference === 'NO_FOOD')) {
+        next.foodPreference = 'NO_FOOD';
+      } else if (matchedMemoryProfiles.some((p) => p.foodPreference === 'WANT_FOOD')) {
+        next.foodPreference = 'WANT_FOOD';
+      }
+    }
+
+    if (!next.reservationChoice) {
+      const lbGuardCount = matchedMemoryProfiles.filter((p) => p.requireLowerBerthGuard).length;
+      if (lbGuardCount >= 2) {
+        next.reservationChoice = 'Book, only if 2 lower berths are allotted.';
+      } else if (lbGuardCount === 1) {
+        next.reservationChoice = 'Book, only if at least 1 lower berth is allotted.';
+      }
+    }
   }
 
   const targetQuota = String(
@@ -5845,6 +5997,13 @@ saveKeyBtn.addEventListener('click', () => {
     localStorage.removeItem(RAILRADAR_QUOTA_STORAGE);
   }
 
+  if (typeof sendToExtension === 'function') {
+    sendToExtension({
+      action: 'SYNC_NOTIFY_AUTH',
+      apiOrigin: window.location.origin,
+      localGeminiKey: gKey
+    });
+  }
   renderRailRadarQuotaBadge();
   apiKeyPanel.classList.add('hidden');
   showToast(
@@ -6139,6 +6298,13 @@ if (IS_LOCAL_DEV) {
     apiKeyPanel.classList.remove('hidden');
     geminiKeyInput.value = getGeminiKey();
     railRadarKeyInput.value = getRailRadarKey();
+  }
+  if (getGeminiKey() && typeof sendToExtension === 'function') {
+    sendToExtension({
+      action: 'SYNC_NOTIFY_AUTH',
+      apiOrigin: window.location.origin,
+      localGeminiKey: getGeminiKey()
+    });
   }
   renderRailRadarQuotaBadge();
 } else {
@@ -6849,7 +7015,7 @@ CONVERSATIONAL & SPELLING INTELLIGENCE RULES:
    - REAL IRCTC TIMING ACCURACY: 60-day ARP opens at 08:00 AM IST based on Train Origin Date (if Origin Date == ${clock.arp60DayIst}, before 08:00 AM IST it opens at 8 AM today -> mode "ARP"; after 08:00 AM IST it ALREADY opened at 8 AM today -> mode "NORMAL"). Tatkal opens 1 day prior at 10:00 AM IST (AC: 2A/3A/3E/CC) and 11:00 AM IST (Non-AC: SL/2S); no Tatkal in 1A/EC; max 4 passengers per Tatkal PNR; Option B for tomorrow without "tatkal" keeps quota "GENERAL".
 2. SECOND, at the very end of your message, output \`${ACTION_OPEN_TAG}\`, a single valid JSON object, and \`${ACTION_CLOSE_TAG}\`:
 ${ACTION_OPEN_TAG}
-{"applyToForm":true,"isNewTrip":false,"searchTrains":true,"wantConnecting":false,"fromStationCodes":[],"toStationCodes":[],"suggestedHubs":[],"advisorTip":"","recommendedTrainNumber":"","clarifyingQuestion":"","suggestedReplies":["..."],"itineraryTitle":"","itineraryLegs":[],"planUpdates":{}}
+{"applyToForm":true,"isNewTrip":false,"searchTrains":true,"wantConnecting":false,"fromStationCodes":[],"toStationCodes":[],"suggestedHubs":[],"advisorTip":"","recommendedTrainNumber":"","clarifyingQuestion":"","suggestedReplies":["..."],"itineraryTitle":"","itineraryLegs":[],"memoryUpdates":[],"planUpdates":{}}
 ${ACTION_CLOSE_TAG}
 
 RULES FOR THE TRAILING JSON BLOCK:
@@ -6858,6 +7024,7 @@ RULES FOR THE TRAILING JSON BLOCK:
 - "searchTrains": Set TRUE (with full city terminal arrays in "fromStationCodes" and "toStationCodes", e.g. Mumbai ["CSMT","MMCT","LTT","BDTS","DR","DDR","BVI","ADH","TNA","KYN","PNVL","BSR"], Delhi ["NDLS","NZM","ANVT","DEE","DLI"], Jhansi ["VGLJ","JHS"]) whenever a single route is given/updated and no specific 5-digit trainNumber was locked in yet.
 - "itineraryLegs": Populate ONLY when planning a Round Trip (Onward + Return) or Multi-City tour (2+ legs).
 - "suggestedReplies": 2 to 4 short, natural conversational follow-up chips (max 55 chars each).
+- "memoryUpdates": Whenever the user asks to save, remember, or update a family member's standing travel preferences (e.g. "Remember Mom prefers 2A, lower berth, no food, and Bandra or Borivali"), populate \`"memoryUpdates": [{"nickname":"Mom","masterName":"SUNITA BANSAL","defaultBerth":"Lower","preferredClass":"2A","foodPreference":"NO_FOOD","preferredTerminals":["BDTS","BVI"],"requireLowerBerthGuard":true,"seniorOrElder":true}]\`. If updating an existing nickname in Saved Family Nicknames, reuse their saved \`masterName\`. Also proactively honor each named passenger's saved memory traits (preferredTerminals, preferredClass, defaultBerth, foodPreference, seniorOrElder) unless overridden in the current prompt!
 - "planUpdates": Include ONLY changed/stated fields (mode, quota, travelDate "DD/MM/YYYY", fromStation, toStation, trainNumber, travelClass, backupClass, paymentMethod, netbankingBank, foodPreference, reservationChoice, passengers).`;
   }
 
@@ -7096,6 +7263,13 @@ RULES FOR THE TRAILING JSON BLOCK:
       if (liveBotBubble) {
         liveBotBubble.div.remove();
         liveBotBubble = null;
+      }
+
+      if (Array.isArray(parsed.memoryUpdates) && parsed.memoryUpdates.length > 0) {
+        const savedMem = applyAiMemoryUpdates(parsed.memoryUpdates);
+        if (savedMem.length > 0) {
+          showToast(`🧠 Saved Family Memory: ${savedMem.join(', ')}`);
+        }
       }
 
       const rawUpdates = parsed.planUpdates || {};
@@ -7355,7 +7529,8 @@ RULES FOR THE TRAILING JSON BLOCK:
     if (!raw) return false;
     const has5DigitTrain = /\b\d{5}\b/.test(raw);
     const asksSaveAlias =
-      /\b(nick\s*name|alias|shortcut|save\s+.+\s+as|remember\s+.+\s+as|map\s+.+\s+to)\b/i.test(raw);
+      /\b(nick\s*name|alias|shortcut|save\s+.+\s+as|map\s+.+\s+to)\b/i.test(raw) &&
+      !/\b(prefer|prefers|always|berth|lower|food|terminal|station|bandra|borivali|thane|class|[123]a|sl)\b/i.test(raw);
     if (has5DigitTrain || asksSaveAlias) return false;
 
     // If user asks a route/halt verification question about a named train ("does paschim express stop at kota?"),

@@ -7,7 +7,7 @@ function stampVersion() {
 }
 stampVersion();
 
-const ALLOWED_STORAGE_KEYS = ['bookingPlan', 'savedTrips', 'familyAliases'];
+const ALLOWED_STORAGE_KEYS = ['bookingPlan', 'savedTrips', 'familyAliases', 'familyEpisodicMemory'];
 
 function rememberDashboardUrl() {
   try {
@@ -27,7 +27,9 @@ function broadcastStateToWebApp() {
         'paymentStarted',
         'savedTrips',
         'familyAliases',
-        'pendingBookingAlert'
+        'familyEpisodicMemory',
+        'pendingBookingAlert',
+        'lastSystem2Heal'
       ],
       (data) => {
         if (chrome.runtime.lastError) return;
@@ -47,7 +49,7 @@ function broadcastStateToWebApp() {
 
 window.addEventListener('message', (event) => {
   if (event.source !== window || !event.data || event.data.source !== 'VANDE_WEB_31') return;
-  const { action, plan, storagePatch, apiOrigin, familyPasscode, dedupeKey } = event.data;
+  const { action, plan, storagePatch, apiOrigin, familyPasscode, localGeminiKey, dedupeKey } = event.data;
 
   try {
     if (action === 'GET_STATE') {
@@ -56,12 +58,18 @@ window.addEventListener('message', (event) => {
       return;
     }
 
-    if (action === 'SYNC_NOTIFY_AUTH' && apiOrigin && familyPasscode) {
-      chrome.storage.local.set({
-        notifyConfig: {
-          apiOrigin: String(apiOrigin).replace(/\/+$/, ''),
-          familyPasscode: String(familyPasscode).trim()
+    if (action === 'SYNC_NOTIFY_AUTH' && (apiOrigin || familyPasscode || localGeminiKey !== undefined)) {
+      chrome.storage.local.get(['notifyConfig'], (prev) => {
+        const existing = (prev && prev.notifyConfig) || {};
+        const nextCfg = { ...existing };
+        if (apiOrigin) nextCfg.apiOrigin = String(apiOrigin).replace(/\/+$/, '');
+        if (typeof familyPasscode === 'string' && familyPasscode.trim()) {
+          nextCfg.familyPasscode = familyPasscode.trim();
         }
+        if (typeof localGeminiKey === 'string') {
+          nextCfg.localGeminiKey = localGeminiKey.trim();
+        }
+        chrome.storage.local.set({ notifyConfig: nextCfg });
       });
       return;
     }

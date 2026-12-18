@@ -311,6 +311,9 @@ function parsePassengerLine(raw) {
 function formatPassengerInput(p) {
   if (!p) return '';
   if (typeof p === 'string') return p;
+  if (p.berth && !p.age && !p.gender) {
+    return `${p.name || ''}, , , ${p.berth}`;
+  }
   return [p.name, p.age, p.gender, p.berth].filter(Boolean).join(', ');
 }
 
@@ -559,36 +562,515 @@ function renderSavedTripsUI() {
   deleteTripBtn.disabled = !savedTripsSelect.value;
 }
 
+// --- Persistent Family Memory Profiles (Semantic Traits + Implicit Episodic Learning) ---
+let editingAliasId = '';
+let lastShownSystem2HealAt = 0;
+let memoryDrawerEls = null;
+
+const VALID_BERTH_PREFS = ['', 'Lower', 'Side Lower', 'Middle', 'Upper', 'Side Upper', 'Window Side', 'No Preference'];
+
+function normalizeBerthPreferenceLabel(rawBerth) {
+  const s = String(rawBerth || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s === 'lb' || s === 'lower' || s === 'lower berth') return 'Lower';
+  if (s === 'sl' || s === 'side lower' || s === 'side lower berth') return 'Side Lower';
+  if (s === 'mb' || s === 'middle' || s === 'middle berth') return 'Middle';
+  if (s === 'ub' || s === 'upper' || s === 'upper berth') return 'Upper';
+  if (s === 'su' || s === 'side upper' || s === 'side upper berth') return 'Side Upper';
+  if (s === 'ws' || s === 'window' || s === 'window side') return 'Window Side';
+  if (s === 'np' || s === 'no preference') return 'No Preference';
+  return VALID_BERTH_PREFS.find((b) => b.toLowerCase() === s) || '';
+}
+
+function normalizeFamilyProfile(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const nickname = String(raw.nickname || '').trim().slice(0, 24);
+  const masterName = String(raw.masterName || '').trim().toUpperCase().slice(0, 80);
+  if (!nickname || !masterName) return null;
+
+  const rawTerminals = Array.isArray(raw.preferredTerminals)
+    ? raw.preferredTerminals
+    : String(raw.preferredTerminals || '').split(/[\s,/]+/);
+  const preferredTerminals = [];
+  for (const code of rawTerminals) {
+    const cleanCode = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleanCode && cleanCode.length <= 6 && !preferredTerminals.includes(cleanCode)) {
+      preferredTerminals.push(cleanCode);
+    }
+    if (preferredTerminals.length >= 5) break;
+  }
+
+  const cls = String(raw.preferredClass || '').trim().toUpperCase();
+  const preferredClass = ALL_CLASSES.includes(cls) ? cls : '';
+
+  const rawFood = String(raw.foodPreference || '').trim().toUpperCase();
+  const foodPreference = rawFood === 'NO_FOOD' || rawFood === 'WANT_FOOD' ? rawFood : '';
+
+  const rawStats = raw.learnedStats && typeof raw.learnedStats === 'object' ? raw.learnedStats : {};
+  const learnedStats = {
+    bookingsCount: Math.max(0, parseInt(rawStats.bookingsCount, 10) || 0),
+    classCounts: rawStats.classCounts && typeof rawStats.classCounts === 'object' ? { ...rawStats.classCounts } : {},
+    lastClass: ALL_CLASSES.includes(String(rawStats.lastClass || '').toUpperCase())
+      ? String(rawStats.lastClass).toUpperCase()
+      : '',
+    lastPaymentMethod: String(rawStats.lastPaymentMethod || ''),
+    lastRoute: String(rawStats.lastRoute || ''),
+    updatedAt: Number(rawStats.updatedAt) || 0
+  };
+
+  return {
+    id: raw.id || `alias_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    nickname,
+    masterName,
+    defaultBerth: normalizeBerthPreferenceLabel(raw.defaultBerth),
+    preferredClass,
+    foodPreference,
+    preferredTerminals,
+    requireLowerBerthGuard: Boolean(raw.requireLowerBerthGuard),
+    seniorOrElder: Boolean(raw.seniorOrElder),
+    notes: String(raw.notes || '').trim().slice(0, 140),
+    learnedStats
+  };
+}
+
+function findFamilyProfileByAnyName(nameOrNick) {
+  const clean = String(nameOrNick || '').trim().toLowerCase();
+  if (!clean) return null;
+  const byNick = resolveNickname(clean);
+  if (byNick) return normalizeFamilyProfile(byNick);
+  const byMaster = familyAliases.find((a) => String((a && a.masterName) || '').trim().toLowerCase() === clean);
+  if (byMaster) return normalizeFamilyProfile(byMaster);
+  // Also match first-name prefix if unique in familyAliases (e.g., "NIRMIT" -> "NIRMIT BANSAL")
+  const prefixHits = familyAliases.filter((a) => {
+    const m = String((a && a.masterName) || '').trim().toLowerCase();
+    return m && m.split(/\s+/)[0] === clean;
+  });
+  return prefixHits.length === 1 ? normalizeFamilyProfile(prefixHits[0]) : null;
+}
+
+function formatProfileTraitSummary(prof) {
+  if (!prof) return '';
+  const bits = [];
+  if (prof.preferredClass) bits.push(prof.preferredClass);
+  else if (prof.learnedStats && prof.learnedStats.bookingsCount >= 2 && prof.learnedStats.lastClass) {
+    bits.push(`~${prof.learnedStats.lastClass}`);
+  }
+  if (prof.defaultBerth && prof.defaultBerth !== 'No Preference') bits.push(prof.defaultBerth);
+  if (prof.foodPreference === 'NO_FOOD') bits.push('No Food');
+  else if (prof.foodPreference === 'WANT_FOOD') bits.push('Want Food');
+  if (Array.isArray(prof.preferredTerminals) && prof.preferredTerminals.length > 0) {
+    bits.push(prof.preferredTerminals.join('/'));
+  }
+  if (prof.requireLowerBerthGuard) bits.push('LB Guard');
+  if (prof.seniorOrElder) bits.push('Comfort Hrs');
+  if (prof.learnedStats && prof.learnedStats.bookingsCount > 0) {
+    bits.push(`${prof.learnedStats.bookingsCount} trip${prof.learnedStats.bookingsCount > 1 ? 's' : ''}`);
+  }
+  return bits.join(' · ');
+}
+
+function upsertFamilyMemoryProfile(patch) {
+  if (!patch || typeof patch !== 'object') return null;
+  const rawNick = String(patch.nickname || '').trim();
+  const rawMaster = String(patch.masterName || '').trim().toUpperCase();
+
+  let idx = -1;
+  if (patch.id) {
+    idx = familyAliases.findIndex((a) => a && a.id === patch.id);
+  }
+  if (idx === -1 && rawNick) {
+    idx = familyAliases.findIndex((a) => a && a.nickname.toLowerCase() === rawNick.toLowerCase());
+  }
+  if (idx === -1 && rawMaster) {
+    idx = familyAliases.findIndex((a) => a && a.masterName.toLowerCase() === rawMaster.toLowerCase());
+  }
+
+  const prev = idx !== -1 ? normalizeFamilyProfile(familyAliases[idx]) : null;
+  const merged = normalizeFamilyProfile({
+    ...(prev || {}),
+    id: (prev && prev.id) || patch.id || `alias_${Date.now()}`,
+    nickname: rawNick || (prev && prev.nickname) || '',
+    masterName: rawMaster || (prev && prev.masterName) || '',
+    defaultBerth: patch.defaultBerth !== undefined ? patch.defaultBerth : prev ? prev.defaultBerth : '',
+    preferredClass: patch.preferredClass !== undefined ? patch.preferredClass : prev ? prev.preferredClass : '',
+    foodPreference: patch.foodPreference !== undefined ? patch.foodPreference : prev ? prev.foodPreference : '',
+    preferredTerminals:
+      patch.preferredTerminals !== undefined ? patch.preferredTerminals : prev ? prev.preferredTerminals : [],
+    requireLowerBerthGuard:
+      patch.requireLowerBerthGuard !== undefined
+        ? Boolean(patch.requireLowerBerthGuard)
+        : prev
+        ? prev.requireLowerBerthGuard
+        : false,
+    seniorOrElder:
+      patch.seniorOrElder !== undefined ? Boolean(patch.seniorOrElder) : prev ? prev.seniorOrElder : false,
+    notes: patch.notes !== undefined ? patch.notes : prev ? prev.notes : '',
+    learnedStats: (prev && prev.learnedStats) || undefined
+  });
+
+  if (!merged) return null;
+
+  if (idx !== -1) familyAliases[idx] = merged;
+  else familyAliases.push(merged);
+
+  renderAliasesUI();
+  sendToExtension({ action: 'SAVE_DATA', storagePatch: { familyAliases } });
+  return merged;
+}
+
+function recordEpisodicBookingMemory(plan) {
+  if (!plan || !Array.isArray(plan.passengers) || plan.passengers.length === 0) return;
+  let updatedAny = false;
+
+  for (const psgn of plan.passengers) {
+    const pName = String((psgn && psgn.name) || '').trim();
+    if (!pName) continue;
+    const found = findFamilyProfileByAnyName(pName);
+    if (!found) continue;
+    const idx = familyAliases.findIndex((a) => a && a.id === found.id);
+    if (idx === -1) continue;
+
+    const prof = normalizeFamilyProfile(familyAliases[idx]);
+    const stats = {
+      ...(prof.learnedStats || {}),
+      classCounts: { ...((prof.learnedStats && prof.learnedStats.classCounts) || {}) }
+    };
+    stats.bookingsCount = (Number(stats.bookingsCount) || 0) + 1;
+    if (plan.travelClass && ALL_CLASSES.includes(plan.travelClass)) {
+      stats.classCounts[plan.travelClass] = (Number(stats.classCounts[plan.travelClass]) || 0) + 1;
+      const topCls = Object.entries(stats.classCounts).sort((a, b) => Number(b[1]) - Number(a[1]))[0];
+      stats.lastClass = topCls ? topCls[0] : plan.travelClass;
+    }
+    if (plan.paymentMethod) stats.lastPaymentMethod = plan.paymentMethod;
+    if (plan.fromStation && plan.toStation) stats.lastRoute = `${plan.fromStation}->${plan.toStation}`;
+    stats.updatedAt = Date.now();
+
+    // Gently adopt berth preference if none was explicitly saved yet and passenger used one
+    const nextDefaultBerth =
+      prof.defaultBerth || (psgn.berth ? normalizeBerthPreferenceLabel(psgn.berth) : '');
+
+    familyAliases[idx] = {
+      ...prof,
+      defaultBerth: nextDefaultBerth,
+      learnedStats: stats
+    };
+    updatedAny = true;
+  }
+
+  if (updatedAny) {
+    renderAliasesUI();
+    sendToExtension({ action: 'SAVE_DATA', storagePatch: { familyAliases } });
+  }
+}
+
+window.VandeFamilyMemory = {
+  normalizeProfile: normalizeFamilyProfile,
+  findProfile: findFamilyProfileByAnyName,
+  upsertProfile: upsertFamilyMemoryProfile,
+  recordEpisodicBooking: recordEpisodicBookingMemory,
+  formatSummary: formatProfileTraitSummary
+};
+
+function ensureFamilyMemoryDrawerUI() {
+  if (memoryDrawerEls || !aliasManageList || !aliasManageList.parentElement) return memoryDrawerEls;
+
+  if (!document.getElementById('vandeMemoryStyles')) {
+    const st = document.createElement('style');
+    st.id = 'vandeMemoryStyles';
+    st.textContent = `
+      .vande-mem-toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 7px;
+      }
+      .vande-mem-toggle-btn {
+        height: 25px;
+        padding: 0 10px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        background: rgba(37, 99, 235, 0.2);
+        color: #bfdbfe;
+        border: 1px solid rgba(96, 165, 250, 0.38);
+        cursor: pointer;
+      }
+      .vande-mem-toggle-btn:hover {
+        background: rgba(249, 115, 22, 0.25);
+        color: #ffedd5;
+        border-color: rgba(251, 146, 60, 0.55);
+      }
+      .vande-mem-drawer {
+        margin-top: 8px;
+        padding: 10px;
+        border-radius: 10px;
+        background: rgba(4, 11, 26, 0.65);
+        border: 1px solid rgba(148, 163, 184, 0.26);
+      }
+      .vande-mem-drawer.hidden { display: none !important; }
+      .vande-mem-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .vande-mem-checks {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 8px;
+        font-size: 11.5px;
+        color: #e2e8f0;
+      }
+      .vande-mem-checks label {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        cursor: pointer;
+        font-weight: 600;
+      }
+      .alias-row-main {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+      .alias-trait-badges {
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #fdba74;
+      }
+      .alias-row-actions {
+        display: flex;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+    `;
+    document.head.appendChild(st);
+  }
+
+  const toggleRow = document.createElement('div');
+  toggleRow.className = 'vande-mem-toggle-row';
+
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'vande-mem-toggle-btn';
+  toggleBtn.textContent = '🧠 + Memory Preferences (Berth, Class, Stations)';
+
+  const cancelEditBtn = document.createElement('button');
+  cancelEditBtn.type = 'button';
+  cancelEditBtn.className = 'btn-sm btn-light hidden';
+  cancelEditBtn.textContent = 'Cancel Edit';
+
+  toggleRow.append(toggleBtn, cancelEditBtn);
+
+  const drawer = document.createElement('div');
+  drawer.className = 'vande-mem-drawer hidden';
+  drawer.innerHTML = `
+    <div class="vande-mem-grid">
+      <div class="field">
+        <label for="aliasBerthPrefSelect">Default Berth</label>
+        <select id="aliasBerthPrefSelect">
+          <option value="">Any / Master List</option>
+          <option value="Lower">Lower</option>
+          <option value="Side Lower">Side Lower</option>
+          <option value="Middle">Middle</option>
+          <option value="Upper">Upper</option>
+          <option value="Side Upper">Side Upper</option>
+          <option value="Window Side">Window Side</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="aliasClassPrefSelect">Preferred Class</label>
+        <select id="aliasClassPrefSelect">
+          <option value="">Auto / Trip Default</option>
+          <option value="SL">SL (Sleeper)</option>
+          <option value="3E">3E (AC 3 Economy)</option>
+          <option value="3A">3A (AC 3 Tier)</option>
+          <option value="2A">2A (AC 2 Tier)</option>
+          <option value="1A">1A (First AC)</option>
+          <option value="CC">CC (Chair Car)</option>
+          <option value="EC">EC (Exec Chair)</option>
+          <option value="2S">2S (Second Sitting)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="aliasFoodPrefSelect">Food Preference</label>
+        <select id="aliasFoodPrefSelect">
+          <option value="">No Default</option>
+          <option value="NO_FOOD">No Food (Skip Pantry)</option>
+          <option value="WANT_FOOD">Want Food</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="aliasTerminalsInput">Preferred Terminals</label>
+        <input id="aliasTerminalsInput" class="upper" type="text" placeholder="e.g., BDTS, BVI or TNA" maxlength="32" />
+      </div>
+    </div>
+    <div class="vande-mem-checks">
+      <label><input id="aliasLbGuardChk" type="checkbox" /> Require Lower-Berth Allotment Guard</label>
+      <label><input id="aliasSeniorComfortChk" type="checkbox" /> Avoid 1–5 AM Elder Arrivals</label>
+    </div>
+  `;
+
+  aliasManageList.parentElement.insertBefore(toggleRow, aliasManageList);
+  aliasManageList.parentElement.insertBefore(drawer, aliasManageList);
+
+  memoryDrawerEls = {
+    toggleBtn,
+    cancelEditBtn,
+    drawer,
+    berthSel: drawer.querySelector('#aliasBerthPrefSelect'),
+    classSel: drawer.querySelector('#aliasClassPrefSelect'),
+    foodSel: drawer.querySelector('#aliasFoodPrefSelect'),
+    terminalsInp: drawer.querySelector('#aliasTerminalsInput'),
+    lbGuardChk: drawer.querySelector('#aliasLbGuardChk'),
+    seniorChk: drawer.querySelector('#aliasSeniorComfortChk')
+  };
+
+  toggleBtn.addEventListener('click', () => {
+    drawer.classList.toggle('hidden');
+  });
+
+  cancelEditBtn.addEventListener('click', () => {
+    clearMemoryDrawerInputs();
+  });
+
+  return memoryDrawerEls;
+}
+
+function clearMemoryDrawerInputs() {
+  editingAliasId = '';
+  aliasNicknameInput.value = '';
+  aliasMasterNameInput.value = '';
+  saveAliasBtn.textContent = 'Save';
+  if (!memoryDrawerEls) return;
+  memoryDrawerEls.berthSel.value = '';
+  memoryDrawerEls.classSel.value = '';
+  memoryDrawerEls.foodSel.value = '';
+  memoryDrawerEls.terminalsInp.value = '';
+  memoryDrawerEls.lbGuardChk.checked = false;
+  memoryDrawerEls.seniorChk.checked = false;
+  memoryDrawerEls.cancelEditBtn.classList.add('hidden');
+}
+
+function loadProfileIntoMemoryEditor(profile) {
+  const els = ensureFamilyMemoryDrawerUI();
+  const norm = normalizeFamilyProfile(profile);
+  if (!els || !norm) return;
+  editingAliasId = norm.id;
+  aliasNicknameInput.value = norm.nickname;
+  aliasMasterNameInput.value = norm.masterName;
+  els.berthSel.value = norm.defaultBerth && norm.defaultBerth !== 'No Preference' ? norm.defaultBerth : '';
+  els.classSel.value = norm.preferredClass || '';
+  els.foodSel.value = norm.foodPreference || '';
+  els.terminalsInp.value = (norm.preferredTerminals || []).join(', ');
+  els.lbGuardChk.checked = Boolean(norm.requireLowerBerthGuard);
+  els.seniorChk.checked = Boolean(norm.seniorOrElder);
+  els.drawer.classList.remove('hidden');
+  els.cancelEditBtn.classList.remove('hidden');
+  saveAliasBtn.textContent = 'Update';
+  aliasNicknameInput.focus();
+}
+
+function formatPassengerWithMemory(prof) {
+  if (!prof) return '';
+  if (prof.defaultBerth && prof.defaultBerth !== 'No Preference') {
+    return `${prof.masterName}, , , ${prof.defaultBerth}`;
+  }
+  return prof.masterName;
+}
+
+function applyProfileDefaultsToCurrentForm(prof) {
+  if (!prof || currentArmed) return;
+  if (prof.preferredClass && ALL_CLASSES.includes(prof.preferredClass)) {
+    classSelect.value = prof.preferredClass;
+    syncBackupClassOptions();
+  }
+  if (prof.foodPreference === 'NO_FOOD' || prof.foodPreference === 'WANT_FOOD') {
+    foodPrefSelect.value = prof.foodPreference;
+  }
+  syncReservationChoices();
+  if (prof.requireLowerBerthGuard) {
+    const guardedCount = Array.from(psgnList.querySelectorAll('input'))
+      .map((inp) => parsePassengerLine(inp.value))
+      .filter(Boolean)
+      .filter((p) => {
+        const mProf = findFamilyProfileByAnyName(p.name);
+        return mProf && mProf.requireLowerBerthGuard;
+      }).length;
+    const desiredChoice =
+      guardedCount >= 2 ? RESERVATION_CHOICES.TWO_LOWER.value : RESERVATION_CHOICES.ONE_LOWER.value;
+    syncReservationChoices(desiredChoice);
+  }
+}
+
 function renderAliasesUI() {
+  ensureFamilyMemoryDrawerUI();
   aliasChipsBar.replaceChildren();
   aliasManageList.replaceChildren();
+
+  familyAliases = (familyAliases || []).map(normalizeFamilyProfile).filter(Boolean);
 
   if (familyAliases.length > 0) {
     aliasChipsBar.classList.remove('hidden');
     for (const item of familyAliases) {
+      const traitSummary = formatProfileTraitSummary(item);
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'chip';
-      chip.textContent = `+ ${item.nickname}`;
-      chip.title = `${item.nickname} → ${item.masterName}`;
+      chip.textContent = `+ ${item.nickname}${item.defaultBerth ? ` (${item.defaultBerth})` : ''}`;
+      chip.title = traitSummary
+        ? `${item.nickname} → ${item.masterName} [${traitSummary}]`
+        : `${item.nickname} → ${item.masterName}`;
       chip.addEventListener('click', () => {
         const inputs = Array.from(psgnList.querySelectorAll('input'));
-        if (inputs.some((i) => i.value.trim().toLowerCase() === item.masterName.toLowerCase())) {
+        const alreadyIn = inputs.some((i) => {
+          const parsed = parsePassengerLine(i.value);
+          return parsed && parsed.name.toLowerCase() === item.masterName.toLowerCase();
+        });
+        if (alreadyIn) {
           showToast(`${item.nickname} is already in the passenger list.`);
           return;
         }
+        const formatted = formatPassengerWithMemory(item);
         const empty = inputs.find((i) => !i.value.trim());
-        if (empty) empty.value = item.masterName;
-        else addPassengerRow(item.masterName, false);
-        syncReservationChoices();
+        if (empty) empty.value = formatted;
+        else addPassengerRow(formatted, false);
+        applyProfileDefaultsToCurrentForm(item);
         queueDraftSave();
+        if (traitSummary) {
+          showToast(`Added ${item.nickname} with saved memory (${traitSummary})`);
+        }
       });
       aliasChipsBar.appendChild(chip);
 
       const row = document.createElement('div');
       row.className = 'alias-row';
+
+      const mainCol = document.createElement('div');
+      mainCol.className = 'alias-row-main';
       const label = document.createElement('span');
       label.textContent = `${item.nickname} → ${item.masterName}`;
+      mainCol.appendChild(label);
+
+      if (traitSummary) {
+        const sub = document.createElement('span');
+        sub.className = 'alias-trait-badges';
+        sub.textContent = `🧠 ${traitSummary}`;
+        mainCol.appendChild(sub);
+      }
+
+      const actionsCol = document.createElement('div');
+      actionsCol.className = 'alias-row-actions';
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn-sm btn-light';
+      editBtn.textContent = 'Edit';
+      editBtn.addEventListener('click', () => {
+        loadProfileIntoMemoryEditor(item);
+      });
 
       const del = document.createElement('button');
       del.type = 'button';
@@ -596,18 +1078,20 @@ function renderAliasesUI() {
       del.textContent = 'Remove';
       del.addEventListener('click', () => {
         familyAliases = familyAliases.filter((a) => a.id !== item.id);
+        if (editingAliasId === item.id) clearMemoryDrawerInputs();
         renderAliasesUI();
         sendToExtension({ action: 'SAVE_DATA', storagePatch: { familyAliases } });
       });
 
-      row.append(label, del);
+      actionsCol.append(editBtn, del);
+      row.append(mainCol, actionsCol);
       aliasManageList.appendChild(row);
     }
   } else {
     aliasChipsBar.classList.add('hidden');
     const hint = document.createElement('div');
     hint.className = 'hint';
-    hint.textContent = 'Save shortcuts like Mom or Dad so anyone can add passengers in 1 click.';
+    hint.textContent = 'Save family profiles (berth, class, preferred terminals, food) or teach them in chat.';
     aliasManageList.appendChild(hint);
   }
 }
@@ -704,6 +1188,7 @@ function armFromDashboard(openIrctcTab = false) {
     return;
   }
 
+  recordEpisodicBookingMemory(plan);
   sendToExtension({ action: 'ARM_AGENT', plan });
   showToast(openIrctcTab ? 'Agent ARMED — opening IRCTC!' : 'Agent ARMED in Chrome!');
 
@@ -725,6 +1210,16 @@ window.addEventListener('message', (event) => {
 
   familyAliases = Array.isArray(data.familyAliases) ? data.familyAliases : [];
   renderAliasesUI();
+
+  if (
+    data.lastSystem2Heal &&
+    data.lastSystem2Heal.at &&
+    data.lastSystem2Heal.at > lastShownSystem2HealAt &&
+    Date.now() - data.lastSystem2Heal.at < 25000
+  ) {
+    lastShownSystem2HealAt = data.lastSystem2Heal.at;
+    showToast(`🧠 System-2 Vision recovered IRCTC step: ${data.lastSystem2Heal.reason || data.lastSystem2Heal.stage}`);
+  }
 
   renderAgentStatusUI(data.armed, data.agentAlert);
 
@@ -761,15 +1256,22 @@ saveAliasBtn.addEventListener('click', () => {
     showToast('Enter both a Nickname and exact IRCTC Master List name.', true);
     return;
   }
-  const idx = familyAliases.findIndex((a) => a.nickname.toLowerCase() === nickname.toLowerCase());
-  if (idx !== -1) familyAliases[idx] = { ...familyAliases[idx], nickname, masterName };
-  else familyAliases.push({ id: `alias_${Date.now()}`, nickname, masterName });
+  const els = ensureFamilyMemoryDrawerUI();
+  const saved = upsertFamilyMemoryProfile({
+    id: editingAliasId || undefined,
+    nickname,
+    masterName,
+    defaultBerth: els ? els.berthSel.value : '',
+    preferredClass: els ? els.classSel.value : '',
+    foodPreference: els ? els.foodSel.value : '',
+    preferredTerminals: els ? els.terminalsInp.value : '',
+    requireLowerBerthGuard: els ? els.lbGuardChk.checked : false,
+    seniorOrElder: els ? els.seniorChk.checked : false
+  });
 
-  aliasNicknameInput.value = '';
-  aliasMasterNameInput.value = '';
-  renderAliasesUI();
-  sendToExtension({ action: 'SAVE_DATA', storagePatch: { familyAliases } });
-  showToast(`Saved nickname "${nickname}"!`);
+  clearMemoryDrawerInputs();
+  const summary = formatProfileTraitSummary(saved);
+  showToast(summary ? `Saved ${nickname} (${summary})!` : `Saved profile "${nickname}"!`);
 });
 
 savedTripsSelect.addEventListener('change', () => {

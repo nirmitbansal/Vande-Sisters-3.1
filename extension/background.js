@@ -289,9 +289,303 @@ async function handleBookingConfirmedAlert(ticket) {
   }
 }
 
+// --- System 2 Cognitive Escalation: Multimodal Vision + DOM Self-Healing ---
+const SYSTEM2_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite'
+];
+const activeSystem2Controllers = new Map();
+
+function abortSystem2ForTab(tabId) {
+  if (typeof tabId !== 'number') return;
+  const ctrl = activeSystem2Controllers.get(tabId);
+  if (ctrl) {
+    try {
+      ctrl.abort();
+    } catch (_) {}
+    activeSystem2Controllers.delete(tabId);
+  }
+}
+
+function sendCdpWithResult(tabId, method, params, timeoutMs = 950) {
+  return new Promise(async (resolve) => {
+    const attached = await attachTab(tabId);
+    if (!attached) return resolve(null);
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(null);
+      }
+    }, timeoutMs);
+
+    try {
+      const res = await chrome.debugger.sendCommand({ tabId }, method, params);
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(res || null);
+      }
+    } catch (_) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
+    }
+  });
+}
+
+async function captureTabScreenshotBase64(tabId, windowId, allowDebuggerCapture = true) {
+  // 1. Prefer CDP Page.captureScreenshot when debugger is already attached
+  if (allowDebuggerCapture && typeof tabId === 'number' && attachedTabs.has(tabId)) {
+    const cdpShot = await sendCdpWithResult(
+      tabId,
+      'Page.captureScreenshot',
+      { format: 'jpeg', quality: 46 },
+      850
+    );
+    if (cdpShot && typeof cdpShot.data === 'string' && cdpShot.data.length > 200) {
+      return cdpShot.data;
+    }
+  }
+
+  // 2. Fallback to chrome.tabs.captureVisibleTab (works on pg.irctcpayments.com where debugger is detached)
+  if (typeof windowId === 'number') {
+    try {
+      const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 46 });
+      if (typeof dataUrl === 'string') {
+        const commaIdx = dataUrl.indexOf(',');
+        if (commaIdx !== -1 && dataUrl.length - commaIdx > 200) {
+          return dataUrl.slice(commaIdx + 1);
+        }
+      }
+    } catch (_) {}
+  }
+  return '';
+}
+
+function extractFirstJsonObject(rawText) {
+  const s = String(rawText || '').trim();
+  if (!s) return null;
+  try {
+    const direct = JSON.parse(s);
+    if (direct && typeof direct === 'object') return direct;
+  } catch (_) {}
+
+  const start = s.indexOf('{');
+  const end = s.lastIndexOf('}');
+  if (start !== -1 && end > start) {
+    try {
+      const sub = JSON.parse(s.slice(start, end + 1));
+      if (sub && typeof sub === 'object') return sub;
+    } catch (_) {}
+  }
+  return null;
+}
+
+function extractCandidateTextFromGemini(data) {
+  const parts =
+    (data &&
+      data.candidates &&
+      data.candidates[0] &&
+      data.candidates[0].content &&
+      data.candidates[0].content.parts) ||
+    [];
+  const clean = parts.filter((p) => p && !p.thought && typeof p.text === 'string');
+  return (clean.length > 0 ? clean : parts).map((p) => (p && p.text) || '').join('\n');
+}
+
+async function handleSystem2VisionHeal(tabId, windowId, payload) {
+  if (!payload || !Array.isArray(payload.candidates) || payload.candidates.length === 0) {
+    return { ok: false, error: 'No interactive candidates available.' };
+  }
+
+  const store = await chrome.storage.local.get(['notifyConfig', 'dashboardUrl', 'armed']);
+  if (!store.armed) {
+    return { ok: false, error: 'Agent disarmed.' };
+  }
+
+  const cfg = store.notifyConfig || {};
+  let apiOrigin = cfg.apiOrigin || '';
+  if (!apiOrigin && store.dashboardUrl) {
+    try {
+      apiOrigin = new URL(store.dashboardUrl).origin;
+    } catch (_) {}
+  }
+
+  const isHostedOrigin =
+    Boolean(apiOrigin) &&
+    !apiOrigin.includes('localhost') &&
+    !apiOrigin.includes('127.0.0.1') &&
+    apiOrigin.startsWith('http');
+  const hasHostedAuth = isHostedOrigin && Boolean(cfg.familyPasscode);
+  const localGeminiKey = String(cfg.localGeminiKey || '').trim();
+
+  if (!hasHostedAuth && !localGeminiKey) {
+    return {
+      ok: false,
+      error: 'No AI auth synced yet — unlock the web dashboard once to enable Vision Self-Healing.'
+    };
+  }
+
+  abortSystem2ForTab(tabId);
+  const controller = new AbortController();
+  if (typeof tabId === 'number') {
+    activeSystem2Controllers.set(tabId, controller);
+  }
+  const timer = setTimeout(() => controller.abort(), 5800);
+
+  try {
+    const allowCdpShot = !String(payload.url || '').includes('irctcpayments.com');
+    const screenshotB64 = await captureTabScreenshotBase64(tabId, windowId, allowCdpShot);
+    if (controller.signal.aborted) {
+      return { ok: false, abortedByUser: true, error: 'Aborted by manual user click.' };
+    }
+
+    const systemPrompt = `You are Vande Sisters 3.3 System-2 Vision Self-Healing Engine for Indian Railways (IRCTC) checkout.
+System-1 fast DOM reflexes hit an unexpected UI change, renamed button/card, or unfamiliar modal.
+Inspect the live screenshot (if attached), page excerpt, booking plan, and numbered interactive candidates (#id).
+
+STRICT SAFETY LAWS:
+1. NEVER select Back, Cancel, Logout, Sign Out, Reset, Clear, Home, or Modify Search.
+2. NEVER click Yes/OK/Proceed on any prompt saying seats/berths are unavailable or asking to book Waiting List (confirmBerthsOnly is mandatory).
+3. If a visible Captcha, OTP, Password, MPIN, or Card CVV input is waiting for human typing, return {"action":"WAIT_HUMAN","targetId":-1,"confidence":0.95,"reason":"Human input required"}.
+4. If a loading spinner or "Please wait" overlay is actively processing, return {"action":"WAIT_LOADING","targetId":-1,"confidence":0.9,"reason":"Page still loading"}.
+5. Otherwise, pick the single best candidate #id that advances the user's current stage goal (e.g., dismissing a benign advisory popup, selecting the matching payment tab/gateway card, revealing a UPI QR code, or clicking the primary Continue / Pay & Book action).
+
+Return ONLY valid JSON:
+{"action":"CLICK"|"WAIT_HUMAN"|"WAIT_LOADING","targetId":0,"confidence":0.0,"reason":"brief 3-8 word explanation"}`;
+
+    const userParts = [];
+    if (screenshotB64) {
+      userParts.push({
+        inlineData: {
+          mimeType: 'image/jpeg',
+          data: screenshotB64
+        }
+      });
+    }
+    userParts.push({
+      text: JSON.stringify({
+        stage: payload.stage || '',
+        url: payload.url || '',
+        stuckReason: payload.stuckReason || '',
+        stageGoal: payload.goal || '',
+        plan: payload.planSummary || {},
+        dialogText: payload.dialogText || '',
+        pageExcerpt: payload.pageExcerpt || '',
+        candidates: payload.candidates.slice(0, 32)
+      })
+    });
+
+    let rawAnswer = '';
+    let usedModel = SYSTEM2_MODELS[0];
+
+    if (hasHostedAuth) {
+      const resp = await fetch(`${apiOrigin}/api/gemini`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-family-passcode': cfg.familyPasscode
+        },
+        body: JSON.stringify({
+          model: SYSTEM2_MODELS[0],
+          models: SYSTEM2_MODELS,
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: userParts }],
+          generationConfig: {
+            temperature: 0.05,
+            maxOutputTokens: 220,
+            responseMimeType: 'application/json'
+          }
+        }),
+        signal: controller.signal
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        return { ok: false, error: (data && data.error && data.error.message) || `HTTP ${resp.status}` };
+      }
+      usedModel = data._activeModel || resp.headers.get('X-Active-Gemini-Model') || usedModel;
+      rawAnswer = extractCandidateTextFromGemini(data);
+    } else {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          SYSTEM2_MODELS[0]
+        )}:generateContent?key=${encodeURIComponent(localGeminiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ role: 'user', parts: userParts }],
+            generationConfig: {
+              temperature: 0.05,
+              maxOutputTokens: 220,
+              responseMimeType: 'application/json'
+            }
+          }),
+          signal: controller.signal
+        }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        return { ok: false, error: (data && data.error && data.error.message) || `HTTP ${resp.status}` };
+      }
+      rawAnswer = extractCandidateTextFromGemini(data);
+    }
+
+    if (controller.signal.aborted) {
+      return { ok: false, abortedByUser: true, error: 'Aborted by manual user click.' };
+    }
+
+    const decision = extractFirstJsonObject(rawAnswer);
+    if (!decision || typeof decision.action !== 'string') {
+      return { ok: false, error: 'Unparseable System-2 JSON.' };
+    }
+
+    return {
+      ok: true,
+      usedVision: Boolean(screenshotB64),
+      model: usedModel,
+      decision: {
+        action: String(decision.action || '').toUpperCase(),
+        targetId: Number.isInteger(Number(decision.targetId)) ? Number(decision.targetId) : -1,
+        confidence: Number(decision.confidence) || 0,
+        reason: String(decision.reason || '').trim().slice(0, 90)
+      }
+    };
+  } catch (err) {
+    const aborted = Boolean(controller.signal.aborted || (err && err.name === 'AbortError'));
+    return {
+      ok: false,
+      abortedByUser: aborted,
+      error: aborted ? 'Aborted' : (err && err.message) || 'System-2 timeout'
+    };
+  } finally {
+    clearTimeout(timer);
+    if (typeof tabId === 'number' && activeSystem2Controllers.get(tabId) === controller) {
+      activeSystem2Controllers.delete(tabId);
+    }
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const tabId = sender && sender.tab ? sender.tab.id : null;
+  const windowId = sender && sender.tab ? sender.tab.windowId : null;
   if (!msg || !msg.type) return false;
+
+  if (msg.type === 'SYSTEM2_ABORT') {
+    abortSystem2ForTab(tabId);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === 'SYSTEM2_VISION_HEAL') {
+    handleSystem2VisionHeal(tabId, windowId, msg.payload).then((res) => sendResponse(res));
+    return true;
+  }
 
   if (msg.type === 'CDP_ATTACH') {
     attachTab(tabId).then((ok) => sendResponse({ ok }));
