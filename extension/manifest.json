@@ -1,8 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Vande Sisters 3.1",
-  "version": "3.1.7",
-  "permissions": ["storage", "debugger", "tabs"],
+  "version": "3.1.9",
+  "permissions": [
+    "storage",
+    "debugger",
+    "tabs"
+  ],
   "host_permissions": [
     "https://timeapi.io/*",
     "https://worldtimeapi.org/*",
@@ -37,7 +41,9 @@
         "https://*.paytm.com/*",
         "https://*.paytmpayments.com/*"
       ],
-      "js": ["content.js"],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     },
     {
@@ -46,7 +52,9 @@
         "http://127.0.0.1/*",
         "https://vande-sisters-31-webapp.vercel.app/*"
       ],
-      "js": ["bridge.js"],
+      "js": [
+        "bridge.js"
+      ],
       "run_at": "document_start"
     }
   ]

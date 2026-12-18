@@ -30,6 +30,9 @@ let reviewRetries = 0;
 let lastPayBookClickTime = 0;
 let payBookRetries = 0;
 let postPaymentSeenAt = 0;
+let inFlightHoldUntil = 0;
+let sawRetryableSubmitError = false;
+let lastDisarmBadge = null;
 
 let psgnPageEnteredAt = 0;
 let psgnMinDwellMs = 45;
@@ -40,8 +43,8 @@ let paymentPageEnteredAt = 0;
 
 let lastModifySearchTime = 0;
 let nextKeepAliveDelayMs = 5200;
-let nextRushClassDelayMs = 760;
-let rushOpenOffsetSec = 0.14 + Math.random() * 0.28;
+let nextRushClassDelayMs = 480;
+let rushOpenOffsetSec = 0.05 + Math.random() * 0.11;
 let rushSawPreOpen = false;
 let rushFinalHitDone = false;
 let rushCheckedClassAfterHit = false;
@@ -585,6 +588,33 @@ function isSameInputDate(inputValue, target) {
   return parsed.day === target.day && parsed.month === target.month && parsed.year === target.year;
 }
 
+function isActionControlDisabledOrBusy(el) {
+  if (!el) return true;
+  const btn = el.closest('button, input, a, [role="button"]') || el;
+  if (btn.disabled || el.disabled) return true;
+  if (btn.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-disabled') === 'true') return true;
+  if (btn.getAttribute('aria-busy') === 'true' || el.getAttribute('aria-busy') === 'true') return true;
+  const cls = `${typeof el.className === 'string' ? el.className : ''} ${
+    typeof btn.className === 'string' ? btn.className : ''
+  }`;
+  if (/\b(disabled|disable|p-disabled|ui-state-disabled|btn-disabled)\b/i.test(cls)) return true;
+  const st = window.getComputedStyle(btn);
+  if (st.pointerEvents === 'none' || st.cursor === 'not-allowed') return true;
+  const innerSpin = btn.querySelector('.fa-spinner, .pi-spin, .spinner-border, .loader');
+  if (innerSpin && isVisible(innerSpin)) return true;
+  return false;
+}
+
+function hasDisabledVisibleButtonByText(text, exact = false) {
+  const needle = normalize(text);
+  return Array.from(document.querySelectorAll('button, input[type="submit"], input[type="button"]')).some((el) => {
+    if (!isVisible(el)) return false;
+    const txt = normalize(el.value || getCleanText(el));
+    if (!txt || !(exact ? txt === needle : txt.includes(needle))) return false;
+    return isActionControlDisabledOrBusy(el);
+  });
+}
+
 async function clickByText(root, selector, text, exact = false) {
   const needle = normalize(text);
   const matches = Array.from(root.querySelectorAll(selector))
@@ -592,7 +622,7 @@ async function clickByText(root, selector, text, exact = false) {
       const txt = getCleanText(el);
       return txt && (exact ? txt === needle : txt.includes(needle));
     })
-    .filter(isVisible)
+    .filter((el) => isVisible(el) && !isActionControlDisabledOrBusy(el))
     .sort((a, b) => getCleanText(a).length - getCleanText(b).length);
 
   if (matches.length > 0) {
@@ -616,9 +646,100 @@ async function waitForMatch(fn, timeoutMs = 2000, intervalMs = 12) {
 
 function isLoadingOverlayVisible() {
   const spinners = document.querySelectorAll(
-    '.preloader, .loader, p-progressspinner, .ui-blockui, .p-blockui, #preloaderP, .loading-bg, ngx-spinner, .spinner-border'
+    '.preloader, .loader, .loader-overlay, p-progressspinner, .ui-progress-spinner, .p-progress-spinner, .ui-blockui, .p-blockui, .ui-blockui-document, #preloaderP, .loading-bg, ngx-spinner, .spinner-border, .lds-roller, .lds-ring, .lds-dual-ring, .lds-ellipsis, .fa-spinner, .pi-spin, [aria-busy="true"], app-loader'
   );
   return Array.from(spinners).some(isVisible);
+}
+
+function isUnderProcessMessageText(txt) {
+  if (!txt) return false;
+  return (
+    txt.includes('under process') ||
+    txt.includes('already in process') ||
+    txt.includes('request in process') ||
+    txt.includes('being processed') ||
+    txt.includes('multiple requests') ||
+    txt.includes('do not submit multiple') ||
+    txt.includes('don\'t submit multiple') ||
+    txt.includes('previous request is') ||
+    (txt.includes('please wait') && !txt.includes('waiting list'))
+  );
+}
+
+function isRetryableServerFailureText(txt) {
+  if (!txt || isUnderProcessMessageText(txt)) return false;
+  return (
+    txt.includes('unable to process') ||
+    txt.includes('unable to retrieve') ||
+    txt.includes('service unavailable') ||
+    txt.includes('try after some time') ||
+    txt.includes('internal server error') ||
+    txt.includes('error occurred while processing') ||
+    txt.includes('network error') ||
+    txt.includes('connection timed out')
+  );
+}
+
+function hasActiveStageSubmissionInFlight() {
+  const u = window.location.href;
+  if (u.includes('/train-list')) return completedSteps.has('train-booked') && trainBookedAt > 0;
+  if (u.includes('/psgninput')) return lastContinueClickTime > 0;
+  if (u.includes('/reviewBooking')) return lastReviewClickTime > 0;
+  if (u.includes('/bkgPaymentOptions')) return completedSteps.has('payment-triggered') && lastPayBookClickTime > 0;
+  return false;
+}
+
+function extendAllSubmitTimersForInFlight(holdMs = 16000) {
+  if (!hasActiveStageSubmissionInFlight()) return;
+  const now = Date.now();
+  inFlightHoldUntil = Math.max(inFlightHoldUntil, now + holdMs);
+  sawRetryableSubmitError = false;
+  if (trainBookedAt > 0) trainBookedAt = now;
+  if (lastContinueClickTime > 0) lastContinueClickTime = now;
+  if (lastReviewClickTime > 0) lastReviewClickTime = now;
+  if (lastPayBookClickTime > 0) lastPayBookClickTime = now;
+}
+
+async function inspectAndHandleIrctcToasts() {
+  const onTrainListSearching =
+    window.location.href.includes('/train-list') && !completedSteps.has('train-booked');
+
+  const banners = Array.from(
+    document.querySelectorAll(
+      'p-toastitem, .ui-toast-message, .p-toast-message, [role="alert"], .alert-danger, .error-msg'
+    )
+  ).filter(isVisible);
+
+  for (const el of banners) {
+    const txt = getCleanText(el);
+    if (!txt) continue;
+
+    if (isUnderProcessMessageText(txt)) {
+      // Never pause Modify Search or class-tab polling on /train-list before Book Now is clicked
+      if (onTrainListSearching || !hasActiveStageSubmissionInFlight()) {
+        const closeBtn = el.querySelector('.ui-toast-close-icon, .p-toast-icon-close, button.close');
+        if (closeBtn && isVisible(closeBtn)) {
+          await dispatchZeroScrollClick(closeBtn);
+        }
+        return 'none';
+      }
+      extendAllSubmitTimersForInFlight(17000);
+      return 'under_process';
+    }
+
+    if (isRetryableServerFailureText(txt)) {
+      if (!onTrainListSearching) {
+        sawRetryableSubmitError = true;
+        inFlightHoldUntil = Math.max(inFlightHoldUntil, Date.now() + randInt(1350, 1800));
+      }
+      const closeBtn = el.querySelector('.ui-toast-close-icon, .p-toast-icon-close, button.close');
+      if (closeBtn && isVisible(closeBtn)) {
+        await dispatchZeroScrollClick(closeBtn);
+      }
+      return 'retryable_error';
+    }
+  }
+  return 'none';
 }
 
 // --- Schedule, Food, Payment Preference & Backup Class Helpers ---
@@ -735,9 +856,9 @@ function rollKeepAliveIntervalMs(secsToOpen) {
 function rollPostOpenClassIntervalMs() {
   if (sawHighLoadRecently) {
     sawHighLoadRecently = false;
-    return randInt(1150, 1580);
+    return randInt(880, 1180);
   }
-  return randInt(620, 1020);
+  return randInt(420, 680);
 }
 
 function isLoggedIn() {
@@ -763,10 +884,12 @@ async function disarmAgent(reason, badgeColor = '#5f6368') {
   state.armed = false;
   state.paymentStarted = false;
   state.needsReSearch = false;
+  lastDisarmBadge = { text: reason, color: badgeColor, at: Date.now() };
   stopWatching();
   detachTrustedInput();
-  await chrome.storage.local.set({ armed: false, paymentStarted: false, needsReSearch: false });
   log(reason, reason, badgeColor);
+  await chrome.storage.local.set({ armed: false, paymentStarted: false, needsReSearch: false });
+  updateBadge(reason, badgeColor);
 }
 
 // --- Journey-Check Alerts (Outside ARP / REGRET / NOT AVAILABLE / Departed / Cancelled) ---
@@ -939,54 +1062,84 @@ async function handleDialogs() {
       continue;
     }
 
+    if (isUnderProcessMessageText(txt)) {
+      const onTrainListBeforeBook =
+        window.location.href.includes('/train-list') && !completedSteps.has('train-booked');
+      if (onTrainListBeforeBook || !hasActiveStageSubmissionInFlight()) {
+        const closeIcon = dialog.querySelector('.ui-dialog-titlebar-close, .p-dialog-header-close, button.close');
+        if (closeIcon && isVisible(closeIcon)) await clickWithoutScrollJump(closeIcon);
+        else {
+          const okClicked = await clickByText(dialog, 'button, span, a', 'ok', true);
+          if (!okClicked) await clickByText(dialog, 'button, span, a', 'close', true);
+        }
+        continue;
+      }
+
+      extendAllSubmitTimersForInFlight(17000);
+      updateBadge('IRCTC Processing Request — Holding (No extra clicks)...', '#1a73e8');
+      await sleep(randInt(240, 360));
+      const closeIcon = dialog.querySelector('.ui-dialog-titlebar-close, .p-dialog-header-close, button.close');
+      if (closeIcon && isVisible(closeIcon)) {
+        await clickWithoutScrollJump(closeIcon);
+      } else {
+        const okClicked = await clickByText(dialog, 'button, span, a', 'ok', true);
+        if (!okClicked) await clickByText(dialog, 'button, span, a', 'close', true);
+      }
+      return 'paused';
+    }
+
     const isSeatUnavailablePrompt =
-      txt.includes('seats are not') ||
+      txt.includes('seats are not available') ||
       txt.includes('seat not available') ||
       txt.includes('seats not available') ||
       txt.includes('berths are not available') ||
+      txt.includes('confirm berths are not available') ||
+      txt.includes('confirmed berths are not available') ||
       txt.includes('all seats have been booked') ||
       txt.includes('all seats are booked') ||
       txt.includes('seats have been booked') ||
-      txt.includes('insufficient') ||
-      txt.includes('still want to proceed') ||
-      txt.includes('still like to proceed') ||
-      txt.includes('proceed with waiting') ||
-      (txt.includes('not available') && (txt.includes('proceed') || txt.includes('continue')));
+      txt.includes('proceed with waiting list') ||
+      txt.includes('book waiting list');
 
     if (isSeatUnavailablePrompt) {
       let clickedNo = await clickByText(dialog, 'button, span, a', 'no', true);
       if (!clickedNo) clickedNo = await clickByText(dialog, 'button, span, a', 'cancel', true);
       if (!clickedNo) clickedNo = await clickByText(dialog, 'button', 'no');
       beep(3, 520);
-      await disarmAgent(clickedNo ? 'Stopped - Seats unavailable (No)' : 'Stopped - Seats unavailable', '#d93025');
+      await disarmAgent(
+        clickedNo ? 'Stopped - Confirm Berths Sold Out (Clicked No)' : 'Stopped - Confirm Berths Sold Out',
+        '#d93025'
+      );
       return 'stopped';
     }
 
     const isRushMode = state.plan && (isTatkalQuota(state.plan.quota) || isArpMode(state.plan));
-    const isTransientRushDialog =
-      isRushMode &&
-      window.location.href.includes('/train-list') &&
-      (txt.includes('high load') ||
-        txt.includes('heavy load') ||
-        txt.includes('heavy traffic') ||
-        txt.includes('experiencing') ||
-        txt.includes('unable to process') ||
-        txt.includes('unable to retrieve') ||
-        txt.includes('booking not yet started') ||
-        txt.includes('outside advance reservation period') ||
-        txt.includes('try after some time') ||
-        txt.includes('service unavailable'));
+    const onTrainList = window.location.href.includes('/train-list');
+    const isTransientHighLoadDialog =
+      txt.includes('high load') ||
+      txt.includes('heavy load') ||
+      txt.includes('heavy traffic') ||
+      txt.includes('experiencing') ||
+      isRetryableServerFailureText(txt) ||
+      (isRushMode &&
+        onTrainList &&
+        (txt.includes('booking not yet started') || txt.includes('outside advance reservation period')));
 
-    if (isTransientRushDialog) {
+    if (isTransientHighLoadDialog) {
       sawHighLoadRecently = true;
       nextRushClassDelayMs = randInt(1150, 1580);
-      await sleep(randInt(45, 95));
+      if (!onTrainList) {
+        sawRetryableSubmitError = true;
+        inFlightHoldUntil = Math.max(inFlightHoldUntil, Date.now() + randInt(1450, 1950));
+      }
+      await sleep(randInt(60, 120));
       const closeIcon = dialog.querySelector('.ui-dialog-titlebar-close, .p-dialog-header-close, button.close');
       if (closeIcon && isVisible(closeIcon)) await clickWithoutScrollJump(closeIcon);
       else {
         const okClicked = await clickByText(dialog, 'button, span, a', 'ok', true);
         if (!okClicked) await clickByText(dialog, 'button, span, a', 'close', true);
       }
+      updateBadge('IRCTC High Load — Retrying safely...', '#e37400');
       continue;
     }
 
@@ -1659,8 +1812,10 @@ async function trySelectBoxAndBookNow(card, matchedBox, targetDate, bookWaitMs =
   if (bookBtn) {
     completedSteps.add('train-booked');
     trainBookedAt = Date.now();
+    sawRetryableSubmitError = false;
+    inFlightHoldUntil = Date.now() + 8000;
     await sleep(randInt(3, 8));
-    log('Clicking Book Now...', 'Clicking Book Now...');
+    log('Clicking Book Now...', 'Submitted Book Now — Waiting for Passenger Page...');
     await humanClick(bookBtn, { scrollMode: 'ifNeeded', holdMin: 6, holdMax: 14, skipApproachMove: true });
     return true;
   }
@@ -1680,7 +1835,9 @@ async function handleTimedRushTrainList(plan, targetDate) {
     if (readyBookBtn) {
       completedSteps.add('train-booked');
       trainBookedAt = Date.now();
-      log('Clicking Book Now...', 'Clicking Book Now...');
+      sawRetryableSubmitError = false;
+      inFlightHoldUntil = Date.now() + 8000;
+      log('Clicking Book Now...', 'Submitted Book Now — Waiting for Passenger Page...');
       await humanClick(readyBookBtn, { scrollMode: 'ifNeeded', holdMin: 6, holdMax: 14, skipApproachMove: true });
       return;
     }
@@ -3212,6 +3369,8 @@ async function clickPayAndBookWithBadge(badgeText) {
   if (payBtn) {
     completedSteps.add('payment-triggered');
     lastPayBookClickTime = Date.now();
+    sawRetryableSubmitError = false;
+    inFlightHoldUntil = Date.now() + 9000;
     payBookRetries++;
     state.paymentStarted = true;
     await chrome.storage.local.set({ paymentStarted: true });
@@ -3239,10 +3398,12 @@ function resetStageCounters() {
   lastPayBookClickTime = 0;
   payBookRetries = 0;
   postPaymentSeenAt = 0;
+  inFlightHoldUntil = 0;
+  sawRetryableSubmitError = false;
   lastPausedDialogKey = '';
 
   psgnPageEnteredAt = 0;
-  psgnMinDwellMs = randInt(35, 65);
+  psgnMinDwellMs = randInt(12, 25);
   psgnMissingAlertKey = '';
   psgnMasterRetryUsed = false;
   reviewPageEnteredAt = 0;
@@ -3250,8 +3411,8 @@ function resetStageCounters() {
 
   lastModifySearchTime = 0;
   nextKeepAliveDelayMs = randInt(4650, 6150);
-  nextRushClassDelayMs = randInt(620, 1020);
-  rushOpenOffsetSec = 0.14 + Math.random() * 0.28;
+  nextRushClassDelayMs = randInt(420, 680);
+  rushOpenOffsetSec = 0.05 + Math.random() * 0.11;
   rushSawPreOpen = false;
   rushFinalHitDone = false;
   rushCheckedClassAfterHit = false;
@@ -3298,7 +3459,10 @@ async function runEngine() {
     prewarmTrustedInput();
   }
 
-  if (isLoadingOverlayVisible()) return;
+  if (isLoadingOverlayVisible()) {
+    extendAllSubmitTimersForInFlight(6000);
+    return;
+  }
   isBusy = true;
 
   try {
@@ -3307,30 +3471,42 @@ async function runEngine() {
       resetStageCounters();
     }
 
+    const toastState = await inspectAndHandleIrctcToasts();
+    if (toastState === 'under_process') {
+      updateBadge('IRCTC Processing Request — Holding (No extra clicks)...', '#1a73e8');
+      return;
+    }
+
     const dialogOutcome = await handleDialogs();
     if (dialogOutcome === 'stopped' || dialogOutcome === 'paused') return;
 
     if (state.paymentStarted && host.includes('irctc.co.in') && !url.includes('/bkgPaymentOptions')) {
-      const isFlow =
+      const isPrePaymentFlow =
         url.includes('/train-search') ||
         url.includes('/train-list') ||
         url.includes('/psgninput') ||
         url.includes('/reviewBooking');
-      const bodyText = normalize(document.body.innerText);
-      const isResult = !isFlow || /confirm|failed|status|summary|ers/.test(url);
-      const hasMarkers = /pnr|booking confirmed|transaction failed|payment failed|booking failed|thank you for using/.test(bodyText);
 
-      if (isResult || hasMarkers) {
-        if (!postPaymentSeenAt) {
-          postPaymentSeenAt = Date.now();
-          updateBadge('Checking Result...', '#e37400');
+      if (!isPrePaymentFlow) {
+        const bodyText = normalize(document.body.innerText);
+        const isResultUrl = /confirm|failed|status|summary|ers/i.test(url);
+        const hasStrictResultMarkers =
+          /\bpnr\s*(?:no\.?|number)?[\s:\-]{0,12}\d{10}\b|booking confirmed|electronic reservation slip|transaction failed|payment failed|booking failed|thank you for booking/.test(
+            bodyText
+          );
+
+        if (isResultUrl || hasStrictResultMarkers) {
+          if (!postPaymentSeenAt) {
+            postPaymentSeenAt = Date.now();
+            updateBadge('Checking Result...', '#e37400');
+            return;
+          }
+          if (Date.now() - postPaymentSeenAt >= 800) {
+            beep(2, 740);
+            await disarmAgent('Stopped - Flow Completed', '#137333');
+          }
           return;
         }
-        if (Date.now() - postPaymentSeenAt >= 800) {
-          beep(2, 740);
-          await disarmAgent('Stopped - Flow Completed', '#137333');
-        }
-        return;
       }
     }
 
@@ -3376,9 +3552,17 @@ async function runEngine() {
     // STAGE 2 & 3: Train List Page (/nget/booking/train-list)
     if (url.includes('/train-list')) {
       if (completedSteps.has('train-booked')) {
-        if (trainBookedAt && Date.now() - trainBookedAt > 4200) {
+        const now = Date.now();
+        if (now < inFlightHoldUntil || hasDisabledVisibleButtonByText('Book Now')) {
+          if (hasDisabledVisibleButtonByText('Book Now')) trainBookedAt = now;
+          updateBadge('Waiting for IRCTC Passenger Page...', '#1a73e8');
+          return;
+        }
+        const bookHoldBudgetMs = sawRetryableSubmitError ? randInt(1600, 2200) : 22000;
+        if (trainBookedAt && now - trainBookedAt > bookHoldBudgetMs) {
           completedSteps.delete('train-booked');
           trainBookedAt = 0;
+          sawRetryableSubmitError = false;
         } else {
           return;
         }
@@ -3409,7 +3593,9 @@ async function runEngine() {
       if (readyBookBtn) {
         completedSteps.add('train-booked');
         trainBookedAt = Date.now();
-        updateBadge('Clicking Book Now...', '#137333');
+        sawRetryableSubmitError = false;
+        inFlightHoldUntil = Date.now() + 8000;
+        updateBadge('Submitted Book Now — Waiting for Passenger Page...', '#137333');
         await realClick(readyBookBtn);
         return;
       }
@@ -3534,7 +3720,7 @@ async function runEngine() {
     if (url.includes('/psgninput')) {
       if (!psgnPageEnteredAt) {
         psgnPageEnteredAt = Date.now();
-        psgnMinDwellMs = randInt(35, 65);
+        psgnMinDwellMs = randInt(12, 25);
         psgnMissingAlertKey = '';
         psgnMasterRetryUsed = false;
       }
@@ -3607,7 +3793,16 @@ async function runEngine() {
       }
 
       const now = Date.now();
-      if ((lastContinueClickTime === 0 || now - lastContinueClickTime > randInt(3200, 3900)) && continueRetries < 4) {
+      if (lastContinueClickTime > 0) {
+        if (now < inFlightHoldUntil || hasDisabledVisibleButtonByText('Continue')) {
+          if (hasDisabledVisibleButtonByText('Continue')) lastContinueClickTime = now;
+          updateBadge('Waiting for IRCTC Review Page (Single Request Active)...', '#1a73e8');
+          return;
+        }
+      }
+
+      const psgnRetryWaitMs = sawRetryableSubmitError ? randInt(1550, 2150) : randInt(21500, 25500);
+      if ((lastContinueClickTime === 0 || now - lastContinueClickTime > psgnRetryWaitMs) && continueRetries < 3) {
         if (continueRetries > 0) {
           await applyFoodPreferenceOnPsgn(plan);
           await selectAllOtherPreferencesCheckboxes();
@@ -3620,8 +3815,10 @@ async function runEngine() {
         if (!clickedCont) clickedCont = await clickByText(document, 'button', 'Continue');
         if (clickedCont) {
           lastContinueClickTime = Date.now();
+          sawRetryableSubmitError = false;
+          inFlightHoldUntil = Date.now() + 9000;
           continueRetries++;
-          updateBadge('Moving to Review...', '#137333');
+          updateBadge('Submitted — Waiting for IRCTC Review Page...', '#137333');
         }
       }
       return;
@@ -3645,16 +3842,27 @@ async function runEngine() {
         return;
       }
 
-      if (Date.now() - reviewPageEnteredAt < randInt(160, 260)) return;
+      if (Date.now() - reviewPageEnteredAt < randInt(60, 110)) return;
 
       const now = Date.now();
-      if ((lastReviewClickTime === 0 || now - lastReviewClickTime > randInt(3200, 3900)) && reviewRetries < 4) {
+      if (lastReviewClickTime > 0) {
+        if (now < inFlightHoldUntil || hasDisabledVisibleButtonByText('Continue')) {
+          if (hasDisabledVisibleButtonByText('Continue')) lastReviewClickTime = now;
+          updateBadge('Waiting for IRCTC Payment Page (Single Request Active)...', '#1a73e8');
+          return;
+        }
+      }
+
+      const reviewRetryWaitMs = sawRetryableSubmitError ? randInt(1550, 2150) : randInt(21500, 25500);
+      if ((lastReviewClickTime === 0 || now - lastReviewClickTime > reviewRetryWaitMs) && reviewRetries < 3) {
         let clickedRev = await clickByText(document, 'button', 'Continue', true);
         if (!clickedRev) clickedRev = await clickByText(document, 'button', 'Continue');
         if (clickedRev) {
           lastReviewClickTime = Date.now();
+          sawRetryableSubmitError = false;
+          inFlightHoldUntil = Date.now() + 9000;
           reviewRetries++;
-          updateBadge('Moving to Payment...', '#137333');
+          updateBadge('Submitted — Waiting for IRCTC Payment Page...', '#137333');
         }
       }
       return;
@@ -3699,10 +3907,16 @@ async function runEngine() {
           detachTrustedInput();
           return;
         }
-        const sawToast = hasSelectPaymentTypeToast() && now - lastPayBookClickTime > 1200;
-        const timedOut = now - lastPayBookClickTime > randInt(3200, 3900);
+        const sawToast = hasSelectPaymentTypeToast() && now - lastPayBookClickTime > 1250;
+        if (!sawToast && (now < inFlightHoldUntil || hasDisabledVisibleButtonByText('Pay & Book'))) {
+          if (hasDisabledVisibleButtonByText('Pay & Book')) lastPayBookClickTime = now;
+          return;
+        }
+        const payRetryWaitMs = sawRetryableSubmitError ? randInt(1650, 2250) : randInt(22000, 26000);
+        const timedOut = now - lastPayBookClickTime > payRetryWaitMs;
         if ((sawToast || timedOut) && payBookRetries < 3) {
           completedSteps.delete('payment-triggered');
+          sawRetryableSubmitError = false;
           forceCardClick = true;
         } else {
           return;
@@ -3939,19 +4153,29 @@ chrome.storage.local.get(['armed', 'bookingPlan', 'paymentStarted', 'needsReSear
 chrome.storage.onChanged.addListener((changes) => {
   if (changes.bookingPlan) state.plan = changes.bookingPlan.newValue;
   if (changes.paymentStarted) state.paymentStarted = !!changes.paymentStarted.newValue;
-  if (changes.needsReSearch) state.needsReSearch = !!changes.needsReSearch;
+  if (changes.needsReSearch) state.needsReSearch = !!changes.needsReSearch.newValue;
   if (changes.armed) {
     state.armed = !!changes.armed.newValue;
     resetStageCounters();
     if (state.armed) {
+      lastDisarmBadge = null;
+      state.paymentStarted = false;
+      postPaymentSeenAt = 0;
+      if (!changes.paymentStarted || changes.paymentStarted.newValue !== false) {
+        chrome.storage.local.set({ paymentStarted: false });
+      }
       updateBadge('ARMED - Ready', '#137333');
       startWatching();
     } else {
       stopWatching();
       detachTrustedInput();
+      const recentReason =
+        lastDisarmBadge && Date.now() - lastDisarmBadge.at < 8000 ? lastDisarmBadge : null;
       chrome.storage.local.get(['agentAlert'], (d) => {
         if (d.agentAlert && d.agentAlert.message) {
           updateBadge(d.agentAlert.badgeText || 'Check details in popup & confirm', '#e37400');
+        } else if (recentReason && recentReason.text) {
+          updateBadge(recentReason.text, recentReason.color || '#5f6368');
         } else {
           updateBadge('STOPPED', '#5f6368');
         }

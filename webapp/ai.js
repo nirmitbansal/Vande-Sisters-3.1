@@ -3482,7 +3482,7 @@ Agent Rules:
    - Only set "travelClass" in "planUpdates" if explicitly requested; otherwise "".
    - Set "isNewTrip": true for a brand-new trip request.
 4. Multi-terminal cities — include primary express terminals and leave "fromStation"/"toStation" as "" in "planUpdates":
-   - Mumbai: ["CSMT","MMCT","LTT","BDTS","PNVL","BVI"]
+   - Mumbai: ["CSMT","MMCT","LTT","BDTS","DR","DDR","BVI","ADH","TNA","KYN","PNVL","BSR"]
    - Delhi: ["NDLS","NZM","ANVT","DEE","DLI"]
    - Kolkata: ["HWH","SDAH","KOAA"]
    - Bengaluru: ["SBC","YPR","SMVB"]
@@ -4703,6 +4703,16 @@ async function handleUserPrompt() {
   aiImageAttachBar.classList.add('hidden');
   aiImageInput.value = '';
 
+  if (
+    !hadImage &&
+    promptText &&
+    typeof window.__vandeTryConversationalPlanner === 'function' &&
+    window.__vandeTryConversationalPlanner(promptText)
+  ) {
+    await window.__vandeRunConversationalPlanner(promptText);
+    return;
+  }
+
   await runGeminiAndHandleResponse(userParts, displayMsg, false, promptText, hadImage);
 }
 
@@ -5045,3 +5055,1029 @@ try {
   sessionStorage.removeItem(CHAT_SESSION_STORAGE);
 } catch (_) {}
 addChatBubble('bot', WELCOME_MSG, null, { persist: false });
+
+// === ADDITIVE CONVERSATIONAL TRIP-PLANNING AGENT & MULTI-LEG ITINERARY ENGINE ===
+(function initVandeConversationalTripPlanner() {
+  const PLANNER_SESSION_KEY = 'vande_planner_session_v32';
+  const ACTION_OPEN_TAG = '<<<VANDE_PLAN_JSON>>>';
+  const ACTION_CLOSE_TAG = '<<<END_VANDE_PLAN_JSON>>>';
+
+  let activeTripItinerary = null;
+  let restoringSession = false;
+
+  // 1. Register non-station tourist railheads & ensure full 12-halt Mumbai MMR map
+  const RAILHEAD_GUIDE_MAP = {
+    nainital: { codes: ['KGM', 'HDW'], note: 'Nainital has no railway station — nearest railhead is Kathgodam (KGM), ~35 km / 1–1.5 hrs by taxi.' },
+    bhimtal: { codes: ['KGM'], note: 'Nearest railhead for Bhimtal is Kathgodam (KGM), ~22 km / 45 mins by road.' },
+    'jim corbett': { codes: ['RMR', 'KGM'], note: 'Nearest railhead for Jim Corbett is Ramnagar (RMR), ~12 km from park gates.' },
+    corbett: { codes: ['RMR', 'KGM'], note: 'Nearest railhead for Jim Corbett is Ramnagar (RMR).' },
+    manali: { codes: ['CDG', 'UMB'], note: 'Manali has no broad-gauge station — travel by train to Chandigarh (CDG), then ~6.5–7.5 hrs by cab/Volvo.' },
+    kasol: { codes: ['CDG', 'UMB'], note: 'Nearest major railhead for Kasol/Parvati Valley is Chandigarh (CDG), ~6.5 hrs by road.' },
+    shimla: { codes: ['KLK', 'CDG'], note: 'Broad-gauge trains run to Kalka (KLK) — connect via the Kalka–Shimla Toy Train or a ~2.5–3 hr cab.' },
+    mussoorie: { codes: ['DDN', 'HW'], note: 'Nearest railhead for Mussoorie is Dehradun (DDN), ~35 km / 1.5 hrs uphill by taxi.' },
+    rishikesh: { codes: ['YNRK', 'HW'], note: 'Nearest railheads are Yog Nagari Rishikesh (YNRK) and Haridwar (HW, ~25 km / 45 mins).' },
+    kedarnath: { codes: ['YNRK', 'HW'], note: 'Nearest railheads for Kedarnath are Yog Nagari Rishikesh (YNRK) & Haridwar (HW), followed by road travel to Sonprayag/Gaurikund.' },
+    badrinath: { codes: ['YNRK', 'HW'], note: 'Nearest railheads for Badrinath are Yog Nagari Rishikesh (YNRK) & Haridwar (HW).' },
+    darjeeling: { codes: ['NJP'], note: 'Nearest major railhead for Darjeeling is New Jalpaiguri (NJP), ~70 km / 3 hrs by taxi or Toy Train.' },
+    gangtok: { codes: ['NJP'], note: 'Sikkim has no railway station yet — take a train to New Jalpaiguri (NJP), ~120 km / 4–4.5 hrs by cab.' },
+    ooty: { codes: ['MTP', 'CBE'], note: 'Mainline trains go to Coimbatore (CBE) or Mettupalayam (MTP, Nilgiri Mountain Railway / 1.5–2.5 hr cab).' },
+    coonoor: { codes: ['MTP', 'CBE'], note: 'Nearest mainline railheads are Mettupalayam (MTP) and Coimbatore (CBE).' },
+    munnar: { codes: ['AWY', 'ERS'], note: 'Munnar has no station — nearest railheads are Aluva (AWY) & Ernakulam (ERS), ~110–125 km / 3.5–4 hrs by road.' },
+    coorg: { codes: ['MYS'], note: 'Coorg (Madikeri) has no station — nearest railhead is Mysuru (MYS), ~115 km / 2.5–3 hrs by cab.' },
+    kodaikanal: { codes: ['KQN', 'MDU'], note: 'Nearest railheads are Kodai Road (KQN, ~80 km / 2 hrs) and Madurai (MDU, ~115 km / 3 hrs).' },
+    'mount abu': { codes: ['ABR'], note: 'Nearest railhead for Mount Abu is Abu Road (ABR), ~28 km / 45–60 mins uphill.' },
+    ranthambore: { codes: ['SWM'], note: 'Nearest railhead for Ranthambore National Park is Sawai Madhopur (SWM), ~11 km from safari zones.' },
+    shirdi: { codes: ['SNSI', 'KPG', 'MMR'], note: 'Direct station is Sainagar Shirdi (SNSI), with frequent mainline halts at Kopargaon (KPG, 16 km) & Manmad (MMR, 58 km).' },
+    mahabaleshwar: { codes: ['PUNE', 'STR'], note: 'Nearest major railhead is Pune (PUNE, ~120 km / 3 hrs) or Satara (STR, ~55 km).' },
+    lonavala: { codes: ['LNL'], note: 'Direct railway station: Lonavala (LNL).' },
+    'statue of unity': { codes: ['EKNR', 'BRC'], note: 'Direct station is Ekta Nagar (EKNR), or Vadodara (BRC, ~90 km / 1.5 hrs by road).' },
+    kevadia: { codes: ['EKNR', 'BRC'], note: 'Direct station is Ekta Nagar (EKNR), or Vadodara (BRC).' },
+    khajuraho: { codes: ['KURJ', 'JHS'], note: 'Direct station is Khajuraho (KURJ), or Virangana Lakshmibai Jhansi (JHS, ~175 km / 3.5 hrs).' },
+    hampi: { codes: ['HPT'], note: 'Nearest railhead for Hampi is Hosapete (HPT), ~13 km / 25 mins away.' },
+    pondicherry: { codes: ['PDY', 'VM', 'MS'], note: 'Direct station is Puducherry (PDY), with frequent connections via Villupuram (VM, 38 km) or Chennai.' },
+    puducherry: { codes: ['PDY', 'VM', 'MS'], note: 'Direct station is Puducherry (PDY), or Villupuram (VM).' },
+    tirupati: { codes: ['TPTY', 'RU'], note: 'Direct station is Tirupati (TPTY) and major junction Renigunta (RU, 10 km).' },
+    somnath: { codes: ['VRL'], note: 'Nearest major station for Somnath is Veraval (VRL), ~7 km / 15 mins.' },
+    dwarka: { codes: ['DWK'], note: 'Direct railway station: Dwarka (DWK).' },
+    kashmir: { codes: ['SVDK', 'JAT'], note: 'Mainline express trains run to Shri Mata Vaishno Devi Katra (SVDK) & Jammu Tawi (JAT) for onward Kashmir Valley connections.' },
+    srinagar: { codes: ['SVDK', 'JAT'], note: 'Mainline express railheads are Katra (SVDK) and Jammu Tawi (JAT).' },
+    dharamshala: { codes: ['PTKC', 'PTK'], note: 'Nearest major broad-gauge railhead is Pathankot Cantt (PTKC), ~85 km / 2.5–3 hrs by taxi.' },
+    mcleodganj: { codes: ['PTKC', 'PTK'], note: 'Nearest major broad-gauge railhead is Pathankot Cantt (PTKC), ~90 km / 3 hrs by road.' }
+  };
+
+  if (typeof FAST_CITY_MAP !== 'undefined') {
+    for (const [place, info] of Object.entries(RAILHEAD_GUIDE_MAP)) {
+      if (!FAST_CITY_MAP[place]) FAST_CITY_MAP[place] = info.codes;
+    }
+    if (typeof FAST_CITY_KEYS_DESC !== 'undefined' && Array.isArray(FAST_CITY_KEYS_DESC)) {
+      FAST_CITY_KEYS_DESC.splice(
+        0,
+        FAST_CITY_KEYS_DESC.length,
+        ...Object.keys(FAST_CITY_MAP).sort((a, b) => b.length - a.length)
+      );
+    }
+  }
+
+  try {
+    if (!localStorage.getItem('vande_mumbai_cache_migrated_v6')) {
+      localStorage.removeItem('vande_railradar_route_cache_v5');
+      localStorage.setItem('vande_mumbai_cache_migrated_v6', '1');
+    }
+  } catch (_) {}
+
+  // 2. Inject Rich Markdown & Multi-Leg Itinerary Styles
+  if (!document.getElementById('vandePlannerStyles')) {
+    const st = document.createElement('style');
+    st.id = 'vandePlannerStyles';
+    st.textContent = `
+      .vande-md p { margin: 0 0 8px; line-height: 1.55; }
+      .vande-md p:last-child { margin-bottom: 0; }
+      .vande-md h3, .vande-md h4 {
+        margin: 10px 0 5px;
+        font-size: 13.2px;
+        font-weight: 800;
+        color: #fdba74;
+        letter-spacing: 0.01em;
+      }
+      .vande-md h3:first-child, .vande-md h4:first-child { margin-top: 0; }
+      .vande-md ul, .vande-md ol { margin: 5px 0 9px 18px; padding: 0; }
+      .vande-md li { margin-bottom: 4px; line-height: 1.48; }
+      .vande-md code {
+        font-family: var(--font-mono, monospace);
+        font-size: 11.2px;
+        font-weight: 700;
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: rgba(30, 58, 138, 0.45);
+        color: #bfdbfe;
+        border: 1px solid rgba(96, 165, 250, 0.35);
+      }
+      .vande-md blockquote {
+        margin: 7px 0;
+        padding: 6px 10px;
+        border-left: 3px solid #fb923c;
+        background: rgba(249, 115, 22, 0.1);
+        border-radius: 0 7px 7px 0;
+        color: #ffedd5;
+        font-size: 12px;
+      }
+      .vande-md-table-wrap { overflow-x: auto; margin: 8px 0; }
+      .vande-md table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11.5px;
+        background: rgba(15, 23, 42, 0.55);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .vande-md th, .vande-md td {
+        padding: 5px 8px;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        text-align: left;
+      }
+      .vande-md th { background: rgba(30, 58, 138, 0.42); color: #fed7aa; font-weight: 800; }
+      .vande-itinerary-board {
+        margin-top: 10px;
+        padding: 11px 12px;
+        border-radius: 12px;
+        background: linear-gradient(155deg, rgba(15, 23, 42, 0.92) 0%, rgba(23, 37, 84, 0.68) 100%);
+        border: 1px solid rgba(96, 165, 250, 0.45);
+      }
+      .vande-itin-title {
+        font-size: 12px;
+        font-weight: 800;
+        color: #93c5fd;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        margin-bottom: 8px;
+      }
+      .vande-itin-leg {
+        padding: 9px 10px;
+        border-radius: 9px;
+        background: rgba(15, 23, 42, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        margin-bottom: 7px;
+      }
+      .vande-itin-leg:last-child { margin-bottom: 0; }
+      .vande-itin-leg.loaded { border-color: rgba(52, 211, 153, 0.7); }
+      .vande-itin-leg-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .vande-itin-leg-name { font-size: 12.2px; font-weight: 800; color: #f8fafc; }
+      .vande-itin-leg-meta { font-size: 11.4px; color: #cbd5e1; margin-top: 3px; }
+      .vande-itin-leg-note { font-size: 11.2px; color: #fed7aa; margin-top: 4px; }
+      .vande-itin-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+    `;
+    document.head.appendChild(st);
+  }
+
+  // 3. Safe DOM-Only Rich Markdown Renderer (Zero raw innerHTML)
+  function appendInlineMarkdown(parent, text) {
+    const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g;
+    let lastIdx = 0;
+    let m;
+    while ((m = tokenRe.exec(text)) !== null) {
+      if (m.index > lastIdx) {
+        parent.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
+      }
+      const tok = m[0];
+      if (tok.startsWith('**') && tok.endsWith('**')) {
+        const b = document.createElement('strong');
+        b.textContent = tok.slice(2, -2);
+        parent.appendChild(b);
+      } else if (tok.startsWith('`') && tok.endsWith('`')) {
+        const c = document.createElement('code');
+        c.textContent = tok.slice(1, -1);
+        parent.appendChild(c);
+      } else if (tok.startsWith('*') && tok.endsWith('*')) {
+        const em = document.createElement('em');
+        em.textContent = tok.slice(1, -1);
+        parent.appendChild(em);
+      }
+      lastIdx = tokenRe.lastIndex;
+    }
+    if (lastIdx < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(lastIdx)));
+    }
+  }
+
+  function renderSafeMarkdownInto(container, rawText) {
+    if (!container) return;
+    container.replaceChildren();
+    container.classList.add('vande-md');
+
+    const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+    let i = 0;
+
+    while (i < lines.length) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+
+      const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        const h = document.createElement(hMatch[1].length <= 2 ? 'h3' : 'h4');
+        appendInlineMarkdown(h, hMatch[2].trim());
+        container.appendChild(h);
+        i++;
+        continue;
+      }
+
+      if (trimmed.startsWith('>')) {
+        const bq = document.createElement('blockquote');
+        const parts = [];
+        while (i < lines.length && lines[i].trim().startsWith('>')) {
+          parts.push(lines[i].trim().replace(/^>\s?/, ''));
+          i++;
+        }
+        appendInlineMarkdown(bq, parts.join(' '));
+        container.appendChild(bq);
+        continue;
+      }
+
+      if (trimmed.startsWith('|') && i + 1 < lines.length && /^\|\s*[-:]+/.test(lines[i + 1].trim())) {
+        const parseRow = (r) =>
+          r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+        const headers = parseRow(lines[i]);
+        i += 2;
+        const wrap = document.createElement('div');
+        wrap.className = 'vande-md-table-wrap';
+        const tbl = document.createElement('table');
+        const thead = document.createElement('thead');
+        const trH = document.createElement('tr');
+        headers.forEach((hTxt) => {
+          const th = document.createElement('th');
+          appendInlineMarkdown(th, hTxt);
+          trH.appendChild(th);
+        });
+        thead.appendChild(trH);
+        tbl.appendChild(thead);
+
+        const tbody = document.createElement('tbody');
+        while (i < lines.length && lines[i].trim().startsWith('|')) {
+          const cells = parseRow(lines[i]);
+          const tr = document.createElement('tr');
+          cells.forEach((cTxt) => {
+            const td = document.createElement('td');
+            appendInlineMarkdown(td, cTxt);
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+          i++;
+        }
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        container.appendChild(wrap);
+        continue;
+      }
+
+      const isUl = /^[-*•]\s+/.test(trimmed);
+      const isOl = /^\d+[.)]\s+/.test(trimmed);
+      if (isUl || isOl) {
+        const listEl = document.createElement(isOl ? 'ol' : 'ul');
+        while (i < lines.length) {
+          const cur = lines[i].trim();
+          const mItem = isOl ? cur.match(/^\d+[.)]\s+(.+)$/) : cur.match(/^[-*•]\s+(.+)$/);
+          if (!mItem) break;
+          const li = document.createElement('li');
+          appendInlineMarkdown(li, mItem[1]);
+          listEl.appendChild(li);
+          i++;
+        }
+        container.appendChild(listEl);
+        continue;
+      }
+
+      const pLines = [];
+      while (i < lines.length) {
+        const cur = lines[i].trim();
+        if (
+          !cur ||
+          /^#{1,4}\s+/.test(cur) ||
+          cur.startsWith('>') ||
+          cur.startsWith('|') ||
+          /^[-*•]\s+/.test(cur) ||
+          /^\d+[.)]\s+/.test(cur)
+        ) {
+          break;
+        }
+        pLines.push(cur);
+        i++;
+      }
+      if (pLines.length > 0) {
+        const p = document.createElement('p');
+        appendInlineMarkdown(p, pLines.join(' '));
+        container.appendChild(p);
+      }
+    }
+  }
+
+  // 4. Interactive Multi-Leg / Round-Trip Itinerary Card Renderer
+  function computeLegWindowBadge(travelDateStr, travelClass, clock) {
+    const iso = anyDateToIso(travelDateStr || '');
+    if (!iso) return null;
+    const arpIso = addDaysToIsoString(iso, -60);
+    const tatkalIso = addDaysToIsoString(iso, -1);
+    const isNonAc = ['SL', '2S'].includes(String(travelClass || '').toUpperCase());
+    const tatkalOpenMins = isNonAc ? 660 : 600;
+    const openLbl = isNonAc ? '11:00 AM' : '10:00 AM';
+
+    if (arpIso > clock.todayIso || (arpIso === clock.todayIso && clock.nowMins < 480)) {
+      return { text: `ARP Opens ${isoToDdMmYyyy(arpIso)} 8 AM`, tone: 'upcoming' };
+    }
+    if (tatkalIso === clock.todayIso) {
+      return clock.nowMins >= tatkalOpenMins
+        ? { text: '⚡ Tatkal Open Now', tone: 'open' }
+        : { text: `⏰ Tatkal Today ${openLbl}`, tone: 'upcoming' };
+    }
+    if (iso >= clock.todayIso) {
+      return { text: '✓ General Open Now', tone: 'open' };
+    }
+    return null;
+  }
+
+  function renderItineraryBoardInto(hostEl, itinerary) {
+    if (!hostEl || !itinerary || !Array.isArray(itinerary.legs) || itinerary.legs.length === 0) return;
+    hostEl.replaceChildren();
+
+    const clock = getIstClockContext();
+    const wrap = document.createElement('div');
+    wrap.className = 'vande-itinerary-board';
+
+    const title = document.createElement('div');
+    title.className = 'vande-itin-title';
+    title.textContent = `🗺️ ${itinerary.title || 'Staged Multi-Leg Trip Plan'}`;
+    wrap.appendChild(title);
+
+    itinerary.legs.forEach((leg, idx) => {
+      const card = document.createElement('div');
+      card.className = 'vande-itin-leg';
+
+      const top = document.createElement('div');
+      top.className = 'vande-itin-leg-top';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'vande-itin-leg-name';
+      const fromLbl = leg.fromCity || (leg.fromStationCodes && leg.fromStationCodes[0]) || leg.fromStation || '?';
+      const toLbl = leg.toCity || (leg.toStationCodes && leg.toStationCodes[0]) || leg.toStation || '?';
+      nameEl.textContent = `${leg.legLabel || `Leg ${idx + 1}`}: ${fromLbl} → ${toLbl}`;
+      top.appendChild(nameEl);
+
+      const badgeInfo = computeLegWindowBadge(leg.travelDate, leg.travelClass, clock);
+      if (badgeInfo) {
+        const b = document.createElement('span');
+        b.className = `train-window-badge ${badgeInfo.tone}`;
+        b.textContent = badgeInfo.text;
+        top.appendChild(b);
+      }
+      card.appendChild(top);
+
+      const meta = document.createElement('div');
+      meta.className = 'vande-itin-leg-meta';
+      const metaBits = [
+        leg.travelDate ? `📅 ${leg.travelDate}` : '📅 Date TBD',
+        leg.travelClass ? `Class: ${leg.travelClass}` : '',
+        leg.quota ? `Quota: ${leg.quota}` : '',
+        leg.trainNumber ? `Train #${leg.trainNumber}` : ''
+      ].filter(Boolean);
+      meta.textContent = metaBits.join(' · ');
+      card.appendChild(meta);
+
+      if (leg.notes) {
+        const noteEl = document.createElement('div');
+        noteEl.className = 'vande-itin-leg-note';
+        noteEl.textContent = `💡 ${leg.notes}`;
+        card.appendChild(noteEl);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'vande-itin-actions';
+
+      const fromCodes = sanitizeCodeList(leg.fromStationCodes, leg.fromStation);
+      const toCodes = sanitizeCodeList(leg.toStationCodes, leg.toStation);
+
+      if (fromCodes.length > 0 && toCodes.length > 0) {
+        const showTrainsBtn = document.createElement('button');
+        showTrainsBtn.type = 'button';
+        showTrainsBtn.className = 'btn-sm btn-light';
+        showTrainsBtn.textContent = '🚄 Show Live Trains';
+        showTrainsBtn.addEventListener('click', async () => {
+          showTrainsBtn.disabled = true;
+          showTrainsBtn.textContent = 'Loading trains...';
+          try {
+            const iso = anyDateToIso(leg.travelDate || '');
+            const rr = await fetchSortedTrains(fromCodes, toCodes, iso);
+            if (!rr.ok || rr.trains.length === 0) {
+              showToast(rr.error || `No direct trains found for ${fromLbl} → ${toLbl}.`, true);
+              return;
+            }
+            lastFromCodes = rr.checkedFromCodes;
+            lastToCodes = rr.checkedToCodes;
+            if (leg.travelClass && VALID_CLASSES.has(leg.travelClass)) {
+              sessionRequestedClass = leg.travelClass;
+            }
+            const legPlan = {
+              ...readFormAsPlan(),
+              travelDate: leg.travelDate || readFormAsPlan().travelDate,
+              quota: leg.quota || 'GENERAL',
+              travelClass: leg.travelClass || readFormAsPlan().travelClass
+            };
+            const legAdvisor = buildProactiveAgentBriefing(
+              `${fromLbl} to ${toLbl}`,
+              legPlan,
+              iso,
+              leg.travelClass || sessionRequestedClass,
+              rr.trains,
+              null,
+              null
+            );
+            const headingMd = `Live direct trains for **${leg.legLabel || `Leg ${idx + 1}`} (${fromLbl} → ${toLbl})**${
+              leg.travelDate ? ` on **${leg.travelDate}**` : ''
+            }:`;
+            const b = addChatBubble('bot', headingMd, {
+              trains: rr.trains,
+              requestedClass: leg.travelClass || sessionRequestedClass,
+              fromCodes: rr.checkedFromCodes,
+              toCodes: rr.checkedToCodes,
+              isoDate: iso,
+              advisor: legAdvisor
+            });
+            renderSafeMarkdownInto(b.textNode, headingMd);
+            persistPlannerSession();
+          } finally {
+            showTrainsBtn.disabled = false;
+            showTrainsBtn.textContent = '🚄 Show Live Trains';
+          }
+        });
+        actions.appendChild(showTrainsBtn);
+      }
+
+      const loadBtn = document.createElement('button');
+      loadBtn.type = 'button';
+      loadBtn.className = 'btn-sm btn-blue';
+      loadBtn.textContent = '📋 Load into IRCTC Form';
+      loadBtn.addEventListener('click', () => {
+        const cur = readFormAsPlan();
+        const iso = anyDateToIso(leg.travelDate || '');
+        const nextQuota =
+          leg.quota && VALID_QUOTAS.has(String(leg.quota).toUpperCase())
+            ? String(leg.quota).toUpperCase()
+            : cur.quota || 'GENERAL';
+        const nextMode = nextQuota.includes('TATKAL')
+          ? 'NORMAL'
+          : iso && iso === clock.arp60DayIso && clock.nowMins < 480
+          ? 'ARP'
+          : 'NORMAL';
+
+        const nextPlan = {
+          ...cur,
+          mode: nextMode,
+          quota: nextQuota,
+          fromStation: leg.fromStation || (fromCodes.length === 1 ? fromCodes[0] : fromCodes[0] || cur.fromStation),
+          toStation: leg.toStation || (toCodes.length === 1 ? toCodes[0] : toCodes[0] || cur.toStation),
+          travelDate: iso ? isoToDdMmYyyy(iso) : cur.travelDate,
+          trainNumber: leg.trainNumber || '',
+          travelClass:
+            leg.travelClass && VALID_CLASSES.has(String(leg.travelClass).toUpperCase())
+              ? String(leg.travelClass).toUpperCase()
+              : cur.travelClass
+        };
+        if (Array.isArray(itinerary.passengers) && itinerary.passengers.length > 0) {
+          nextPlan.passengers = itinerary.passengers;
+        }
+        fillFormFromPlan(nextPlan);
+        queueDraftSave();
+
+        wrap.querySelectorAll('.vande-itin-leg').forEach((el) => el.classList.remove('loaded'));
+        wrap.querySelectorAll('.btn-blue').forEach((b) => {
+          b.textContent = '📋 Load into IRCTC Form';
+        });
+        card.classList.add('loaded');
+        loadBtn.textContent = '✓ Loaded in Form';
+        showToast(`Loaded ${leg.legLabel || `Leg ${idx + 1}`} (${nextPlan.fromStation} → ${nextPlan.toStation}) into form!`);
+      });
+      actions.appendChild(loadBtn);
+
+      card.appendChild(actions);
+      wrap.appendChild(card);
+    });
+
+    hostEl.appendChild(wrap);
+  }
+
+  // 5. Persistent Session Save & Restore Across Page Refreshes (Until Reset Is Clicked)
+  function persistPlannerSession() {
+    if (restoringSession) return;
+    try {
+      const stripActions = (msg) => {
+        if (!msg) return msg;
+        const copy = { ...msg };
+        if (copy.trainPayload && copy.trainPayload.advisor) {
+          const cleanAdv = { ...copy.trainPayload.advisor };
+          delete cleanAdv.quickActions;
+          copy.trainPayload = { ...copy.trainPayload, advisor: cleanAdv };
+        }
+        return copy;
+      };
+      localStorage.setItem(
+        PLANNER_SESSION_KEY,
+        JSON.stringify({
+          messages: sessionMessages.slice(-28).map(stripActions),
+          chatHistory: chatHistory.slice(-18),
+          promptHistory: promptHistory.slice(-40),
+          lastFromCodes,
+          lastToCodes,
+          sessionRequestedClass,
+          sessionRequestedQuota,
+          activeTripItinerary
+        })
+      );
+    } catch (_) {}
+  }
+
+  function restorePlannerSession() {
+    try {
+      const raw = localStorage.getItem(PLANNER_SESSION_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (!saved || !Array.isArray(saved.messages) || saved.messages.length === 0) return;
+
+      restoringSession = true;
+      chatHistory = Array.isArray(saved.chatHistory) ? saved.chatHistory : [];
+      promptHistory = Array.isArray(saved.promptHistory) ? saved.promptHistory : [];
+      promptNavIndex = promptHistory.length;
+      lastFromCodes = Array.isArray(saved.lastFromCodes) ? saved.lastFromCodes : [];
+      lastToCodes = Array.isArray(saved.lastToCodes) ? saved.lastToCodes : [];
+      sessionRequestedClass = saved.sessionRequestedClass || '';
+      sessionRequestedQuota = saved.sessionRequestedQuota || '';
+      activeTripItinerary = saved.activeTripItinerary || null;
+      sessionMessages = [];
+
+      aiChatLog.replaceChildren();
+      addChatBubble('bot', WELCOME_MSG, null, { persist: false, scroll: false });
+
+      for (const m of saved.messages) {
+        if (!m || !m.role) continue;
+        const b = addChatBubble(m.role, m.text || '', m.trainPayload || null, {
+          persist: true,
+          scroll: false
+        });
+        if (m.role === 'bot') {
+          renderSafeMarkdownInto(b.textNode, m.text || '');
+          if (m.trainPayload && m.trainPayload.itinerary) {
+            const itinHost = document.createElement('div');
+            b.textNode.insertAdjacentElement('afterend', itinHost);
+            renderItineraryBoardInto(itinHost, m.trainPayload.itinerary);
+          }
+        }
+      }
+      aiChatLog.scrollTop = aiChatLog.scrollHeight;
+    } catch (_) {
+    } finally {
+      restoringSession = false;
+    }
+  }
+
+  if (resetChatBtn) {
+    resetChatBtn.addEventListener('click', () => {
+      activeTripItinerary = null;
+      try {
+        localStorage.removeItem(PLANNER_SESSION_KEY);
+      } catch (_) {}
+    });
+  }
+
+  // 6. Intent Classifier: Express Booking Command vs. Conversational Trip Planning
+  function findMentionedRailheadNotes(text) {
+    const lower = String(text || '').toLowerCase();
+    const notes = [];
+    for (const [place, info] of Object.entries(RAILHEAD_GUIDE_MAP)) {
+      const esc = place.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`\\b${esc}\\b`, 'i').test(lower)) {
+        notes.push(info.note);
+      }
+    }
+    return notes;
+  }
+
+  function classifyConversationalIntent(promptText, localIntent) {
+    const raw = String(promptText || '').trim();
+    const railheadNotes = findMentionedRailheadNotes(raw);
+
+    const isRoundTrip =
+      /\b(round\s*trip|return(?:ing)?|back\s+on|wapas|both\s+ways|onward\s+and|and\s+then\s+to|multi[\s-]*city)\b/i.test(
+        raw
+      );
+
+    const hasConversationalCue =
+      raw.includes('?') ||
+      railheadNotes.length > 0 ||
+      isRoundTrip ||
+      Boolean(
+        activeTripItinerary &&
+          /\b(return|onward|leg\s*[123]|both\s+legs|shift|itinerary|day\s*\d|lock)\b/i.test(raw)
+      ) ||
+      /\b(where\s+should|where\s+can|suggest|recommend|plan\s+a|trip\s+plan|itinerary|places\s+to|holiday|vacation|weekend|for\s+\d+\s+days|\d+\s+days\s+trip|parents|elders|senior|weather|comfortable|compare|which\s+is\s+better|which\s+train|best\s+way|how\s+to\s+reach|how\s+do\s+we|what\s+if|waitlist|advice|help\s+me\s+plan|hello|hi\b|namaste|thanks|thank\s+you)\b/i.test(
+        raw
+      );
+
+    const hasExplicitBookingVerb = /\b(load|fill\s+form|arm|lock\s+in|let'?s\s+book|book\s+this)\b/i.test(raw);
+    const hasCompleteSingleRoute =
+      localIntent.fromCodes.length > 0 && localIntent.toCodes.length > 0 && !isRoundTrip;
+
+    const isBrainstormingOnly =
+      hasConversationalCue && !hasExplicitBookingVerb && (!hasCompleteSingleRoute || raw.includes('?'));
+
+    return {
+      isConversational: hasConversationalCue,
+      isRoundTrip,
+      isBrainstormingOnly,
+      railheadNotes
+    };
+  }
+
+  function buildConversationalPlannerInstruction(railheadNotes) {
+    const clock = getIstClockContext();
+    const currentPlan = readFormAsPlan();
+    const compactSavedTrips = (savedTrips || []).slice(0, 8).map((t) => ({
+      name: t.name,
+      from: t.plan && t.plan.fromStation,
+      to: t.plan && t.plan.toStation,
+      train: t.plan && t.plan.trainNumber,
+      cls: t.plan && t.plan.travelClass
+    }));
+
+    return `You are Vande Sisters 3.1, a warm, sharp, conversational Indian Railways Trip-Planning Collaborator & IRCTC Concierge.
+Live IST Clock: Today=${clock.todayIst} | Time=${clock.time12h} (${clock.time24h}) | Tomorrow=${clock.tomorrowIst} | Day-After=${clock.dayAfterIst} | 60-Day ARP Cutoff=${clock.arp60DayIst}
+Active Route Context: origin=${JSON.stringify(lastFromCodes)}, destination=${JSON.stringify(lastToCodes)}, class=${sessionRequestedClass || 'unset'}, quota=${sessionRequestedQuota || 'GENERAL'}
+Active Staged Itinerary: ${JSON.stringify(activeTripItinerary)}
+Saved Family Nicknames: ${JSON.stringify(familyAliases || [])}
+Saved Trips: ${JSON.stringify(compactSavedTrips)}
+Current Right-Hand IRCTC Form: ${JSON.stringify(currentPlan)}
+${railheadNotes.length > 0 ? `Relevant Railhead Notes:\n- ${railheadNotes.join('\n- ')}` : ''}
+
+HOW TO RESPOND (TWO-PART STREAMING FORMAT):
+1. FIRST, write a natural, helpful, well-structured Markdown response directly to the user — just like an experienced Indian travel advisor talking with family:
+   - Use short paragraphs, **bold** highlights, bullet points, or a compact day-by-day / option comparison when brainstorming or planning.
+   - For hill stations, temples, or towns without a direct broad-gauge station (e.g. Nainital -> Kathgodam \`KGM\`, Manali -> Chandigarh \`CDG\`, Shimla -> Kalka \`KLK\`, Rishikesh/Kedarnath -> \`YNRK\`/\`HW\`, Ooty -> \`MTP\`/\`CBE\`, Munnar -> \`AWY\`/\`ERS\`), explain the nearest railhead and road transfer time clearly.
+   - Apply real IRCTC rules naturally: 60-day ARP opens at 08:00 AM IST based on Train Origin Date; Tatkal opens 1 day before train origin at 10:00 AM IST (AC: 2A/3A/3E/CC) and 11:00 AM IST (Non-AC: SL/2S); no Tatkal in 1A/EC; max 4 passengers per Tatkal PNR; Option B for tomorrow keeps quota GENERAL unless user explicitly asks for Tatkal.
+   - End open-ended planning turns with a single specific follow-up question to help narrow down dates, pace, or route.
+2. SECOND, at the very end of your message, output \`${ACTION_OPEN_TAG}\`, a single valid JSON object, and \`${ACTION_CLOSE_TAG}\`:
+${ACTION_OPEN_TAG}
+{"applyToForm":false,"isNewTrip":false,"searchTrains":false,"wantConnecting":false,"fromStationCodes":[],"toStationCodes":[],"suggestedHubs":[],"advisorTip":"","recommendedTrainNumber":"","clarifyingQuestion":"","suggestedReplies":["..."],"itineraryTitle":"","itineraryLegs":[],"planUpdates":{}}
+${ACTION_CLOSE_TAG}
+
+RULES FOR THE TRAILING JSON BLOCK:
+- "applyToForm": Set FALSE when brainstorming destinations, answering questions, or proposing multi-leg options before the user confirms. Set TRUE only when the user clearly asks to set/book/update a specific trip or confirms a leg.
+- "searchTrains": Set TRUE (with full city terminal arrays in "fromStationCodes" and "toStationCodes", e.g. Mumbai ["CSMT","MMCT","LTT","BDTS","DR","DDR","BVI","ADH","TNA","KYN","PNVL","BSR"], Delhi ["NDLS","NZM","ANVT","DEE","DLI"]) whenever a concrete single route is being explored so live train cards appear below your reply.
+- "itineraryLegs": Populate whenever the user plans a Round Trip (Onward + Return) or Multi-City tour! Each item: {"legLabel":"Leg 1 · Onward","fromCity":"Delhi","toCity":"Udaipur","fromStationCodes":["NDLS","NZM","DEE","ANVT"],"toStationCodes":["UDZ"],"travelDate":"DD/MM/YYYY","travelClass":"2A","quota":"GENERAL","trainNumber":"","notes":"..."}.
+- "suggestedReplies": 2 to 4 short clickable follow-up chips (max 55 chars each).
+- "planUpdates": Include ONLY explicitly requested/changed form fields (mode, quota, travelDate "DD/MM/YYYY", fromStation, toStation, trainNumber, travelClass, backupClass, paymentMethod, netbankingBank, foodPreference, reservationChoice, passengers).`;
+  }
+
+  function splitStreamedBuffer(fullText) {
+    const openIdx = fullText.indexOf(ACTION_OPEN_TAG);
+    if (openIdx !== -1) {
+      const visible = fullText.slice(0, openIdx).trim();
+      const afterOpen = fullText.slice(openIdx + ACTION_OPEN_TAG.length);
+      const closeIdx = afterOpen.indexOf(ACTION_CLOSE_TAG);
+      const jsonPart = (closeIdx !== -1 ? afterOpen.slice(0, closeIdx) : afterOpen).trim();
+      return { visible, jsonPart, hasDelimiter: true };
+    }
+    const partialMatch = fullText.match(
+      /<{1,3}(?:V(?:A(?:N(?:D(?:E(?:_(?:P(?:L(?:A(?:N(?:_(?:J(?:S(?:O(?:N(?:>{0,3})?)?)?)?)?)?)?)?)?)?)?)?)?)?)?$/
+    );
+    const safeVisible = partialMatch ? fullText.slice(0, partialMatch.index) : fullText;
+    return { visible: safeVisible.trim(), jsonPart: '', hasDelimiter: false };
+  }
+
+  async function streamConversationalGemini(contents, sysInstruction, onMarkdownChunk) {
+    const ordered = getOrderedModelsList();
+    const generationConfig = { temperature: 0.35, maxOutputTokens: 1650 };
+    const tMode = getThinkingLevelForModel(ordered[0]);
+    if (tMode === 'MINIMAL' || tMode === 'LOW') {
+      generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16500);
+
+    try {
+      let resp;
+      if (IS_LOCAL_DEV) {
+        const apiKey = getGeminiKey();
+        resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+            ordered[0]
+          )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: sysInstruction }] },
+              contents,
+              generationConfig
+            }),
+            signal: controller.signal
+          }
+        );
+      } else {
+        resp = await fetch('/api/gemini', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-family-passcode': getFamilyPasscode()
+          },
+          body: JSON.stringify({
+            stream: true,
+            model: ordered[0],
+            models: ordered,
+            systemInstruction: { parts: [{ text: sysInstruction }] },
+            contents,
+            generationConfig
+          }),
+          signal: controller.signal
+        });
+      }
+
+      if (!resp.ok || !resp.body) {
+        if (!IS_LOCAL_DEV && resp.status === 401) {
+          clearFamilyPasscode();
+          showPasscodeGate('Session locked. Please enter your family passcode.');
+        }
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error((errData && errData.error && errData.error.message) || `Stream HTTP ${resp.status}`);
+      }
+
+      const headerModel = resp.headers.get('X-Active-Gemini-Model');
+      if (headerModel) markModelUsed(headerModel);
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = '';
+      let accumulatedText = '';
+
+      const processLine = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) return;
+        const payloadStr = trimmed.slice(5).trim();
+        if (!payloadStr || payloadStr === '[DONE]') return;
+        try {
+          const obj = JSON.parse(payloadStr);
+          if (obj && obj.activeModel) {
+            markModelUsed(obj.activeModel);
+            return;
+          }
+          const parts =
+            obj &&
+            obj.candidates &&
+            obj.candidates[0] &&
+            obj.candidates[0].content &&
+            obj.candidates[0].content.parts;
+          if (Array.isArray(parts)) {
+            for (const p of parts) {
+              if (!p.thought && typeof p.text === 'string') {
+                accumulatedText += p.text;
+              }
+            }
+            const { visible } = splitStreamedBuffer(accumulatedText);
+            if (visible) onMarkdownChunk(visible);
+          }
+        } catch (_) {}
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lines = sseBuffer.split('\n');
+        sseBuffer = lines.pop() || '';
+        for (const l of lines) processLine(l);
+      }
+      if (sseBuffer) processLine(sseBuffer);
+
+      return accumulatedText;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function runConversationalPlannerTurn(promptText) {
+    const clock = getIstClockContext();
+    const localIntent = parseLocalRailwayIntent(promptText, clock);
+    const modeInfo = classifyConversationalIntent(promptText, localIntent);
+    const sysInstruction = buildConversationalPlannerInstruction(modeInfo.railheadNotes);
+
+    const specFrom = localIntent.fromCodes.length > 0 ? localIntent.fromCodes : [];
+    const specTo = localIntent.toCodes.length > 0 ? localIntent.toCodes : [];
+    const specIso = localIntent.isoDate || anyDateToIso(readFormAsPlan().travelDate || '');
+    const specRailPromise =
+      specFrom.length > 0 && specTo.length > 0 && !modeInfo.isRoundTrip
+        ? fetchSortedTrains(specFrom, specTo, specIso).catch(() => null)
+        : null;
+
+    addChatBubble('user', promptText);
+    showThinkingBubble('✨ Planning your trip...');
+
+    const nextContents = [...chatHistory.slice(-16), { role: 'user', parts: [{ text: promptText }] }];
+
+    aiSendBtn.disabled = true;
+    aiMicBtn.disabled = true;
+    aiSendBtn.textContent = 'Planning...';
+
+    let liveBotBubble = null;
+    const ensureLiveBubble = (mdText) => {
+      if (!liveBotBubble) {
+        liveBotBubble = addChatBubble('bot', mdText, null, { persist: false });
+      }
+      renderSafeMarkdownInto(liveBotBubble.textNode, mdText);
+      aiChatLog.scrollTop = aiChatLog.scrollHeight;
+    };
+
+    try {
+      let fullStreamed = '';
+      try {
+        fullStreamed = await streamConversationalGemini(nextContents, sysInstruction, (mdChunk) => {
+          ensureLiveBubble(mdChunk);
+        });
+      } catch (_) {
+        const fallbackRaw = await callGeminiWithFallback(
+          IS_LOCAL_DEV ? getGeminiKey() : '',
+          nextContents,
+          sysInstruction,
+          true,
+          { maxOutputTokens: 1500, timeoutMs: 14000 }
+        );
+        fullStreamed = fallbackRaw || '';
+      }
+
+      const { visible, jsonPart, hasDelimiter } = splitStreamedBuffer(fullStreamed);
+      let parsed = hasDelimiter ? extractJsonObject(jsonPart) : extractJsonObject(fullStreamed);
+      let finalMarkdown = visible;
+
+      if (!hasDelimiter && parsed && typeof parsed.reply === 'string') {
+        finalMarkdown = parsed.reply;
+      }
+      if (!finalMarkdown) {
+        finalMarkdown = (parsed && parsed.reply) || 'Here are the trip details and route options:';
+      }
+      if (!parsed) {
+        parsed = { applyToForm: false, searchTrains: false, suggestedReplies: [] };
+      }
+
+      if (liveBotBubble) {
+        liveBotBubble.div.remove();
+        liveBotBubble = null;
+      }
+
+      const rawUpdates = parsed.planUpdates || {};
+      let fromCodes = sanitizeCodeList(parsed.fromStationCodes, rawUpdates.fromStation);
+      let toCodes = sanitizeCodeList(parsed.toStationCodes, rawUpdates.toStation);
+      if (fromCodes.length === 0 && localIntent.fromCodes.length > 0) fromCodes = localIntent.fromCodes;
+      if (toCodes.length === 0 && localIntent.toCodes.length > 0) toCodes = localIntent.toCodes;
+
+      let latestPlan = readFormAsPlan();
+      if (parsed.applyToForm === true && !modeInfo.isBrainstormingOnly) {
+        const enforced = enforceDeterministicAgentRules(
+          rawUpdates,
+          localIntent,
+          Boolean(parsed.isNewTrip),
+          chatHistory.length === 0
+        );
+        latestPlan = mergeAndApplyAiUpdates(
+          enforced,
+          fromCodes,
+          toCodes,
+          Boolean(parsed.searchTrains),
+          Boolean(parsed.isNewTrip)
+        );
+      }
+
+      if (fromCodes.length > 0) lastFromCodes = fromCodes;
+      if (toCodes.length > 0) lastToCodes = toCodes;
+
+      let turnItinerary = null;
+      if (Array.isArray(parsed.itineraryLegs) && parsed.itineraryLegs.length > 0) {
+        const psgns =
+          Array.isArray(rawUpdates.passengers) && rawUpdates.passengers.length > 0
+            ? rawUpdates.passengers
+                .map((p) => (typeof p === 'string' ? parsePassengerLine(p) : p))
+                .filter(Boolean)
+            : localIntent.passengers.length > 0
+            ? localIntent.passengers
+            : latestPlan.passengers || [];
+
+        turnItinerary = {
+          title: String(parsed.itineraryTitle || 'Multi-Leg Rail Itinerary').trim(),
+          passengers: psgns,
+          legs: parsed.itineraryLegs.slice(0, 5).map((leg, i) => ({
+            legLabel: String(leg.legLabel || `Leg ${i + 1}`).trim(),
+            fromCity: String(leg.fromCity || '').trim(),
+            toCity: String(leg.toCity || '').trim(),
+            fromStation: String(leg.fromStation || '').trim().toUpperCase(),
+            toStation: String(leg.toStation || '').trim().toUpperCase(),
+            fromStationCodes: sanitizeCodeList(leg.fromStationCodes, leg.fromStation),
+            toStationCodes: sanitizeCodeList(leg.toStationCodes, leg.toStation),
+            travelDate:
+              leg.travelDate && anyDateToIso(leg.travelDate)
+                ? isoToDdMmYyyy(anyDateToIso(leg.travelDate))
+                : '',
+            travelClass: String(leg.travelClass || sessionRequestedClass || '').trim().toUpperCase(),
+            quota: String(leg.quota || 'GENERAL').trim().toUpperCase(),
+            trainNumber: String(leg.trainNumber || '').trim(),
+            notes: String(leg.notes || '').trim()
+          }))
+        };
+        activeTripItinerary = turnItinerary;
+      }
+
+      const baseAdvisor = extractAdvisorFromParsed(parsed);
+      const isoDate =
+        anyDateToIso((rawUpdates && rawUpdates.travelDate) || '') ||
+        localIntent.isoDate ||
+        anyDateToIso(latestPlan.travelDate || '');
+
+      let trainPayload = {
+        advisor: baseAdvisor,
+        itinerary: turnItinerary
+      };
+
+      const wantLiveCards =
+        Boolean(parsed.searchTrains) &&
+        fromCodes.length > 0 &&
+        toCodes.length > 0 &&
+        (!turnItinerary || turnItinerary.legs.length <= 1);
+
+      if (wantLiveCards) {
+        updateThinkingBubble('🚄 Attaching live direct trains & city stops...');
+        const rr =
+          (specRailPromise && (await specRailPromise)) ||
+          (await fetchSortedTrains(fromCodes, toCodes, isoDate));
+        if (rr && rr.ok && rr.trains.length > 0) {
+          const fullAdv = buildProactiveAgentBriefing(
+            promptText,
+            latestPlan,
+            isoDate,
+            sessionRequestedClass,
+            rr.trains,
+            baseAdvisor,
+            localIntent
+          );
+          trainPayload = {
+            trains: rr.trains,
+            requestedClass: sessionRequestedClass,
+            fromCodes: rr.checkedFromCodes,
+            toCodes: rr.checkedToCodes,
+            isoDate,
+            suggestedHubs: sanitizeCodeList(parsed.suggestedHubs),
+            advisor: fullAdv,
+            itinerary: turnItinerary
+          };
+        }
+      }
+
+      chatHistory.push({ role: 'user', parts: [{ text: promptText }] });
+      chatHistory.push({
+        role: 'model',
+        parts: [
+          {
+            text: JSON.stringify({
+              reply: finalMarkdown.slice(0, 900),
+              fromStationCodes: fromCodes,
+              toStationCodes: toCodes,
+              itineraryTitle: turnItinerary ? turnItinerary.title : '',
+              itineraryLegsCount: turnItinerary ? turnItinerary.legs.length : 0,
+              planUpdates: rawUpdates
+            })
+          }
+        ]
+      });
+
+      const finalBubble = addChatBubble('bot', finalMarkdown, trainPayload);
+      renderSafeMarkdownInto(finalBubble.textNode, finalMarkdown);
+      if (turnItinerary) {
+        const itinHost = document.createElement('div');
+        finalBubble.textNode.insertAdjacentElement('afterend', itinHost);
+        renderItineraryBoardInto(itinHost, turnItinerary);
+      }
+      persistPlannerSession();
+    } catch (err) {
+      if (liveBotBubble) liveBotBubble.div.remove();
+      addChatBubble('err', `Planner Error: ${err.message}`);
+    } finally {
+      removeThinkingBubble();
+      aiSendBtn.disabled = false;
+      aiMicBtn.disabled = false;
+      aiSendBtn.textContent = 'Ask AI';
+    }
+  }
+
+  // Expose router hooks to handleUserPrompt() so Ask AI, Enter, and suggested reply chips all route seamlessly
+  window.__vandeTryConversationalPlanner = function (promptText) {
+    const has5DigitTrain = /\b\d{5}\b/.test(promptText);
+    const asksSaveAlias =
+      /\b(nick\s*name|alias|shortcut|save\s+.+\s+as|remember\s+.+\s+as|map\s+.+\s+to)\b/i.test(promptText);
+    if (has5DigitTrain || asksSaveAlias) return false;
+
+    const localIntent = parseLocalRailwayIntent(promptText, getIstClockContext());
+    const modeInfo = classifyConversationalIntent(promptText, localIntent);
+    return Boolean(modeInfo.isConversational);
+  };
+
+  window.__vandeRunConversationalPlanner = runConversationalPlannerTurn;
+
+  restorePlannerSession();
+
+  if (aiChatLog && typeof MutationObserver !== 'undefined') {
+    const obs = new MutationObserver(() => {
+      persistPlannerSession();
+    });
+    obs.observe(aiChatLog, { childList: true });
+  }
+})();
