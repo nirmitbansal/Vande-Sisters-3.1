@@ -145,14 +145,79 @@ function resolveNickname(rawName) {
 }
 
 function parsePassengerLine(raw) {
-  const parts = (raw || '').split(',').map((s) => s.trim());
-  if (!parts[0]) return null;
-  const alias = resolveNickname(parts[0]);
+  const cleanRaw = (raw || '').trim();
+  if (!cleanRaw) return null;
+
+  if (cleanRaw.includes(',')) {
+    const parts = cleanRaw.split(',').map((s) => s.trim());
+    if (!parts[0]) return null;
+    const alias = resolveNickname(parts[0]);
+    return {
+      name: alias ? alias.masterName : parts[0],
+      age: parts[1] || '',
+      gender: parts[2] || '',
+      berth: parts[3] || ''
+    };
+  }
+
+  // Also support space-separated guest entry like "PALASH 24 M LB" or "PALASH BANSAL 24 Male Lower"
+  const tokens = cleanRaw.replace(/\s+/g, ' ').split(' ');
+  const nameTokens = [];
+  let age = '';
+  let gender = '';
+  let berth = '';
+
+  const genderMap = { m: 'Male', male: 'Male', f: 'Female', female: 'Female', t: 'Transgender', transgender: 'Transgender' };
+  const berthMap = {
+    lb: 'Lower', lower: 'Lower',
+    mb: 'Middle', middle: 'Middle',
+    ub: 'Upper', upper: 'Upper',
+    sl: 'Side Lower', su: 'Side Upper',
+    ws: 'Window Side', window: 'Window Side',
+    np: 'No Preference'
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const low = tok.toLowerCase();
+    const nextLow = (tokens[i + 1] || '').toLowerCase();
+
+    if (!age && /^\d{1,3}$/.test(tok) && parseInt(tok, 10) >= 1 && parseInt(tok, 10) <= 125) {
+      age = tok;
+      continue;
+    }
+    if ((age || nameTokens.length > 0) && !gender && genderMap[low]) {
+      // Only treat single-letter 'm'/'f' as gender when age is present or after at least 1 name word & at end
+      if (low.length > 1 || age || i >= tokens.length - 2) {
+        gender = genderMap[low];
+        continue;
+      }
+    }
+    if (nameTokens.length > 0 && !berth && low === 'side' && (nextLow === 'lower' || nextLow === 'upper')) {
+      berth = nextLow === 'lower' ? 'Side Lower' : 'Side Upper';
+      i++;
+      continue;
+    }
+    if (nameTokens.length > 0 && !berth && (low === 'lower' || low === 'middle' || low === 'upper' || low === 'window') && nextLow === 'berth') {
+      berth = berthMap[low];
+      i++;
+      continue;
+    }
+    if ((age || gender) && !berth && berthMap[low]) {
+      berth = berthMap[low];
+      continue;
+    }
+    nameTokens.push(tok);
+  }
+
+  const rawName = nameTokens.join(' ').trim();
+  if (!rawName) return null;
+  const alias = resolveNickname(rawName);
   return {
-    name: alias ? alias.masterName : parts[0],
-    age: parts[1] || '',
-    gender: parts[2] || '',
-    berth: parts[3] || ''
+    name: alias ? alias.masterName : rawName,
+    age,
+    gender,
+    berth
   };
 }
 

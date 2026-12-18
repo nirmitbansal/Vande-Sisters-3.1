@@ -208,7 +208,8 @@ const NON_PASSENGER_WORDS = new Set([
   'change', 'select', 'load', 'does', 'go', 'goes', 'halt', 'halts', 'boarding', 'station', 'terminus',
   'terminal', 'jn', 'junction', 'central', 'cantt', 'express', 'superfast', 'sf', 'mail',
   'vande', 'bharat', 'rajdhani', 'shatabdi', 'duronto', 'tejas', 'garib', 'rath', 'sampark', 'kranti',
-  'save', 'remember', 'as', 'alias', 'nickname', 'me', 'my', 'us', 'our'
+  'save', 'remember', 'as', 'alias', 'nickname', 'me', 'my', 'us', 'our',
+  'male', 'female', 'transgender', 'age', 'yr', 'yrs', 'year', 'years', 'old'
 ]);
 
 const DEFAULT_PROMPT_PLACEHOLDER =
@@ -1161,12 +1162,12 @@ function extractLocalPassengers(rawText, matchedStationCodes, hasKnownRoute) {
 
   const found = [];
   const seenNames = new Set();
-  const pushPassenger = (rawCandidate) => {
+  const pushPassenger = (rawCandidate, age = '', gender = '', berth = '') => {
     const alias = typeof resolveNickname === 'function' ? resolveNickname(rawCandidate) : null;
     const finalName = String(alias ? alias.masterName : rawCandidate).trim().toUpperCase();
     if (finalName && finalName.length >= 2 && !seenNames.has(finalName)) {
       seenNames.add(finalName);
-      found.push({ name: finalName, age: '', gender: '', berth: '' });
+      found.push({ name: finalName, age, gender, berth });
     }
   };
 
@@ -1197,7 +1198,10 @@ function extractLocalPassengers(rawText, matchedStationCodes, hasKnownRoute) {
     /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+202\d)?\b/gi,
     ' '
   );
-  s = s.replace(/\b\d+\b/g, ' ');
+  // Strip 5-digit train numbers & class tokens like 3ac/2ac/1ac/2s/3e/3a/2a/1a while preserving 1-2 digit passenger ages!
+  s = s.replace(/\b\d{4,6}\b/g, ' ');
+  s = s.replace(/\b[123]\s*(?:ac|a|e)\b/gi, ' ');
+  s = s.replace(/\b2s\b/gi, ' ');
 
   for (const cityKey of FAST_CITY_KEYS_DESC) {
     const esc = cityKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1210,11 +1214,24 @@ function extractLocalPassengers(rawText, matchedStationCodes, hasKnownRoute) {
 
   const segments = s.split(/[,&+]|\band\b|\baur\b/i);
   for (const seg of segments) {
-    const words = (seg.match(/[a-z]+/g) || []).filter(
+    const ageMatch = seg.match(/\b([1-9]\d?|1[01]\d)\b/);
+    const segAge = ageMatch ? ageMatch[1] : '';
+    let segGender = '';
+    if (/\b(female|woman|girl)\b/i.test(seg) || (segAge && /\bf\b/i.test(seg))) segGender = 'Female';
+    else if (/\b(male|man|boy)\b/i.test(seg) || (segAge && /\bm\b/i.test(seg))) segGender = 'Male';
+
+    let segBerth = '';
+    if (/\b(side\s*lower)\b/i.test(seg)) segBerth = 'Side Lower';
+    else if (/\b(side\s*upper|\bsu\b)\b/i.test(seg)) segBerth = 'Side Upper';
+    else if (/\b(lower\s*berth|\blb\b)\b/i.test(seg)) segBerth = 'Lower';
+    else if (/\b(upper\s*berth|\bub\b)\b/i.test(seg)) segBerth = 'Upper';
+    else if (/\b(middle\s*berth|\bmb\b)\b/i.test(seg)) segBerth = 'Middle';
+
+    const words = (seg.replace(/\b\d+\b/g, ' ').match(/[a-z]+/g) || []).filter(
       (w) => w.length >= 2 && !NON_PASSENGER_WORDS.has(w)
     );
     if (words.length >= 1 && words.length <= 4) {
-      pushPassenger(words.join(' '));
+      pushPassenger(words.join(' '), segAge, segGender, segBerth);
     }
   }
 
