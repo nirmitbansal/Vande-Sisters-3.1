@@ -110,9 +110,17 @@ const FAST_CITY_MAP = {
   bhopal: ['BPL', 'RKMP'],
   kota: ['KOTA'],
   ahmedabad: ['ADI'],
+  ahmedbad: ['ADI'],
+  amdavad: ['ADI'],
   surat: ['ST'],
   vadodara: ['BRC'],
+  vadodra: ['BRC'],
   baroda: ['BRC'],
+  banglore: ['SBC', 'YPR', 'SMVB'],
+  hydrabad: ['SC', 'HYB', 'KCG'],
+  allahbad: ['PRYJ'],
+  gurgaon: ['GGN'],
+  gurugram: ['GGN'],
   indore: ['INDB'],
   ujjain: ['UJN'],
   ratlam: ['RTM'],
@@ -1302,6 +1310,28 @@ function parseLocalRailwayIntent(promptText, clock = getIstClockContext()) {
         fromRes = fTry;
         toRes = tTry;
       }
+    }
+  }
+
+  // Fallback when "to"/"se" is omitted (e.g., "kota vadodra tatkal sleeper palash")
+  if (fromRes.codes.length === 0 || toRes.codes.length === 0) {
+    const cityHits = [];
+    for (const cityKey of FAST_CITY_KEYS_DESC) {
+      const esc = cityKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = new RegExp(`\\b${esc}\\b`, 'i').exec(lower);
+      if (m) {
+        const start = m.index;
+        const end = start + m[0].length;
+        const overlaps = cityHits.some((h) => start < h.end && end > h.start);
+        if (!overlaps) {
+          cityHits.push({ start, end, key: cityKey, codes: [...FAST_CITY_MAP[cityKey]] });
+        }
+      }
+    }
+    cityHits.sort((a, b) => a.start - b.start);
+    if (cityHits.length >= 2 && cityHits[0].codes[0] !== cityHits[1].codes[0]) {
+      fromRes = { codes: cityHits[0].codes, label: cityHits[0].key.toUpperCase() };
+      toRes = { codes: cityHits[1].codes, label: cityHits[1].key.toUpperCase() };
     }
   }
 
@@ -5730,10 +5760,15 @@ RULES FOR THE TRAILING JSON BLOCK:
       const jsonPart = (closeIdx !== -1 ? afterOpen.slice(0, closeIdx) : afterOpen).trim();
       return { visible, jsonPart, hasDelimiter: true };
     }
-    const partialMatch = fullText.match(
-      /<{1,3}(?:V(?:A(?:N(?:D(?:E(?:_(?:P(?:L(?:A(?:N(?:_(?:J(?:S(?:O(?:N(?:>{0,3})?)?)?)?)?)?)?)?)?)?)?)?)?)?)?$/
-    );
-    const safeVisible = partialMatch ? fullText.slice(0, partialMatch.index) : fullText;
+
+    let safeVisible = fullText;
+    for (let len = ACTION_OPEN_TAG.length - 1; len >= 1; len--) {
+      const prefix = ACTION_OPEN_TAG.slice(0, len);
+      if (fullText.endsWith(prefix)) {
+        safeVisible = fullText.slice(0, fullText.length - len);
+        break;
+      }
+    }
     return { visible: safeVisible.trim(), jsonPart: '', hasDelimiter: false };
   }
 

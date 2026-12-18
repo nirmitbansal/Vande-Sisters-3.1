@@ -376,8 +376,10 @@ function resetFormToDefault() {
 function queueDraftSave() {
   lastLocalEditAt = Date.now();
   syncScheduleAndPaymentUI();
+  if (currentArmed) return;
   if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
   saveDebounceTimer = setTimeout(() => {
+    if (currentArmed) return;
     sendToExtension({
       action: 'SAVE_DATA',
       storagePatch: { bookingPlan: readFormAsPlan() }
@@ -484,6 +486,36 @@ function renderAgentStatusUI(armed, alertObj) {
   armBtn.disabled = currentArmed;
   armOpenIrctcBtn.disabled = currentArmed;
   stopBtn.disabled = !currentArmed;
+
+  // Lock checkout & journey fields while armed so background edits never mutate an active booking
+  [
+    quotaSelect,
+    fromInput,
+    toInput,
+    dateInput,
+    trainInput,
+    classSelect,
+    paymentMethodSelect,
+    foodPrefSelect,
+    netbankingBankSelect,
+    reservationChoiceSelect,
+    addPsgnBtn,
+    savedTripsSelect
+  ].forEach((el) => {
+    if (el) el.disabled = currentArmed;
+  });
+  psgnList.querySelectorAll('input, button').forEach((el) => {
+    el.disabled = currentArmed;
+  });
+  if (!currentArmed) {
+    syncBackupClassOptions();
+    syncScheduleAndPaymentUI();
+    deleteTripBtn.disabled = !savedTripsSelect.value;
+  } else {
+    modeSelect.disabled = true;
+    backupClassSelect.disabled = true;
+    deleteTripBtn.disabled = true;
+  }
 }
 
 function validatePlan(plan) {
@@ -546,7 +578,10 @@ window.addEventListener('message', (event) => {
 
   if (!initialSyncDone) {
     initialSyncDone = true;
-    if (lastLocalEditAt === 0) {
+    if (data.armed && data.bookingPlan) {
+      fillFormFromPlan(data.bookingPlan);
+      renderAgentStatusUI(data.armed, data.agentAlert);
+    } else if (lastLocalEditAt === 0) {
       resetFormToDefault();
       if (!data.armed) {
         sendToExtension({

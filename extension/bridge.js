@@ -109,13 +109,17 @@ window.addEventListener('message', (event) => {
     }
 
     if (action === 'SAVE_DATA' && storagePatch && typeof storagePatch === 'object') {
-      const cleanPatch = {};
-      for (const key of ALLOWED_STORAGE_KEYS) {
-        if (key in storagePatch) cleanPatch[key] = storagePatch[key];
-      }
-      if (Object.keys(cleanPatch).length > 0) {
-        chrome.storage.local.set(cleanPatch, () => broadcastStateToWebApp());
-      }
+      chrome.storage.local.get(['armed'], (cur) => {
+        const cleanPatch = {};
+        for (const key of ALLOWED_STORAGE_KEYS) {
+          // Never overwrite bookingPlan from background draft syncs while the agent is actively ARMED
+          if (key === 'bookingPlan' && cur && cur.armed) continue;
+          if (key in storagePatch) cleanPatch[key] = storagePatch[key];
+        }
+        if (Object.keys(cleanPatch).length > 0) {
+          chrome.storage.local.set(cleanPatch, () => broadcastStateToWebApp());
+        }
+      });
     }
   } catch (_) {}
 });
