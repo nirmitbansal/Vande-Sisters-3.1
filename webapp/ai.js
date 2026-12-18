@@ -574,6 +574,24 @@ const TOOL_SAVE_NICKNAME = {
   }
 };
 
+const TOOL_PROBE_IRCTC_SEATS = {
+  name: 'probe_irctc_live_seats',
+  description:
+    'Check live seat/waitlist availability on an already-open, disarmed IRCTC train-list tab for a specific 5-digit train. Returns a clean fallback if no tab is open or the agent is ARMED.',
+  parameters: {
+    type: 'OBJECT',
+    properties: {
+      trainNumber: { type: 'STRING' },
+      fromStation: { type: 'STRING' },
+      toStation: { type: 'STRING' },
+      travelDate: { type: 'STRING', description: 'DD/MM/YYYY' },
+      quota: { type: 'STRING' },
+      classesToProbe: { type: 'ARRAY', items: { type: 'STRING' } }
+    },
+    required: ['trainNumber']
+  }
+};
+
 function selectToolsForTurn(promptText, hasImage, isVoice) {
   const txt = String(promptText || '').trim();
   const decls = [];
@@ -592,12 +610,22 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
   const asksSaveNickname =
     /\b(nick\s*name|alias|shortcut|save\s+.+\s+as|remember\s+.+\s+as|map\s+.+\s+to)\b/i.test(txt);
 
-  if (hasTrainNo || fuzzyNamedForRoute || hasImage) {
+  const asksLiveSeats =
+    /\b(live\s*seat|seat\s*avail|seats?\s+(?:for|in|on|of)|availab(?:le|ility)|berth\s*status|berths?\s+(?:for|in|on)|probe\s*seat|check\s*(?:live\s*)?seats?|wl\s*status|waitlist\s*status)\b/i.test(
+      txt
+    );
+  const fuzzyNamedForSeats = !hasTrainNo && asksLiveSeats ? matchFuzzyTrainInPrompt(txt) : null;
+
+  if (hasTrainNo || fuzzyNamedForRoute || fuzzyNamedForSeats || hasImage) {
     decls.push(TOOL_INSPECT_SCHEDULE);
     if (hasTrainNo || fuzzyNamedForRoute) decls.push(TOOL_SEARCH_DIRECT);
+    if (hasTrainNo || asksLiveSeats) decls.push(TOOL_PROBE_IRCTC_SEATS);
   }
   if (asksSaveNickname) {
     decls.push(TOOL_SAVE_NICKNAME);
+  }
+  if (asksLiveSeats && !decls.includes(TOOL_PROBE_IRCTC_SEATS)) {
+    decls.push(TOOL_PROBE_IRCTC_SEATS);
   }
 
   return decls.length > 0 ? [{ functionDeclarations: decls }] : null;
@@ -1021,7 +1049,9 @@ const agentTrainScheduleCache = new Map();
 const pendingSchedulePromises = new Map();
 let turnSearchCache = {
   directSearch: null,
-  connectingSearch: null
+  connectingSearch: null,
+  inspectedTrain: null,
+  probedTrain: null
 };
 
 let gateOverlayEl = null;
@@ -3249,6 +3279,45 @@ async function runToolInspectTrainSchedule(args) {
     }
   }
 
+  const cardFrom =
+    routeCheck.status === 'OK' && routeCheck.fromStation ? routeCheck.fromStation : originStop.code;
+  const cardTo =
+    routeCheck.status === 'OK' && routeCheck.toStation ? routeCheck.toStation : finalStop.code;
+  const cardDep =
+    routeCheck.status === 'OK' && routeCheck.depTimeAtFrom ? routeCheck.depTimeAtFrom : originStop.dep || '--:--';
+  const cardArr =
+    routeCheck.status === 'OK' && routeCheck.arrTimeAtTo ? routeCheck.arrTimeAtTo : finalStop.arr || '--:--';
+  const cardDay =
+    routeCheck.status === 'OK' && routeCheck.boardingDayNumber ? routeCheck.boardingDayNumber : originStop.day || 1;
+
+  const builtTrainCard = {
+    trainNumber: trainNo,
+    trainName: schedule.trainName || 'EXPRESS',
+    fromStation: cardFrom,
+    toStation: cardTo,
+    depTime: cardDep,
+    depMins: hhmmToMinutes(cardDep),
+    arrTime: cardArr,
+    duration: '',
+    durationMins: 0,
+    boardingDayNumber: cardDay,
+    isSpecial: /^0/.test(trainNo),
+    classes: [],
+    variants: [
+      {
+        fromStation: cardFrom,
+        toStation: cardTo,
+        depTime: cardDep,
+        depMins: hhmmToMinutes(cardDep),
+        arrTime: cardArr,
+        duration: '',
+        boardingDayNumber: cardDay
+      }
+    ]
+  };
+  knownTrainsByNumber.set(trainNo, builtTrainCard);
+  turnSearchCache.inspectedTrain = builtTrainCard;
+
   const routeSuffix = fromCode || toCode ? ` (${fromCode || originStop.code}→${toCode || finalStop.code})` : '';
   return {
     trace: { label: `Route Check: ${trainNo}${routeSuffix}`, warn: isWarn },
@@ -3256,6 +3325,8 @@ async function runToolInspectTrainSchedule(args) {
       ok: true,
       trainNumber: trainNo,
       trainName: schedule.trainName,
+      originCode: originStop.code,
+      destinationCode: finalStop.code,
       originStation: `${originStop.code} (${originStop.name})`,
       destinationStation: `${finalStop.code} (${finalStop.name})`,
       totalHalts: stops.length,
@@ -3391,6 +3462,207 @@ function runToolSaveFamilyNickname(args) {
   };
 }
 
+const pendingSeatProbeResolvers = new Map();
+
+window.addEventListener('message', (event) => {
+  if (event.source !== window || !event.data || event.data.source !== 'VANDE_EXT_31') return;
+  if (event.data.type !== 'PROBE_IRCTC_SEATS_RESULT') return;
+  const reqId = String(event.data.requestId || '');
+  const resolver = pendingSeatProbeResolvers.get(reqId);
+  if (resolver) {
+    pendingSeatProbeResolvers.delete(reqId);
+    resolver(event.data.payload || { ok: false, error: 'Empty probe response.' });
+  }
+});
+
+async function runToolProbeIrctcSeats(args) {
+  const plan = typeof readFormAsPlan === 'function' ? readFormAsPlan() : {};
+  const clock = getIstClockContext();
+  const trainNumber = String((args && args.trainNumber) || plan.trainNumber || '').trim();
+  if (!/^\d{5}$/.test(trainNumber)) {
+    return {
+      trace: { label: 'Live Seat Probe (missing train #)', warn: true },
+      result: { ok: false, error: 'Provide a valid 5-digit train number to probe live IRCTC seats.' }
+    };
+  }
+
+  // Always resolve the requested train's real schedule so stale stations from an older trip NEVER hijack this train!
+  let fromStation = String((args && args.fromStation) || '').trim().toUpperCase();
+  let toStation = String((args && args.toStation) || '').trim().toUpperCase();
+  let trainMeta = knownTrainsByNumber.get(trainNumber) || null;
+
+  const schedRes = await fetchAndCacheTrainSchedule(trainNumber).catch(() => ({ ok: false }));
+  const stops = schedRes && schedRes.ok && schedRes.schedule && Array.isArray(schedRes.schedule.stops)
+    ? schedRes.schedule.stops
+    : [];
+
+  if (stops.length >= 2) {
+    const originStop = stops[0];
+    const finalStop = stops[stops.length - 1];
+    const isValidPairOnTrain = (src, dst) => {
+      if (!src || !dst) return false;
+      const si = stops.findIndex((s) => s.code === src);
+      const di = stops.findIndex((s) => s.code === dst);
+      return si !== -1 && di !== -1 && si < di;
+    };
+
+    if (!isValidPairOnTrain(fromStation, toStation)) {
+      if (isValidPairOnTrain(plan.fromStation, plan.toStation)) {
+        fromStation = String(plan.fromStation).trim().toUpperCase();
+        toStation = String(plan.toStation).trim().toUpperCase();
+      } else {
+        fromStation = originStop.code;
+        toStation = finalStop.code;
+      }
+    }
+
+    const fromStop = stops.find((s) => s.code === fromStation) || originStop;
+    const toStop = stops.find((s) => s.code === toStation) || finalStop;
+    trainMeta = {
+      trainNumber,
+      trainName: (schedRes.schedule && schedRes.schedule.trainName) || (trainMeta && trainMeta.trainName) || 'EXPRESS',
+      fromStation: fromStop.code,
+      toStation: toStop.code,
+      depTime: fromStop.dep || '--:--',
+      depMins: hhmmToMinutes(fromStop.dep || ''),
+      arrTime: toStop.arr || '--:--',
+      duration: '',
+      durationMins: 0,
+      boardingDayNumber: fromStop.day || 1,
+      isSpecial: /^0/.test(trainNumber),
+      classes: (trainMeta && trainMeta.classes) || [],
+      variants: [
+        {
+          fromStation: fromStop.code,
+          toStation: toStop.code,
+          depTime: fromStop.dep || '--:--',
+          depMins: hhmmToMinutes(fromStop.dep || ''),
+          arrTime: toStop.arr || '--:--',
+          duration: '',
+          boardingDayNumber: fromStop.day || 1
+        }
+      ]
+    };
+    knownTrainsByNumber.set(trainNumber, trainMeta);
+    turnSearchCache.probedTrain = trainMeta;
+  } else {
+    if (!fromStation) fromStation = String(plan.fromStation || '').trim().toUpperCase();
+    if (!toStation) toStation = String(plan.toStation || '').trim().toUpperCase();
+    if (trainMeta) turnSearchCache.probedTrain = trainMeta;
+  }
+
+  const rawDate = String((args && args.travelDate) || plan.travelDate || '').trim();
+  const resolvedIso = anyDateToIso(rawDate) || clock.tomorrowIso;
+  const travelDate = isoToDdMmYyyy(resolvedIso);
+  const usedDefaultTomorrow = !anyDateToIso(rawDate);
+
+  if (typeof currentArmed !== 'undefined' && currentArmed) {
+    return {
+      trace: { label: `Live Seat Probe: ${trainNumber} (skipped: ARMED)`, warn: true },
+      result: {
+        ok: false,
+        trainNumber,
+        trainName: (trainMeta && trainMeta.trainName) || '',
+        fromStation,
+        toStation,
+        travelDate,
+        usedDefaultTomorrow,
+        skippedReason: 'ARMED',
+        error: 'Agent is ARMED — stop it first to probe live IRCTC seats.'
+      }
+    };
+  }
+
+  if (window.location.protocol === 'file:') {
+    return {
+      trace: { label: `Live Seat Probe: ${trainNumber} (local file)`, warn: true },
+      result: {
+        ok: false,
+        trainNumber,
+        trainName: (trainMeta && trainMeta.trainName) || '',
+        fromStation,
+        toStation,
+        travelDate,
+        usedDefaultTomorrow,
+        skippedReason: 'NO_BRIDGE',
+        error: 'Extension bridge requires http/https origin.'
+      }
+    };
+  }
+
+  const probePayload = {
+    trainNumber,
+    fromStation,
+    toStation,
+    travelDate,
+    quota: String((args && args.quota) || plan.quota || 'GENERAL').trim().toUpperCase(),
+    classesToProbe:
+      args && Array.isArray(args.classesToProbe) && args.classesToProbe.length > 0
+        ? args.classesToProbe
+        : ['3A', '2A', '1A', '3E', 'SL', 'CC']
+  };
+
+  const requestId = `probe_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const resp = await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingSeatProbeResolvers.delete(requestId);
+      resolve({ ok: false, skippedReason: 'TIMEOUT', error: 'IRCTC tab took too long to respond.' });
+    }, 25000);
+    pendingSeatProbeResolvers.set(requestId, (data) => {
+      clearTimeout(timer);
+      resolve(data);
+    });
+    window.postMessage(
+      { source: 'VANDE_WEB_31', action: 'PROBE_IRCTC_SEATS', requestId, probePayload },
+      window.location.origin
+    );
+  });
+
+  if (!resp || !resp.ok) {
+    const reasonCode = (resp && resp.skippedReason) || 'UNAVAILABLE';
+    const shortStatus =
+      reasonCode === 'NO_TAB'
+        ? 'no IRCTC tab'
+        : reasonCode === 'TIMEOUT'
+        ? 'IRCTC tab timed out'
+        : reasonCode === 'ARMED'
+        ? 'skipped: ARMED'
+        : reasonCode === 'UNREACHABLE'
+        ? 'reload IRCTC tab'
+        : 'probe unavailable';
+    return {
+      trace: { label: `Live Seat Probe: ${trainNumber} (${fromStation}→${toStation} · ${shortStatus})`, warn: true },
+      result: {
+        ok: false,
+        trainNumber,
+        trainName: (trainMeta && trainMeta.trainName) || '',
+        fromStation,
+        toStation,
+        travelDate,
+        usedDefaultTomorrow,
+        skippedReason: reasonCode,
+        error: (resp && resp.error) || 'Could not read live berth counts from IRCTC tab.'
+      }
+    };
+  }
+
+  if (trainMeta && Array.isArray(resp.availableClassesOnTrain) && resp.availableClassesOnTrain.length > 0) {
+    trainMeta.classes = resp.availableClassesOnTrain;
+  }
+
+  return {
+    trace: { label: `Live Seat Probe: ${trainNumber} (${(resp.results || []).length} classes)`, warn: false },
+    result: {
+      ...resp,
+      trainName: (trainMeta && trainMeta.trainName) || '',
+      fromStation,
+      toStation,
+      travelDate,
+      usedDefaultTomorrow
+    }
+  };
+}
+
 async function executeAgentTool(toolName, args, onStatus) {
   try {
     if (toolName === 'inspect_train_schedule') {
@@ -3404,6 +3676,10 @@ async function executeAgentTool(toolName, args, onStatus) {
     if (toolName === 'save_family_nickname') {
       if (onStatus) onStatus(`🔧 Saving "${args.nickname || 'nickname'}"...`);
       return runToolSaveFamilyNickname(args);
+    }
+    if (toolName === 'probe_irctc_live_seats') {
+      if (onStatus) onStatus(`🔧 Probing live IRCTC seats for ${args.trainNumber || ''}...`);
+      return await runToolProbeIrctcSeats(args);
     }
     return {
       trace: { label: `Unknown Tool: ${toolName}`, warn: true },
@@ -3883,7 +4159,10 @@ function buildProactiveAgentBriefing(userText, latestPlan, isoDate, explicitClas
 
 function extractAdvisorFromParsed(parsed) {
   if (!parsed || typeof parsed !== 'object') return null;
-  const tip = typeof parsed.advisorTip === 'string' ? parsed.advisorTip.trim() : '';
+  const rawTip = typeof parsed.advisorTip === 'string' ? parsed.advisorTip.trim() : '';
+  const tip = /^(?:WRONG_DIRECTION|NO_HALT_FROM|NO_HALT_TO|SAME_STATION|TERMINATES_AT_FROM|NO_TAB|ARMED|TIMEOUT)$/i.test(rawTip)
+    ? ''
+    : rawTip;
   const verdict = typeof parsed.analystVerdict === 'string' ? parsed.analystVerdict.trim() : '';
   const topTrainNo =
     typeof parsed.recommendedTrainNumber === 'string' ? parsed.recommendedTrainNumber.trim() : '';
@@ -4578,8 +4857,11 @@ function buildSystemInstruction(hasActiveTools = false) {
 
   const toolGuidance = hasActiveTools
     ? `Tool Rules:
-- Call "inspect_train_schedule" when a 5-digit train number is mentioned to verify halts, travel direction, and Day-2/Day-3 shift. If WRONG_DIRECTION or NO_HALT, do NOT put that trainNumber in planUpdates; warn clearly and call "search_direct_trains" if both stations are known.
-- Call "save_family_nickname" when asked to save/remember a family nickname.`
+- SPECIFIC TRAIN PRIORITY (CRITICAL): Whenever the user asks about a specific 5-digit train (e.g. "Check live seats for 12951", "seats in 12951", "details of 12951") WITHOUT explicitly stating origin/destination stations in the current message, treat THAT train as the user's new focus! Do NOT force an older trip's unrelated route (like ASR->MMCT or stale form stations) onto it and do NOT reject it as WRONG_DIRECTION. Call "inspect_train_schedule" with ONLY trainNumber (omit fromStation/toStation) or call "probe_irctc_live_seats" directly for that train, and answer specifically for THAT train using its real origin -> destination (e.g. MMCT -> NDLS for 12951). Put that train's trainNumber, fromStation, and toStation into planUpdates with isNewTrip: true so the form and card reflect the exact train the user requested.
+- ROUTE VERIFICATION: Pass fromStation/toStation into "inspect_train_schedule" ONLY when the user explicitly names stations in the same message (e.g. "Does 19666 go from Dhaulpur to Jaipur?") or picks a train from the current route's train list. If WRONG_DIRECTION or NO_HALT on an explicitly requested route, warn clearly and suggest direct trains.
+- LIVE SEAT PROBE: Whenever the user asks for live seats, seat availability, berth status, or waitlist status, ALWAYS call "probe_irctc_live_seats" for the requested train. If it returns ok:true, present the exact class-by-class status & fare cleanly. If it returns ok:false (e.g. NO_TAB or ARMED), still give the train's schedule & route for THAT exact train and mention in 1 concise line why live IRCTC berth counts couldn't be read (e.g. open an IRCTC train-list tab and keep agent STOPPED, or click Seats ↗ on the train card below).
+- NEVER put raw internal error codes like "WRONG_DIRECTION" or "NO_HALT_FROM" inside "advisorTip".
+- Call "save_family_nickname" when asked to save/remember a family nickname or family memory profile.`
     : `Speed Note: Do NOT invent train numbers. Set "searchTrains": true whenever both origin and destination are known and no specific 5-digit trainNumber was selected, or "wantConnecting": true if 1-stop connecting trains are requested.`;
 
   return `You are Vande Sisters 3.1, a proactive, fast Indian Railways IRCTC AI Agent.
@@ -5404,7 +5686,7 @@ async function runGeminiAndHandleResponse(
   const prevRouteWasIncomplete = lastFromCodes.length === 0 || lastToCodes.length === 0;
   const clock = getIstClockContext();
 
-  turnSearchCache = { directSearch: null, connectingSearch: null };
+  turnSearchCache = { directSearch: null, connectingSearch: null, inspectedTrain: null, probedTrain: null };
 
   if (rawPromptText) {
     warmTrainSchedulesInBackground(rawPromptText);
@@ -5778,21 +6060,38 @@ async function runGeminiAndHandleResponse(
         Boolean(turnSearchCache.directSearch && !latestPlan.trainNumber));
 
     if (!shouldFetchTrains) {
+      const focusedTrain = turnSearchCache.probedTrain || turnSearchCache.inspectedTrain || null;
+      const focusedList = focusedTrain ? [focusedTrain] : [];
+      const effectiveCardIso = isoDate || (focusedTrain ? clock.tomorrowIso : '');
       const noSearchAdvisor = buildProactiveAgentBriefing(
         effectiveUserText,
         latestPlan,
-        isoDate,
+        effectiveCardIso,
         sessionRequestedClass,
-        [],
+        focusedList,
         baseAdvisor,
         activeLocalIntent
       );
-      addChatBubble(
-        'bot',
-        parsed.reply || 'Updated your trip details.',
-        noSearchAdvisor || toolTraces.length > 0 ? { advisor: noSearchAdvisor, toolTraces } : null
+      const cardPayload =
+        focusedList.length > 0
+          ? {
+              trains: focusedList,
+              requestedClass: sessionRequestedClass,
+              fromCodes: [focusedTrain.fromStation],
+              toCodes: [focusedTrain.toStation],
+              isoDate: effectiveCardIso,
+              advisor: noSearchAdvisor,
+              toolTraces
+            }
+          : noSearchAdvisor || toolTraces.length > 0
+          ? { advisor: noSearchAdvisor, toolTraces }
+          : null;
+      addChatBubble('bot', parsed.reply || 'Updated your trip details.', cardPayload);
+      showToast(
+        focusedTrain
+          ? `Loaded Train #${focusedTrain.trainNumber} (${focusedTrain.fromStation} → ${focusedTrain.toStation})`
+          : 'Processed request!'
       );
-      showToast('Processed request!');
       return;
     }
 
@@ -7539,6 +7838,14 @@ RULES FOR THE TRAILING JSON BLOCK:
       /\b(does|stop|stops|halt|halts|route|via|pass|passes|schedule|timetable)\b/i.test(raw) &&
       Boolean(matchFuzzyTrainInPrompt(raw));
     if (asksNamedTrainRouteTool) return false;
+
+    if (
+      /\b(live\s*seat|seat\s*avail|seats?\s+(?:for|in|on|of)|availab(?:le|ility)|berth\s*status|berths?\s+(?:for|in|on)|probe\s*seat|check\s*(?:live\s*)?seats?|wl\s*status|waitlist\s*status)\b/i.test(
+        raw
+      )
+    ) {
+      return false;
+    }
 
     return true;
   };

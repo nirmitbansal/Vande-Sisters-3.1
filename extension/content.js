@@ -135,6 +135,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // --- Browser-Level Trusted Input Bridge + Human-Override Preemption Tracker ---
 let activeAgentCdpCount = 0;
 let agentCdpDispatchUntil = 0;
+let suppressCdpForProbe = false;
 let system2InFlight = false;
 let system2AbortSeq = 0;
 let lastHumanManualActionAt = 0;
@@ -159,6 +160,9 @@ function abortSystem2OnHumanAction() {
 }
 
 function sendCdpMessage(payload) {
+  if (suppressCdpForProbe && payload && payload.type !== 'CDP_DETACH') {
+    return Promise.resolve(false);
+  }
   const isInputDispatch =
     payload &&
     (payload.type === 'CDP_CLICK' ||
@@ -561,6 +565,48 @@ async function fastFillFocusClick(el) {
 async function fastWaitForMatch(fn, timeoutMs = 1500, intervalMs = 6) {
   const immediate = fn();
   if (immediate) return immediate;
+
+  // In background tabs Chrome clamps setTimeout to ~1000ms; MutationObserver wakes up in 0ms on DOM updates!
+  if ((document.hidden || suppressCdpForProbe) && typeof MutationObserver !== 'undefined' && document.documentElement) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let pollId = null;
+      let timeoutId = null;
+      let obs = null;
+
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        if (obs) {
+          try { obs.disconnect(); } catch (_) {}
+        }
+        if (pollId) clearInterval(pollId);
+        if (timeoutId) clearTimeout(timeoutId);
+        resolve(val || null);
+      };
+
+      const check = () => {
+        try {
+          const res = fn();
+          if (res) finish(res);
+        } catch (_) {}
+      };
+
+      obs = new MutationObserver(check);
+      obs.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        characterData: true
+      });
+      pollId = setInterval(check, Math.max(25, intervalMs));
+      timeoutId = setTimeout(() => {
+        check();
+        finish(null);
+      }, timeoutMs);
+    });
+  }
+
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     await sleep(intervalMs);
@@ -5949,9 +5995,28 @@ function scrapeVisibleTrainCards(targetDateStr) {
   return trains;
 }
 
+function dismissHarmlessProbeDialogsSync() {
+  const dialogs = Array.from(
+    document.querySelectorAll('p-confirmdialog, p-dialog, .ui-dialog, .p-dialog, [role="dialog"], .modal.show')
+  ).filter((el) => isVisible(el) && !el.closest('p-toast, .ui-toast, .p-toast'));
+
+  for (const dialog of dialogs) {
+    const txt = getCleanText(dialog);
+    if (!txt) continue;
+    if (txt.includes('sign in') || txt.includes('user name') || txt.includes('otp login')) continue;
+    const okBtn = Array.from(dialog.querySelectorAll('button, a[role="button"]')).find((b) => {
+      if (!isVisible(b) || isActionControlDisabledOrBusy(b)) return false;
+      return /^(ok|close|got it)$/i.test(getCleanText(b));
+    });
+    if (okBtn) dispatchDirectDomOptionClick(okBtn);
+  }
+}
+
 async function ensureIrctcTrainListReady(payload) {
   const { fromStation, toStation, travelDate, quota } = payload || {};
   const url = window.location.href;
+
+  dismissHarmlessProbeDialogsSync();
 
   if (url.includes('/train-search')) {
     if (!fromStation || !toStation || !travelDate) {
@@ -5967,18 +6032,31 @@ async function ensureIrctcTrainListReady(payload) {
       return { ok: false, error: 'Could not fill search fields on IRCTC — check station codes & date.' };
     }
 
-    let searched = await clickByText(document, 'button', 'Search Trains');
-    if (!searched) searched = await clickByText(document, 'button[type="submit"]', 'Search');
-    if (!searched) searched = await clickByText(document, 'button.train_Search', 'Search');
-    if (!searched) return { ok: false, error: 'Could not click Search Trains on IRCTC.' };
-
-    await sleep(180);
-    const waitStart = Date.now();
-    while (Date.now() - waitStart < 7500) {
-      if (!isLoadingOverlayVisible() && document.querySelectorAll('app-train-avl-enq').length > 0) break;
-      await sleep(40);
+    const searchBtn =
+      Array.from(document.querySelectorAll('button.train_Search, button[type="submit"], button')).find(
+        (el) =>
+          isVisible(el) &&
+          !isActionControlDisabledOrBusy(el) &&
+          (getCleanText(el) === 'search trains' || getCleanText(el) === 'search')
+      ) || null;
+    if (searchBtn) {
+      dispatchDirectDomOptionClick(searchBtn);
+    } else {
+      const searched =
+        (await clickByText(document, 'button', 'Search Trains')) ||
+        (await clickByText(document, 'button[type="submit"]', 'Search'));
+      if (!searched) return { ok: false, error: 'Could not click Search Trains on IRCTC.' };
     }
+
+    const loaded = await fastWaitForMatch(
+      () => (!isLoadingOverlayVisible() && document.querySelectorAll('app-train-avl-enq').length > 0 ? true : null),
+      11000,
+      30
+    );
     updateBadge('STOPPED', '#5f6368');
+    if (!loaded) {
+      return { ok: false, error: 'IRCTC train list did not finish loading in time.' };
+    }
     return { ok: true };
   }
 
@@ -6009,13 +6087,21 @@ async function ensureIrctcTrainListReady(payload) {
 
         const freshBtn = findModifySearchBtn();
         if (freshBtn) {
-          await humanClick(freshBtn, { scrollMode: 'ifNeeded', holdMin: 12, holdMax: 24, skipApproachMove: true });
-          await sleep(160);
-          const spinStart = Date.now();
-          while (isLoadingOverlayVisible() && Date.now() - spinStart < 6500) {
-            await sleep(35);
-          }
-          await sleep(100);
+          const prevCountSig = Array.from(document.querySelectorAll('app-train-avl-enq'))
+            .map((c) => (c.textContent || '').slice(0, 40))
+            .join('|');
+          dispatchDirectDomOptionClick(freshBtn);
+          // Wait briefly for loader or train-list refresh, then wait for loader to finish
+          await fastWaitForMatch(
+            () => (isLoadingOverlayVisible() || Array.from(document.querySelectorAll('app-train-avl-enq')).map((c) => (c.textContent || '').slice(0, 40)).join('|') !== prevCountSig ? true : null),
+            1500,
+            25
+          );
+          await fastWaitForMatch(
+            () => (!isLoadingOverlayVisible() && document.querySelectorAll('app-train-avl-enq').length > 0 ? true : null),
+            9500,
+            30
+          );
         }
         updateBadge('STOPPED', '#5f6368');
       }
@@ -6028,6 +6114,7 @@ async function ensureIrctcTrainListReady(payload) {
 
 async function handleScoutTrainsRequest(payload) {
   isBusy = true;
+  suppressCdpForProbe = true;
   try {
     const ready = await ensureIrctcTrainListReady(payload);
     if (!ready.ok) return ready;
@@ -6038,13 +6125,14 @@ async function handleScoutTrainsRequest(payload) {
     }
     return { ok: true, trains };
   } finally {
+    suppressCdpForProbe = false;
     isBusy = false;
-    detachTrustedInput();
   }
 }
 
 async function handleCheckSeatsRequest(payload) {
   isBusy = true;
+  suppressCdpForProbe = true;
   try {
     const { trainNumber, travelDate, classesToProbe, quota } = payload || {};
     if (!trainNumber || !travelDate) {
@@ -6057,32 +6145,36 @@ async function handleCheckSeatsRequest(payload) {
     const targetDate = parseTargetDate(travelDate);
     if (!targetDate) return { ok: false, error: 'Invalid Journey Date.' };
 
-    const card = findTargetTrainCard(trainNumber);
+    const card =
+      findTargetTrainCard(trainNumber) ||
+      (await fastWaitForMatch(() => findTargetTrainCard(trainNumber), 2500, 30));
     if (!card) {
-      return { ok: false, error: `Train ${trainNumber} was not found on the IRCTC train list.` };
+      return { ok: false, error: `Train ${trainNumber} was not found on the IRCTC train list for ${payload.fromStation || ''} -> ${payload.toStation || ''}.` };
     }
 
     scrollIntoViewIfNeeded(card, 32);
     await dismissVisibleErrorToasts();
 
     const cardClasses = extractClassesFromTrainCard(card);
-    const requested = Array.isArray(classesToProbe) && classesToProbe.length > 0 ? classesToProbe : ['3A', '3E', '2A', 'SL'];
-    const probeList = requested.filter((c) => cardClasses.length === 0 || cardClasses.includes(c)).slice(0, 4);
+    const requested = Array.isArray(classesToProbe) && classesToProbe.length > 0 ? classesToProbe : ['3A', '2A', '1A', '3E', 'SL', 'CC'];
+    const probeList = requested.filter((c) => cardClasses.length === 0 || cardClasses.includes(c)).slice(0, 3);
     if (probeList.length === 0 && cardClasses.length > 0) {
-      probeList.push(...cardClasses.slice(0, 4));
+      probeList.push(...cardClasses.slice(0, 3));
     }
 
     const results = [];
     for (const cls of probeList) {
       updateBadge(`Checking ${trainNumber} (${cls})...`, '#1a73e8');
+      const beforeSnap = snapshotCardDateBoxes(card);
       const clicked = await clickClassTab(card, cls, true);
       if (!clicked) continue;
 
-      await sleep(randInt(45, 75));
-      const spinStart = Date.now();
-      while (isLoadingOverlayVisible() && Date.now() - spinStart < 3800) {
-        await sleep(20);
-      }
+      // Wait for XHR loader or date-box change (zero-delay via MutationObserver in background tabs)
+      await fastWaitForMatch(
+        () => (isLoadingOverlayVisible() || snapshotCardDateBoxes(card) !== beforeSnap ? true : null),
+        900,
+        20
+      );
 
       const outcome = await fastWaitForMatch(() => {
         if (isLoadingOverlayVisible()) return null;
@@ -6096,15 +6188,13 @@ async function handleCheckSeatsRequest(payload) {
         const inlineReason = getCardInlineUnavailableReason(card);
         if (inlineReason) return { status: inlineReason };
         return null;
-      }, 1500, 15);
+      }, 4500, 25);
 
       results.push({
         travelClass: cls,
         status: (outcome && outcome.status) || 'CHECK ON IRCTC',
         fare: extractVisibleFareFromCard(card)
       });
-
-      await sleep(randInt(60, 110));
     }
 
     updateBadge('STOPPED', '#5f6368');
@@ -6116,8 +6206,8 @@ async function handleCheckSeatsRequest(payload) {
       results
     };
   } finally {
+    suppressCdpForProbe = false;
     isBusy = false;
-    detachTrustedInput();
   }
 }
 

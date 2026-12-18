@@ -116,6 +116,39 @@ window.addEventListener('message', (event) => {
       return;
     }
 
+    if (action === 'PROBE_IRCTC_SEATS') {
+      const requestId = String(event.data.requestId || '');
+      const probePayload = event.data.probePayload || {};
+      try {
+        chrome.runtime.sendMessage(
+          { type: 'PROBE_IRCTC_SEATS', ...probePayload },
+          (resp) => {
+            const err = chrome.runtime.lastError ? chrome.runtime.lastError.message : '';
+            window.postMessage(
+              {
+                source: 'VANDE_EXT_31',
+                type: 'PROBE_IRCTC_SEATS_RESULT',
+                requestId,
+                payload: resp || { ok: false, error: err || 'No response from extension.' }
+              },
+              window.location.origin
+            );
+          }
+        );
+      } catch (e) {
+        window.postMessage(
+          {
+            source: 'VANDE_EXT_31',
+            type: 'PROBE_IRCTC_SEATS_RESULT',
+            requestId,
+            payload: { ok: false, error: (e && e.message) || 'Relay failed.' }
+          },
+          window.location.origin
+        );
+      }
+      return;
+    }
+
     if (action === 'SAVE_DATA' && storagePatch && typeof storagePatch === 'object') {
       chrome.storage.local.get(['armed'], (cur) => {
         const cleanPatch = {};

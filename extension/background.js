@@ -622,8 +622,87 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'PROBE_IRCTC_SEATS') {
+    handleProbeIrctcSeats(msg).then((res) => sendResponse(res));
+    return true;
+  }
+
   return false;
 });
+
+
+async function handleProbeIrctcSeats(msg) {
+  const store = await chrome.storage.local.get(['armed']);
+  if (store && store.armed) {
+    return {
+      ok: false,
+      skippedReason: 'ARMED',
+      error: 'Agent is ARMED — stop the agent before probing live IRCTC seats.'
+    };
+  }
+
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({ url: ['https://*.irctc.co.in/nget/booking/train-list*', 'https://*.irctc.co.in/nget/train-search*'] });
+  } catch (_) {}
+
+  if (!Array.isArray(tabs) || tabs.length === 0) {
+    return {
+      ok: false,
+      skippedReason: 'NO_TAB',
+      error: 'No open IRCTC train-list or train-search tab found.'
+    };
+  }
+
+  // Prefer a tab already on /train-list
+  tabs.sort((a, b) => {
+    const aList = String(a.url || '').includes('/train-list') ? 0 : 1;
+    const bList = String(b.url || '').includes('/train-list') ? 0 : 1;
+    if (aList !== bList) return aList - bList;
+    return (b.lastAccessed || 0) - (a.lastAccessed || 0);
+  });
+
+  const targetTab = tabs[0];
+  const probeMsg = {
+    type: 'VANDE_CHECK_SEATS',
+    trainNumber: String(msg.trainNumber || '').trim(),
+    fromStation: String(msg.fromStation || '').trim().toUpperCase(),
+    toStation: String(msg.toStation || '').trim().toUpperCase(),
+    travelDate: String(msg.travelDate || '').trim(),
+    quota: String(msg.quota || 'GENERAL').trim().toUpperCase(),
+    classesToProbe: Array.isArray(msg.classesToProbe) ? msg.classesToProbe : ['3A', '3E', '2A', 'SL']
+  };
+
+  return new Promise((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (!done) {
+        done = true;
+        detachTab(targetTab.id);
+        resolve({ ok: false, skippedReason: 'TIMEOUT', error: 'IRCTC tab took too long to respond (check if IRCTC is still loading or showing a popup).' });
+      }
+    }, 24000);
+
+    try {
+      chrome.tabs.sendMessage(targetTab.id, probeMsg, (resp) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, skippedReason: 'UNREACHABLE', error: chrome.runtime.lastError.message });
+        } else {
+          resolve(resp || { ok: false, error: 'Empty response from IRCTC tab.' });
+        }
+      });
+    } catch (e) {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        resolve({ ok: false, error: (e && e.message) || 'Failed to message IRCTC tab.' });
+      }
+    }
+  });
+}
 
 chrome.storage.onChanged.addListener((changes) => {
   if (!changes.armed) return;
