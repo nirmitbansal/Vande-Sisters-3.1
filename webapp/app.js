@@ -138,10 +138,83 @@ function anyDateToIso(dateStr) {
   return `${yr}-${String(mon).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+function simpleEditDistanceLe1(a, b) {
+  if (a === b) return true;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+  if (la === lb) {
+    let diffs = 0;
+    for (let i = 0; i < la; i++) {
+      if (a[i] === b[i]) continue;
+      if (i + 1 < la && a[i] === b[i + 1] && a[i + 1] === b[i]) {
+        i++;
+        diffs++;
+      } else {
+        diffs++;
+      }
+      if (diffs > 1) return false;
+    }
+    return diffs <= 1;
+  }
+  const shorter = la < lb ? a : b;
+  const longer = la < lb ? b : a;
+  let i = 0;
+  let j = 0;
+  let skipped = false;
+  while (i < shorter.length && j < longer.length) {
+    if (shorter[i] === longer[j]) {
+      i++;
+      j++;
+    } else if (!skipped) {
+      skipped = true;
+      j++;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 function resolveNickname(rawName) {
   const clean = (rawName || '').trim().toLowerCase();
   if (!clean) return null;
-  return familyAliases.find((a) => a.nickname.toLowerCase() === clean) || null;
+  const exact = familyAliases.find((a) => a.nickname.toLowerCase() === clean);
+  if (exact) return exact;
+
+  // Forgiving 1-character typo recovery on saved Family Nicknames (4+ letters, matching first letter)
+  if (clean.length >= 4) {
+    const fuzzyAlias = familyAliases.find((a) => {
+      const nick = String((a && a.nickname) || '').trim().toLowerCase();
+      if (nick.length < 4 || nick[0] !== clean[0]) return false;
+      if (simpleEditDistanceLe1(clean, nick)) return true;
+      if (window.VandeFuzzyRail && typeof window.VandeFuzzyRail.fuzzySimilarity === 'function') {
+        return window.VandeFuzzyRail.fuzzySimilarity(clean, nick) >= 0.82;
+      }
+      return false;
+    });
+    if (fuzzyAlias) return fuzzyAlias;
+  }
+  return null;
+}
+
+const PASSENGER_NOISE_WORDS = new Set([
+  'non', 'non-ac', 'nonac', 'ac', 'sleeper', 'sleepr', 'slepper', 'slper',
+  'tatkal', 'tatkl', 'tatkaal', 'taktal', 'general', 'premium', 'ladies',
+  '3a', '3ac', '3e', '2a', '2ac', '1a', '1ac', 'cc', 'ec', '2s',
+  'berth', 'seat', 'class', 'coach', 'quota', 'without', 'food', 'bina'
+]);
+
+function scrubPassengerNameNoise(rawName) {
+  const cleaned = String(rawName || '')
+    .replace(/\b(?:non[\s\-]*ac|without\s+ac|bina\s+ac|no\s+ac|without\s+food|no\s+food)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  const kept = cleaned
+    .split(' ')
+    .filter((w) => w && !PASSENGER_NOISE_WORDS.has(w.toLowerCase()));
+  return kept.join(' ').trim();
 }
 
 function parsePassengerLine(raw) {
@@ -150,18 +223,25 @@ function parsePassengerLine(raw) {
 
   if (cleanRaw.includes(',')) {
     const parts = cleanRaw.split(',').map((s) => s.trim());
-    if (!parts[0]) return null;
-    const alias = resolveNickname(parts[0]);
+    const cleanFirst = scrubPassengerNameNoise(parts[0]);
+    if (!cleanFirst) return null;
+    const alias = resolveNickname(cleanFirst);
     return {
-      name: alias ? alias.masterName : parts[0],
+      name: alias ? alias.masterName : cleanFirst,
       age: parts[1] || '',
       gender: parts[2] || '',
       berth: parts[3] || ''
     };
   }
 
-  // Also support space-separated guest entry like "PALASH 24 M LB" or "PALASH BANSAL 24 Male Lower"
-  const tokens = cleanRaw.replace(/\s+/g, ' ').split(' ');
+  // Also support space-separated entries like "PALASH 24 M LB", "NIRMIT LOWER", or "NIRMIT BANSAL"
+  const preScrubbed = cleanRaw
+    .replace(/\b(?:non[\s\-]*ac|without\s+ac|bina\s+ac|no\s+ac|without\s+food|no\s+food)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!preScrubbed) return null;
+
+  const tokens = preScrubbed.split(' ');
   const nameTokens = [];
   let age = '';
   let gender = '';
@@ -182,12 +262,15 @@ function parsePassengerLine(raw) {
     const low = tok.toLowerCase();
     const nextLow = (tokens[i + 1] || '').toLowerCase();
 
+    if (PASSENGER_NOISE_WORDS.has(low)) {
+      continue;
+    }
     if (!age && /^\d{1,3}$/.test(tok) && parseInt(tok, 10) >= 1 && parseInt(tok, 10) <= 125) {
       age = tok;
       continue;
     }
     if ((age || nameTokens.length > 0) && !gender && genderMap[low]) {
-      // Only treat single-letter 'm'/'f' as gender when age is present or after at least 1 name word & at end
+      // Only treat single-letter 'm'/'f' as gender when age is present or after at least 1 name word & near end
       if (low.length > 1 || age || i >= tokens.length - 2) {
         gender = genderMap[low];
         continue;
@@ -198,19 +281,23 @@ function parsePassengerLine(raw) {
       i++;
       continue;
     }
-    if (nameTokens.length > 0 && !berth && (low === 'lower' || low === 'middle' || low === 'upper' || low === 'window') && nextLow === 'berth') {
+    if (nameTokens.length > 0 && !berth && (low === 'lower' || low === 'middle' || low === 'upper' || low === 'window') && (nextLow === 'berth' || nextLow === 'side' || nextLow === 'seat')) {
       berth = berthMap[low];
       i++;
       continue;
     }
-    if ((age || gender) && !berth && berthMap[low]) {
+    if (nameTokens.length > 0 && !berth && berthMap[low] && (age || gender || i === tokens.length - 1)) {
+      // If user wrote "NIRMIT SL" without age/gender, only treat trailing "sl" as Side Lower when age/gender present (else strip as Sleeper class noise)
+      if (low === 'sl' && !age && !gender) {
+        continue;
+      }
       berth = berthMap[low];
       continue;
     }
     nameTokens.push(tok);
   }
 
-  const rawName = nameTokens.join(' ').trim();
+  const rawName = scrubPassengerNameNoise(nameTokens.join(' '));
   if (!rawName) return null;
   const alias = resolveNickname(rawName);
   return {
@@ -751,6 +838,29 @@ modeSelect.addEventListener('change', () => {
 
 paymentMethodSelect.addEventListener('change', queueDraftSave);
 foodPrefSelect.addEventListener('change', queueDraftSave);
+
+function autoResolveManualStationInput(inputEl, fieldLabel) {
+  if (!inputEl || currentArmed) return;
+  const rawVal = (inputEl.value || '').trim();
+  if (!rawVal) return;
+  if (window.VandeFuzzyRail && typeof window.VandeFuzzyRail.resolveManualStationBox === 'function') {
+    const out = window.VandeFuzzyRail.resolveManualStationBox(rawVal);
+    if (!out) return;
+    if (out.singleCode && out.singleCode !== rawVal.toUpperCase()) {
+      inputEl.value = out.singleCode;
+      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+      showToast(`${fieldLabel}: resolved "${rawVal}" → ${out.singleCode} (${out.cityLabel})`);
+    } else if (out.multiCodes && out.multiCodes.length > 1) {
+      showToast(
+        `${out.cityLabel} has multiple terminals (${out.multiCodes.slice(0, 4).join(', ')}) — pick a train in chat or enter the exact code.`,
+        false
+      );
+    }
+  }
+}
+
+fromInput.addEventListener('blur', () => autoResolveManualStationInput(fromInput, 'From Station'));
+toInput.addEventListener('blur', () => autoResolveManualStationInput(toInput, 'To Station'));
 
 [fromInput, toInput, dateInput, trainInput, backupClassSelect, netbankingBankSelect, reservationChoiceSelect].forEach(
   (el) => {

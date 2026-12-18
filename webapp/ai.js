@@ -34,7 +34,7 @@ const RAILRADAR_BASE = 'https://api.railradar.in/v1';
 const MAX_AGENT_TOOL_STEPS = 2;
 const TEXT_CALL_TIMEOUT_MS = 14500;
 const MEDIA_CALL_TIMEOUT_MS = 18000;
-const FAST_SEARCH_LLM_GRACE_MS = 2600;
+const FAST_SEARCH_LLM_GRACE_MS = 6000;
 const MODEL_COOLDOWN_MS = 2 * 60 * 1000;
 
 const FREE_GEMINI_MODELS = [
@@ -74,93 +74,390 @@ const SECONDARY_SUBURBAN_CODES = new Set();
 const FAST_CITY_MAP = {
   mumbai: ['CSMT', 'MMCT', 'LTT', 'BDTS', 'DR', 'DDR', 'BVI', 'ADH', 'TNA', 'KYN', 'PNVL', 'BSR'],
   bombay: ['CSMT', 'MMCT', 'LTT', 'BDTS', 'DR', 'DDR', 'BVI', 'ADH', 'TNA', 'KYN', 'PNVL', 'BSR'],
+  'mumbai central': ['MMCT'],
   'navi mumbai': ['PNVL', 'LTT', 'CSMT'],
   panvel: ['PNVL'],
   borivali: ['BVI'],
   bandra: ['BDTS'],
-  dadar: ['DR'],
+  'bandra terminus': ['BDTS'],
+  dadar: ['DR', 'DDR'],
+  andheri: ['ADH'],
   kalyan: ['KYN'],
   thane: ['TNA'],
+  vasai: ['BSR'],
+  'vasai road': ['BSR'],
+  'lokmanya tilak': ['LTT'],
+  kurla: ['LTT'],
   csmt: ['CSMT'],
+  vt: ['CSMT'],
   mmct: ['MMCT'],
   bdts: ['BDTS'],
   ltt: ['LTT'],
   delhi: ['NDLS', 'NZM', 'ANVT', 'DEE', 'DLI'],
   'new delhi': ['NDLS', 'NZM', 'ANVT'],
+  'old delhi': ['DLI'],
   nizamuddin: ['NZM'],
-  anand: ['ANND'],
+  'hazrat nizamuddin': ['NZM'],
   'anand vihar': ['ANVT'],
+  'sarai rohilla': ['DEE'],
+  delhi_cantt: ['DEC'],
+  ghaziabad: ['GZB'],
+  noida: ['NDLS', 'ANVT', 'GZB'],
+  faridabad: ['FDB'],
+  gurgaon: ['GGN'],
+  gurugram: ['GGN'],
   kolkata: ['HWH', 'SDAH', 'KOAA'],
   calcutta: ['HWH', 'SDAH', 'KOAA'],
   howrah: ['HWH'],
   sealdah: ['SDAH'],
+  shalimar: ['SHM'],
+  santragachi: ['SRC'],
   bengaluru: ['SBC', 'YPR', 'SMVB'],
   bangalore: ['SBC', 'YPR', 'SMVB'],
-  chennai: ['MAS', 'MS'],
+  banglore: ['SBC', 'YPR', 'SMVB'],
+  yesvantpur: ['YPR'],
+  yeshwanthpur: ['YPR'],
+  krishnarajapuram: ['KJM'],
+  chennai: ['MAS', 'MS', 'TBM'],
   madras: ['MAS', 'MS'],
+  egmore: ['MS'],
+  tambaram: ['TBM'],
   hyderabad: ['SC', 'HYB', 'KCG'],
+  hydrabad: ['SC', 'HYB', 'KCG'],
   secunderabad: ['SC'],
+  kachiguda: ['KCG'],
+  lingampalli: ['LPI'],
   jaipur: ['JP'],
+  gandhinagar_jaipur: ['GADJ'],
+  durgapura: ['DPA'],
   pune: ['PUNE'],
+  shivajinagar: ['SVJR'],
   dhaulpur: ['DHO'],
   dholpur: ['DHO'],
   agra: ['AGC', 'AF'],
+  'agra cantt': ['AGC'],
+  'agra fort': ['AF'],
   gwalior: ['GWL'],
-  jhansi: ['JHS'],
+  morena: ['MRA'],
+  jhansi: ['VGLJ', 'JHS'],
+  'virangana lakshmibai': ['VGLJ', 'JHS'],
+  lakshmibai: ['VGLJ'],
   bhopal: ['BPL', 'RKMP'],
+  'rani kamalapati': ['RKMP', 'BPL'],
+  habibganj: ['RKMP', 'BPL'],
+  itarsi: ['ET'],
+  jabalpur: ['JBP'],
+  katni: ['KTE'],
+  satna: ['STA'],
+  rewa: ['REWA'],
+  sagar: ['SGO'],
   kota: ['KOTA'],
-  ahmedabad: ['ADI'],
-  ahmedbad: ['ADI'],
-  amdavad: ['ADI'],
-  surat: ['ST'],
+  bundi: ['BUDI'],
+  ahmedabad: ['ADI', 'SBIB'],
+  ahmedbad: ['ADI', 'SBIB'],
+  amdavad: ['ADI', 'SBIB'],
+  sabarmati: ['SBIB', 'ADI'],
+  gandhinagar: ['GNC', 'ADI'],
+  surat: ['ST', 'UDN'],
+  udhna: ['UDN', 'ST'],
   vadodara: ['BRC'],
   vadodra: ['BRC'],
   baroda: ['BRC'],
-  banglore: ['SBC', 'YPR', 'SMVB'],
-  hydrabad: ['SC', 'HYB', 'KCG'],
-  allahbad: ['PRYJ'],
-  gurgaon: ['GGN'],
-  gurugram: ['GGN'],
+  anand: ['ANND'],
+  nadiad: ['ND'],
+  bharuch: ['BH'],
+  ankleshwar: ['AKV'],
+  valsad: ['BL'],
+  vapi: ['VAPI'],
+  navsari: ['NVS'],
+  rajkot: ['RJT'],
+  jamnagar: ['JAM'],
+  bhavnagar: ['BVC'],
+  gandhidham: ['GIM'],
+  bhuj: ['BHUJ'],
+  junagadh: ['JND'],
+  veraval: ['VRL'],
+  dwarka: ['DWK'],
+  okha: ['OKHA'],
+  mehsana: ['MSH'],
+  palanpur: ['PNU'],
   indore: ['INDB'],
   ujjain: ['UJN'],
+  dewas: ['DWX'],
   ratlam: ['RTM'],
+  nagda: ['NAD'],
+  neemuch: ['NMH'],
+  mandsaur: ['MDS'],
+  khandwa: ['KNW'],
+  burhanpur: ['BAU'],
   mathura: ['MTJ'],
+  vrindavan: ['MTJ'],
   bharatpur: ['BTE'],
+  gangapur: ['GGC'],
   sawaimadhopur: ['SWM'],
   'sawai madhopur': ['SWM'],
   udaipur: ['UDZ'],
+  chittorgarh: ['COR'],
+  chittaurgarh: ['COR'],
+  bhilwara: ['BHL'],
   jodhpur: ['JU'],
+  jaisalmer: ['JSM'],
+  barmer: ['BME'],
+  pali: ['PMY'],
+  marwar: ['MJ'],
+  falna: ['FA'],
+  'abu road': ['ABR'],
   ajmer: ['AII'],
+  pushkar: ['AII'],
+  kishangarh: ['KSG'],
+  phulera: ['FL'],
   bikaner: ['BKN'],
-  lucknow: ['LKO', 'LC'],
-  kanpur: ['CNB'],
-  varanasi: ['BSB', 'BSBS'],
-  banaras: ['BSB', 'BSBS'],
-  prayagraj: ['PRYJ'],
-  allahabad: ['PRYJ'],
+  alwar: ['AWR'],
+  sikar: ['SIKR'],
+  jhunjhunu: ['JJN'],
+  churu: ['CUR'],
+  ganganagar: ['SGNR'],
+  'sri ganganagar': ['SGNR'],
+  hanumangarh: ['HMH'],
+  lucknow: ['LKO', 'LJN', 'GTNR'],
+  'gomti nagar': ['GTNR', 'LKO'],
+  kanpur: ['CNB', 'CPA'],
+  varanasi: ['BSB', 'BSBS', 'DDU'],
+  banaras: ['BSBS', 'BSB', 'DDU'],
+  kashi: ['BSB', 'BSBS'],
+  mughalsarai: ['DDU'],
+  'deen dayal upadhyaya': ['DDU'],
+  prayagraj: ['PRYJ', 'PCOI', 'SFG'],
+  allahabad: ['PRYJ', 'PCOI', 'SFG'],
+  allahbad: ['PRYJ', 'PCOI', 'SFG'],
+  chheoki: ['PCOI'],
+  subedarganj: ['SFG'],
   ayodhya: ['AYC', 'AY'],
-  patna: ['PNBE', 'DNR'],
+  'ayodhya dham': ['AY', 'AYC'],
+  faizabad: ['AYC', 'AY'],
+  gorakhpur: ['GKP'],
+  bareilly: ['BE'],
+  moradabad: ['MB'],
+  rampur: ['RMU'],
+  shahjahanpur: ['SPN'],
+  hardoi: ['HRI'],
+  meerut: ['MTC', 'MUT'],
+  muzaffarnagar: ['MOZ'],
+  saharanpur: ['SRE'],
+  aligarh: ['ALJN'],
+  tundla: ['TDL'],
+  etawah: ['ETW'],
+  sultanpur: ['SLN'],
+  pratapgarh: ['PBH'],
+  jaunpur: ['JNU', 'JOP'],
+  azamgarh: ['AMH'],
+  ballia: ['BUI'],
+  mau: ['MAU'],
+  mirzapur: ['MZP'],
+  banda: ['BNDA'],
+  mahoba: ['MBA'],
+  lalitpur: ['LAR'],
+  patna: ['PNBE', 'DNR', 'RJPB', 'PPTA'],
+  danapur: ['DNR', 'PNBE'],
+  gaya: ['GAYA'],
+  muzaffarpur: ['MFP'],
+  darbhanga: ['DBG'],
+  samastipur: ['SPJ'],
+  barauni: ['BJU'],
+  begusarai: ['BGS'],
+  bhagalpur: ['BGP'],
+  katihar: ['KIR'],
+  purnia: ['PRNA'],
+  kishanganj: ['KNE'],
+  chhapra: ['CPR'],
+  siwan: ['SV'],
+  ara: ['ARA'],
+  buxar: ['BXR'],
+  sasaram: ['SSM'],
+  hajipur: ['HJP'],
   nagpur: ['NGP'],
+  wardha: ['WR'],
+  chandrapur: ['CD'],
+  ballharshah: ['BPQ'],
+  gondia: ['G'],
+  amravati: ['AMI'],
+  akola: ['AK'],
+  shegaon: ['SEG'],
+  bhusaval: ['BSL'],
+  bhusawal: ['BSL'],
+  jalgaon: ['JL'],
+  manmad: ['MMR'],
+  nashik: ['NK'],
+  nasik: ['NK'],
+  kopargaon: ['KPG'],
+  aurangabad: ['AWB'],
+  sambhajinagar: ['AWB'],
+  'chhatrapati sambhajinagar': ['AWB'],
+  jalna: ['J'],
+  nanded: ['NED'],
+  parbhani: ['PBN'],
+  latur: ['LUR'],
+  solapur: ['SUR'],
+  pandharpur: ['PVR'],
+  kolhapur: ['KOP'],
+  miraj: ['MRJ'],
+  sangli: ['SLI'],
+  satara: ['STR'],
+  karad: ['KRD'],
+  ratnagiri: ['RN'],
+  chiplun: ['CHI'],
+  kudal: ['KUDL'],
+  sawantwadi: ['SWV'],
   raipur: ['R'],
+  bilaspur: ['BSP'],
+  durg: ['DURG'],
+  bhilai: ['BIA', 'DURG'],
+  raigarh: ['RIG'],
+  korba: ['KRBA'],
+  jagdalpur: ['JDB'],
   chandigarh: ['CDG'],
+  mohali: ['SASN', 'CDG'],
+  kalka: ['KLK'],
   amritsar: ['ASR'],
+  beas: ['BEAS'],
+  jalandhar: ['JUC', 'JRC'],
+  phagwara: ['PGW'],
   ludhiana: ['LDH'],
+  patiala: ['PTA'],
+  bathinda: ['BTI'],
+  firozpur: ['FZR'],
+  pathankot: ['PTKC', 'PTK'],
   ambala: ['UMB'],
+  kurukshetra: ['KKDE'],
+  karnal: ['KUN'],
+  panipat: ['PNP'],
+  sonipat: ['SNP'],
+  rohtak: ['ROK'],
+  hisar: ['HSR'],
+  rewari: ['RE'],
   jammu: ['JAT'],
   katra: ['SVDK'],
+  'vaishno devi': ['SVDK'],
+  udhampur: ['UHP'],
   haridwar: ['HW'],
   dehradun: ['DDN'],
-  goa: ['MAO', 'THVM'],
+  roorkee: ['RK'],
+  haldwani: ['HDW', 'KGM'],
+  kathgodam: ['KGM'],
+  rudrapur: ['RUPC'],
+  ramnagar: ['RMR'],
+  goa: ['MAO', 'THVM', 'KRMI', 'VSG'],
   madgaon: ['MAO'],
+  margao: ['MAO'],
+  thivim: ['THVM'],
+  karmali: ['KRMI'],
+  vasco: ['VSG'],
+  udupi: ['UD'],
+  mangalore: ['MAQ', 'MAJN'],
+  mangaluru: ['MAQ', 'MAJN'],
+  mysore: ['MYS'],
+  mysuru: ['MYS'],
+  hubli: ['UBL'],
+  hubballi: ['UBL'],
+  dharwad: ['DWR'],
+  belgaum: ['BGM'],
+  belagavi: ['BGM'],
+  hospet: ['HPT'],
+  hosapete: ['HPT'],
+  bellary: ['BAY'],
+  ballari: ['BAY'],
+  gulbarga: ['KLBG'],
+  kalaburagi: ['KLBG'],
+  bijapur: ['BJP'],
+  vijayapura: ['BJP'],
+  davangere: ['DVG'],
+  shimoga: ['SMET'],
+  shivamogga: ['SMET'],
   ernakulam: ['ERS', 'ERN'],
   kochi: ['ERS', 'ERN'],
-  trivandrum: ['TVC'],
+  cochin: ['ERS', 'ERN'],
+  aluva: ['AWY'],
+  thrissur: ['TCR'],
+  palakkad: ['PGT'],
+  shoranur: ['SRR'],
+  kozhikode: ['CLT'],
+  calicut: ['CLT'],
+  kannur: ['CAN'],
+  kasaragod: ['KGQ'],
+  kottayam: ['KTYM'],
+  alappuzha: ['ALLP'],
+  alleppey: ['ALLP'],
+  kollam: ['QLN'],
+  trivandrum: ['TVC', 'TVCN'],
+  thiruvananthapuram: ['TVC', 'TVCN'],
   coimbatore: ['CBE'],
+  mettupalayam: ['MTP'],
+  tiruppur: ['TUP'],
+  erode: ['ED'],
+  salem: ['SA'],
+  vellore: ['KPD'],
+  katpadi: ['KPD'],
+  madurai: ['MDU'],
+  dindigul: ['DG'],
+  trichy: ['TPJ'],
+  tiruchirappalli: ['TPJ'],
+  thanjavur: ['TJ'],
+  kumbakonam: ['KMU'],
+  tirunelveli: ['TEN'],
+  tuticorin: ['TN'],
+  rameswaram: ['RMM'],
+  kanyakumari: ['CAPE'],
+  kanniyakumari: ['CAPE'],
+  nagercoil: ['NCJ'],
   visakhapatnam: ['VSKP'],
   vizag: ['VSKP'],
+  vijayawada: ['BZA'],
+  guntur: ['GNT'],
+  nellore: ['NLR'],
+  ongole: ['OGL'],
+  rajahmundry: ['RJY'],
+  kakinada: ['CCT', 'COA'],
+  tirupati: ['TPTY', 'RU'],
+  renigunta: ['RU', 'TPTY'],
+  kurnool: ['KRNT'],
+  anantapur: ['ATP'],
+  guntakal: ['GTL'],
+  warangal: ['WL', 'KZJ'],
+  kazipet: ['KZJ', 'WL'],
+  khammam: ['KMT'],
+  nizamabad: ['NZB'],
   bhubaneswar: ['BBS'],
-  guwahati: ['GHY'],
-  ranchi: ['RNC']
+  cuttack: ['CTC'],
+  puri: ['PURI'],
+  rourkela: ['ROU'],
+  sambalpur: ['SBP'],
+  jharsuguda: ['JSG'],
+  balasore: ['BLS'],
+  berhampur: ['BAM'],
+  brahmapur: ['BAM'],
+  kharagpur: ['KGP'],
+  durgapur: ['DGR'],
+  asansol: ['ASN'],
+  malda: ['MLDT'],
+  siliguri: ['NJP', 'SGUJ'],
+  'new jalpaiguri': ['NJP'],
+  jalpaiguri: ['NJP'],
+  ranchi: ['RNC', 'HTE'],
+  hatia: ['HTE', 'RNC'],
+  jamshedpur: ['TATA'],
+  tatanagar: ['TATA'],
+  dhanbad: ['DHN'],
+  bokaro: ['BKSC'],
+  deoghar: ['JSME', 'DGHR'],
+  jasidih: ['JSME'],
+  guwahati: ['GHY', 'KYQ'],
+  kamakhya: ['KYQ', 'GHY'],
+  dibrugarh: ['DBRG'],
+  tinsukia: ['NTSK'],
+  jorhat: ['JTTN'],
+  silchar: ['SCL'],
+  dimapur: ['DMV'],
+  agartala: ['AGTL']
 };
 
 const FAST_CITY_KEYS_DESC = Object.keys(FAST_CITY_MAP).sort((a, b) => b.length - a.length);
@@ -209,7 +506,15 @@ const NON_PASSENGER_WORDS = new Set([
   'terminal', 'jn', 'junction', 'central', 'cantt', 'express', 'superfast', 'sf', 'mail',
   'vande', 'bharat', 'rajdhani', 'shatabdi', 'duronto', 'tejas', 'garib', 'rath', 'sampark', 'kranti',
   'save', 'remember', 'as', 'alias', 'nickname', 'me', 'my', 'us', 'our',
-  'male', 'female', 'transgender', 'age', 'yr', 'yrs', 'year', 'years', 'old'
+  'male', 'female', 'transgender', 'age', 'yr', 'yrs', 'year', 'years', 'old',
+  'non', 'bina', 'nahi', 'veg', 'nonveg', 'vegetarian', 'meal', 'meals', 'catering', 'khana',
+  'tier', 'coach', 'compartment', 'bogie', 'sada', 'air', 'conditioned',
+  'seat', 'seats', 'confirm', 'confirmed', 'cnf', 'waitlist', 'waitlisted', 'wl', 'rac', 'available', 'availability', 'avbl',
+  'senior', 'citizen', 'sr', 'divyaang', 'return', 'onward', 'round', 'trip', 'oneway', 'wapas',
+  'kardo', 'karna', 'chahiye', 'liye', 'mein', 'wala', 'wali', 'wale', 'aur', 'bhi', 'hai', 'hain',
+  'bhim', 'gpay', 'phonepe', 'amazon', 'razorpay', 'sbi', 'hdfc', 'icici', 'axis', 'kotak', 'pnb', 'canara', 'idfc', 'bank', 'banking',
+  'auto', 'upgradation', 'upgrade', 'insurance', 'same', 'atleast', 'least', 'compulsory',
+  'adult', 'adults', 'person', 'persons', 'people', 'family'
 ]);
 
 const DEFAULT_PROMPT_PLACEHOLDER =
@@ -272,12 +577,17 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
   }
 
   const hasTrainNo = /\b\d{5}\b/.test(txt);
+  const fuzzyNamedForRoute =
+    !hasTrainNo &&
+    /\b(does|stop|stops|halt|halts|route|via|pass|passes|schedule|timetable|timing)\b/i.test(txt)
+      ? matchFuzzyTrainInPrompt(txt)
+      : null;
   const asksSaveNickname =
     /\b(nick\s*name|alias|shortcut|save\s+.+\s+as|remember\s+.+\s+as|map\s+.+\s+to)\b/i.test(txt);
 
-  if (hasTrainNo || hasImage) {
+  if (hasTrainNo || fuzzyNamedForRoute || hasImage) {
     decls.push(TOOL_INSPECT_SCHEDULE);
-    if (hasTrainNo) decls.push(TOOL_SEARCH_DIRECT);
+    if (hasTrainNo || fuzzyNamedForRoute) decls.push(TOOL_SEARCH_DIRECT);
   }
   if (asksSaveNickname) {
     decls.push(TOOL_SAVE_NICKNAME);
@@ -1056,8 +1366,164 @@ function getTodayIstIsoString() {
   return getIstClockContext().todayIso;
 }
 
-// --- 0ms Local Railway Intent + Passenger Extractor ---
-function resolveStationPhraseToCodes(phrase, allowRawStationCode = false) {
+// --- Phonetic + Damerau-Levenshtein Fuzzy Railway Spelling & Train Matcher ---
+function damerauLevenshtein(a, b) {
+  const la = a.length;
+  const lb = b.length;
+  if (a === b) return 0;
+  if (!la) return lb;
+  if (!lb) return la;
+
+  const d = Array.from({ length: la + 1 }, () => new Array(lb + 1).fill(0));
+  for (let i = 0; i <= la; i++) d[i][0] = i;
+  for (let j = 0; j <= lb; j++) d[0][j] = j;
+
+  for (let i = 1; i <= la; i++) {
+    for (let j = 1; j <= lb; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, d[i - 2][j - 2] + 1);
+      }
+      d[i][j] = val;
+    }
+  }
+  return d[la][lb];
+}
+
+function indianRailPhoneticKey(raw) {
+  let s = String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  if (!s) return '';
+  s = s
+    .replace(/ph/g, 'f')
+    .replace(/bh/g, 'b')
+    .replace(/dh/g, 'd')
+    .replace(/th/g, 't')
+    .replace(/kh/g, 'k')
+    .replace(/gh/g, 'g')
+    .replace(/ch/g, 'c')
+    .replace(/sh/g, 's')
+    .replace(/w/g, 'v')
+    .replace(/z/g, 'j')
+    .replace(/q/g, 'k')
+    .replace(/x/g, 'ks')
+    .replace(/ee/g, 'i')
+    .replace(/oo/g, 'u')
+    .replace(/ou|au/g, 'o')
+    .replace(/ai|ay/g, 'e')
+    .replace(/y/g, 'i')
+    .replace(/aa/g, 'a')
+    .replace(/(?:pore|pr)$/, 'pur')
+    .replace(/(?:gadh|grh)$/, 'garh')
+    .replace(/ngr$/, 'nagar')
+    .replace(/([a-z])\1+/g, '$1');
+  return s;
+}
+
+function areInitialsPhoneticallyCompatible(c0, c1) {
+  if (c0 === c1) return true;
+  const groups = [
+    ['c', 'k'],
+    ['v', 'b'],
+    ['j', 'g'],
+    ['s', 'c']
+  ];
+  return groups.some((g) => g.includes(c0) && g.includes(c1));
+}
+
+function fuzzyRailSimilarity(query, target) {
+  const q = String(query || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  const t = String(target || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!q || !t) return 0;
+  if (q === t) return 1;
+  if (q.length < 4 || t.length < 4 || Math.abs(q.length - t.length) > 4) return 0;
+
+  const pq = indianRailPhoneticKey(q);
+  const pt = indianRailPhoneticKey(t);
+  if (!pq || !pt || !areInitialsPhoneticallyCompatible(pq[0], pt[0])) return 0;
+
+  const rawDl = damerauLevenshtein(q, t);
+  const phonDl = damerauLevenshtein(pq, pt);
+  const maxLen = Math.max(q.length, t.length);
+  const maxPlen = Math.max(pq.length, pt.length);
+
+  if (maxLen <= 6 && rawDl > 1 && phonDl > 0) return 0;
+
+  const rawSim = 1 - rawDl / maxLen;
+  const phonSim = 1 - phonDl / maxPlen - 0.03;
+  const score = Math.max(rawSim, phonSim);
+  const minReq = maxLen <= 6 ? 0.78 : 0.74;
+  return score >= minReq ? score : 0;
+}
+
+const ALL_KNOWN_STATION_CODES = new Set(
+  Object.values(FAST_CITY_MAP).flatMap((arr) => arr.map((c) => String(c).toUpperCase()))
+);
+
+const POPULAR_NAMED_TRAINS = [
+  { aliases: ['golden temple', 'golden temple mail', 'frontier mail'], pairs: [{ no: '12903', from: 'MMCT', to: 'ASR', name: 'GOLDEN TEMPLE ML' }, { no: '12904', from: 'ASR', to: 'MMCT', name: 'GOLDEN TEMPLE ML' }] },
+  { aliases: ['paschim', 'paschim express'], pairs: [{ no: '12925', from: 'MMCT', to: 'ASR', name: 'PASCHIM EXPRESS' }, { no: '12926', from: 'ASR', to: 'MMCT', name: 'PASCHIM EXPRESS' }] },
+  { aliases: ['avantika', 'avantika express'], pairs: [{ no: '12961', from: 'MMCT', to: 'INDB', name: 'AVANTIKA EXP' }, { no: '12962', from: 'INDB', to: 'MMCT', name: 'AVANTIKA EXP' }] },
+  { aliases: ['mumbai rajdhani', 'tejas rajdhani'], pairs: [{ no: '12951', from: 'MMCT', to: 'NDLS', name: 'MUMBAI RAJDHANI' }, { no: '12952', from: 'NDLS', to: 'MMCT', name: 'MUMBAI RAJDHANI' }] },
+  { aliases: ['august kranti', 'august kranti rajdhani'], pairs: [{ no: '12953', from: 'MMCT', to: 'NZM', name: 'AUG KRANTI RAJ' }, { no: '12954', from: 'NZM', to: 'MMCT', name: 'AUG KRANTI RAJ' }] },
+  { aliases: ['punjab mail'], pairs: [{ no: '12137', from: 'CSMT', to: 'FZR', name: 'PUNJAB MAIL' }, { no: '12138', from: 'FZR', to: 'CSMT', name: 'PUNJAB MAIL' }] },
+  { aliases: ['sachkhand', 'sachkhand express'], pairs: [{ no: '12715', from: 'NED', to: 'ASR', name: 'SACHKHAND EXP' }, { no: '12716', from: 'ASR', to: 'NED', name: 'SACHKHAND EXP' }] },
+  { aliases: ['karnavati', 'karnavati express'], pairs: [{ no: '12933', from: 'MMCT', to: 'ADI', name: 'KARNAVATI EXP' }, { no: '12934', from: 'ADI', to: 'MMCT', name: 'KARNAVATI EXP' }] },
+  { aliases: ['suryanagari', 'suryanagari express'], pairs: [{ no: '12480', from: 'BDTS', to: 'JU', name: 'SURYANAGARI EXP' }, { no: '12479', from: 'JU', to: 'BDTS', name: 'SURYANAGARI EXP' }] },
+  { aliases: ['ashram', 'ashram express'], pairs: [{ no: '12915', from: 'SBIB', to: 'DLI', name: 'ASHRAM EXPRESS' }, { no: '12916', from: 'DLI', to: 'SBIB', name: 'ASHRAM EXPRESS' }] },
+  { aliases: ['mewar', 'mewar express'], pairs: [{ no: '12964', from: 'UDZ', to: 'NZM', name: 'MEWAR EXPRESS' }, { no: '12963', from: 'NZM', to: 'UDZ', name: 'MEWAR EXPRESS' }] },
+  { aliases: ['chetak', 'chetak express'], pairs: [{ no: '20474', from: 'UDZ', to: 'DEE', name: 'CHETAK EXPRESS' }, { no: '20473', from: 'DEE', to: 'UDZ', name: 'CHETAK EXPRESS' }] },
+  { aliases: ['mandore', 'mandore express'], pairs: [{ no: '22996', from: 'JU', to: 'DLI', name: 'MANDORE EXPRESS' }, { no: '22995', from: 'DLI', to: 'JU', name: 'MANDORE EXPRESS' }] },
+  { aliases: ['deccan queen'], pairs: [{ no: '12123', from: 'CSMT', to: 'PUNE', name: 'DECCAN QUEEN' }, { no: '12124', from: 'PUNE', to: 'CSMT', name: 'DECCAN QUEEN' }] },
+  { aliases: ['konkan kanya'], pairs: [{ no: '20111', from: 'CSMT', to: 'MAO', name: 'KONKAN KANYA EXP' }, { no: '20112', from: 'MAO', to: 'CSMT', name: 'KONKAN KANYA EXP' }] },
+  { aliases: ['mandovi', 'mandovi express'], pairs: [{ no: '10103', from: 'CSMT', to: 'MAO', name: 'MANDOVI EXPRESS' }, { no: '10104', from: 'MAO', to: 'CSMT', name: 'MANDOVI EXPRESS' }] },
+  { aliases: ['gitanjali', 'gitanjali express'], pairs: [{ no: '12859', from: 'CSMT', to: 'HWH', name: 'GITANJALI EXP' }, { no: '12860', from: 'HWH', to: 'CSMT', name: 'GITANJALI EXP' }] },
+  { aliases: ['pushpak', 'pushpak express'], pairs: [{ no: '12534', from: 'CSMT', to: 'LJN', name: 'PUSHPAK EXPRESS' }, { no: '12533', from: 'LJN', to: 'CSMT', name: 'PUSHPAK EXPRESS' }] },
+  { aliases: ['kushinagar', 'kushinagar express'], pairs: [{ no: '22538', from: 'LTT', to: 'GKP', name: 'KUSHINAGAR EXP' }, { no: '22537', from: 'GKP', to: 'LTT', name: 'KUSHINAGAR EXP' }] },
+  { aliases: ['kamayani', 'kamayani express'], pairs: [{ no: '11071', from: 'LTT', to: 'BSB', name: 'KAMAYANI EXP' }, { no: '11072', from: 'BSB', to: 'LTT', name: 'KAMAYANI EXP' }] },
+  { aliases: ['tulsi', 'tulsi express'], pairs: [{ no: '22129', from: 'LTT', to: 'AYC', name: 'TULSI EXPRESS' }, { no: '22130', from: 'AYC', to: 'LTT', name: 'TULSI EXPRESS' }] },
+  { aliases: ['saket', 'saket express'], pairs: [{ no: '22183', from: 'LTT', to: 'AYC', name: 'SAKET EXPRESS' }, { no: '22184', from: 'AYC', to: 'LTT', name: 'SAKET EXPRESS' }] },
+  { aliases: ['malwa', 'malwa express'], pairs: [{ no: '12919', from: 'DADN', to: 'SVDK', name: 'MALWA EXPRESS' }, { no: '12920', from: 'SVDK', to: 'DADN', name: 'MALWA EXPRESS' }] },
+  { aliases: ['kerala express'], pairs: [{ no: '12625', from: 'TVC', to: 'NDLS', name: 'KERALA EXPRESS' }, { no: '12626', from: 'NDLS', to: 'TVC', name: 'KERALA EXPRESS' }] },
+  { aliases: ['tamil nadu express', 'tamilnadu express'], pairs: [{ no: '12621', from: 'MAS', to: 'NDLS', name: 'TAMIL NADU EXP' }, { no: '12622', from: 'NDLS', to: 'MAS', name: 'TAMIL NADU EXP' }] },
+  { aliases: ['telangana express'], pairs: [{ no: '12723', from: 'HYB', to: 'NDLS', name: 'TELANGANA EXP' }, { no: '12724', from: 'NDLS', to: 'HYB', name: 'TELANGANA EXP' }] },
+  { aliases: ['karnataka express'], pairs: [{ no: '12627', from: 'SBC', to: 'NDLS', name: 'KARNATAKA EXP' }, { no: '12628', from: 'NDLS', to: 'SBC', name: 'KARNATAKA EXP' }] },
+  { aliases: ['coromandel', 'coromandel express'], pairs: [{ no: '12841', from: 'SHM', to: 'MAS', name: 'COROMANDEL EXP' }, { no: '12842', from: 'MAS', to: 'SHM', name: 'COROMANDEL EXP' }] },
+  { aliases: ['purushottam', 'purushottam express'], pairs: [{ no: '12801', from: 'PURI', to: 'NDLS', name: 'PURUSHOTTAM EXP' }, { no: '12802', from: 'NDLS', to: 'PURI', name: 'PURUSHOTTAM EXP' }] },
+  { aliases: ['shiv ganga', 'shivganga'], pairs: [{ no: '12559', from: 'BSBS', to: 'NDLS', name: 'SHIV GANGA EXP' }, { no: '12560', from: 'NDLS', to: 'BSBS', name: 'SHIV GANGA EXP' }] },
+  { aliases: ['vaishali', 'vaishali express'], pairs: [{ no: '12553', from: 'SHC', to: 'NDLS', name: 'VAISHALI EXP' }, { no: '12554', from: 'NDLS', to: 'SHC', name: 'VAISHALI EXP' }] },
+  { aliases: ['netaji express', 'kalka mail'], pairs: [{ no: '12311', from: 'HWH', to: 'KLK', name: 'NETAJI EXPRESS' }, { no: '12312', from: 'KLK', to: 'HWH', name: 'NETAJI EXPRESS' }] },
+  { aliases: ['mangala', 'mangala lakshadweep'], pairs: [{ no: '12617', from: 'ERS', to: 'NZM', name: 'MANGALA LKSDP' }, { no: '12618', from: 'NZM', to: 'ERS', name: 'MANGALA LKSDP' }] },
+  { aliases: ['netravati', 'netravati express'], pairs: [{ no: '16346', from: 'TVC', to: 'LTT', name: 'NETRAVATI EXP' }, { no: '16345', from: 'LTT', to: 'TVC', name: 'NETRAVATI EXP' }] }
+];
+
+function matchFuzzyCityKey(candidatePhrase) {
+  const cand = String(candidatePhrase || '').trim().toLowerCase();
+  if (!cand || cand.length < 4 || NON_PASSENGER_WORDS.has(cand)) return null;
+
+  let bestKey = '';
+  let bestScore = 0;
+  for (const cityKey of FAST_CITY_KEYS_DESC) {
+    if (cityKey.length < 4) continue;
+    const sc = fuzzyRailSimilarity(cand, cityKey);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestKey = cityKey;
+    }
+  }
+  if (!bestKey) return null;
+  return { key: bestKey, codes: [...FAST_CITY_MAP[bestKey]], score: bestScore };
+}
+
+function resolveStationPhraseToCodes(phrase, allowRawStationCode = false, allowFuzzy = false) {
   const clean = String(phrase || '')
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
@@ -1066,10 +1532,10 @@ function resolveStationPhraseToCodes(phrase, allowRawStationCode = false) {
     )
     .replace(/\s+/g, ' ')
     .trim();
-  if (!clean) return { codes: [], label: '' };
+  if (!clean) return { codes: [], label: '', correctedFrom: '' };
 
   if (FAST_CITY_MAP[clean]) {
-    return { codes: [...FAST_CITY_MAP[clean]], label: clean.toUpperCase() };
+    return { codes: [...FAST_CITY_MAP[clean]], label: clean.toUpperCase(), correctedFrom: '' };
   }
 
   const words = clean.split(' ').filter(Boolean);
@@ -1077,7 +1543,32 @@ function resolveStationPhraseToCodes(phrase, allowRawStationCode = false) {
     for (let i = 0; i + span <= words.length; i++) {
       const candidate = words.slice(i, i + span).join(' ');
       if (FAST_CITY_MAP[candidate]) {
-        return { codes: [...FAST_CITY_MAP[candidate]], label: candidate.toUpperCase() };
+        return { codes: [...FAST_CITY_MAP[candidate]], label: candidate.toUpperCase(), correctedFrom: '' };
+      }
+    }
+  }
+
+  if (allowRawStationCode && words.length === 1) {
+    const upper = words[0].toUpperCase();
+    if (ALL_KNOWN_STATION_CODES.has(upper)) {
+      return { codes: [upper], label: upper, correctedFrom: '' };
+    }
+  }
+
+  // Fuzzy phonetic + Damerau-Levenshtein typo recovery for misspelled city/station phrases
+  if (allowFuzzy) {
+    for (let span = Math.min(2, words.length); span >= 1; span--) {
+      for (let i = 0; i + span <= words.length; i++) {
+        const candidate = words.slice(i, i + span).join(' ');
+        if (candidate.split(' ').every((w) => NON_PASSENGER_WORDS.has(w))) continue;
+        const hit = matchFuzzyCityKey(candidate);
+        if (hit) {
+          return {
+            codes: hit.codes,
+            label: hit.key.toUpperCase(),
+            correctedFrom: candidate
+          };
+        }
       }
     }
   }
@@ -1085,106 +1576,443 @@ function resolveStationPhraseToCodes(phrase, allowRawStationCode = false) {
   if (allowRawStationCode && words.length === 1) {
     const upper = words[0].toUpperCase();
     if (/^[A-Z]{2,5}$/.test(upper) && !STOP_WORDS_FOR_STATION_PARSE.has(upper)) {
-      return { codes: [upper], label: upper };
+      return { codes: [upper], label: upper, correctedFrom: '' };
     }
   }
-  return { codes: [], label: '' };
+  return { codes: [], label: '', correctedFrom: '' };
+}
+
+window.VandeFuzzyRail = {
+  fuzzySimilarity: fuzzyRailSimilarity,
+  resolveManualStationBox(rawVal) {
+    const clean = String(rawVal || '').trim();
+    if (!clean) return null;
+    const upper = clean.toUpperCase();
+    if (ALL_KNOWN_STATION_CODES.has(upper)) return null;
+    const res = resolveStationPhraseToCodes(clean, false, true);
+    if (!res || res.codes.length === 0) return null;
+    if (res.codes.length === 1) {
+      return { singleCode: res.codes[0], cityLabel: res.label };
+    }
+    return { singleCode: '', multiCodes: res.codes, cityLabel: res.label };
+  }
+};
+
+function isValidCalendarYmd(year, mon, day) {
+  if (!year || mon < 1 || mon > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, mon - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === mon - 1 && dt.getUTCDate() === day;
+}
+
+function getDaysInMonthUtc(year, mon) {
+  return new Date(Date.UTC(year, mon, 0)).getUTCDate();
+}
+
+const CANONICAL_MONTH_LIST = [
+  { name: 'january', short: 'jan', num: 1, label: 'January' },
+  { name: 'february', short: 'feb', num: 2, label: 'February' },
+  { name: 'march', short: 'mar', num: 3, label: 'March' },
+  { name: 'april', short: 'apr', num: 4, label: 'April' },
+  { name: 'may', short: 'may', num: 5, label: 'May' },
+  { name: 'june', short: 'jun', num: 6, label: 'June' },
+  { name: 'july', short: 'jul', num: 7, label: 'July' },
+  { name: 'august', short: 'aug', num: 8, label: 'August' },
+  { name: 'september', short: 'sep', num: 9, label: 'September' },
+  { name: 'october', short: 'oct', num: 10, label: 'October' },
+  { name: 'november', short: 'nov', num: 11, label: 'November' },
+  { name: 'december', short: 'dec', num: 12, label: 'December' }
+];
+
+function matchMonthTokenFuzzy(rawTok) {
+  const tok = String(rawTok || '').toLowerCase().replace(/[^a-z]/g, '');
+  if (!tok || tok.length < 3) return null;
+  if (MONTH_NAME_TO_NUM[tok]) {
+    const num = MONTH_NAME_TO_NUM[tok];
+    return { num, label: CANONICAL_MONTH_LIST[num - 1].label, correctedFrom: '' };
+  }
+  if (tok.length < 4 || NON_PASSENGER_WORDS.has(tok)) return null;
+  for (const m of CANONICAL_MONTH_LIST) {
+    if (tok[0] !== m.name[0]) continue;
+    const dlFull = damerauLevenshtein(tok, m.name);
+    const dlShort = tok.length <= 4 ? damerauLevenshtein(tok, m.short) : 99;
+    if (dlFull <= 2 || dlShort <= 1) {
+      return { num: m.num, label: m.label, correctedFrom: tok };
+    }
+  }
+  return null;
 }
 
 function parseLocalDateFromText(text, clock) {
   const lower = String(text || '').toLowerCase();
 
-  if (/\b(day\s+after\s+tomorrow|parso|parson)\b/.test(lower)) {
-    return { isoDate: clock.dayAfterIso, relativeTag: 'DAY_AFTER' };
+  if (/\b(day\s+after\s+tom[a-z]{3,6}|parso|parson)\b/.test(lower)) {
+    return { isoDate: clock.dayAfterIso, relativeTag: 'DAY_AFTER', invalidDateWarning: '', monthTypo: '' };
   }
-  if (/\b(tomorrow|tmrw|tmw|tommorow|kal)\b/.test(lower)) {
-    return { isoDate: clock.tomorrowIso, relativeTag: 'TOMORROW' };
+  if (/\b(tomorrow|tmrw|tmw|2mrw|tomm?or+ow|tomorow|kal)\b/.test(lower)) {
+    return { isoDate: clock.tomorrowIso, relativeTag: 'TOMORROW', invalidDateWarning: '', monthTypo: '' };
   }
-  if (/\b(today|tonight|aaj)\b/.test(lower)) {
-    return { isoDate: clock.todayIso, relativeTag: 'TODAY' };
+  if (/\b(today|tonight|2day|aaj)\b/.test(lower)) {
+    return { isoDate: clock.todayIso, relativeTag: 'TODAY', invalidDateWarning: '', monthTypo: '' };
   }
+
+  const pad = (n) => String(n).padStart(2, '0');
+
+  const buildValidatedDateResult = (dayNum, monNum, yrExplicit, monthLabel, monthTypo = '') => {
+    const baseYear = yrExplicit || clock.year;
+    if (!isValidCalendarYmd(baseYear, monNum, dayNum)) {
+      // Check if Feb 29 without explicit year is valid next year
+      if (!yrExplicit && monNum === 2 && dayNum === 29 && isValidCalendarYmd(baseYear + 1, 2, 29)) {
+        return {
+          isoDate: `${baseYear + 1}-02-29`,
+          relativeTag: 'EXPLICIT',
+          invalidDateWarning: '',
+          monthTypo
+        };
+      }
+      const maxDay = getDaysInMonthUtc(baseYear, monNum);
+      const lastValidIso = `${baseYear}-${pad(monNum)}-${pad(maxDay)}`;
+      const nextMonIso = addDaysToIsoString(lastValidIso, 1);
+      return {
+        isoDate: '',
+        relativeTag: 'INVALID_CALENDAR_DATE',
+        invalidDateWarning: `${monthLabel} ${baseYear} only has ${maxDay} days (you typed "${dayNum} ${monthLabel}"). Did you mean ${isoToDdMmYyyy(lastValidIso)} or ${isoToDdMmYyyy(nextMonIso)}?`,
+        suggestedDateOptions: [isoToDdMmYyyy(lastValidIso), isoToDdMmYyyy(nextMonIso)],
+        monthTypo
+      };
+    }
+
+    let candidateIso = `${baseYear}-${pad(monNum)}-${pad(dayNum)}`;
+    if (!yrExplicit && candidateIso < clock.todayIso) {
+      const nextYear = baseYear + 1;
+      if (isValidCalendarYmd(nextYear, monNum, dayNum)) {
+        candidateIso = `${nextYear}-${pad(monNum)}-${pad(dayNum)}`;
+      }
+    }
+    return { isoDate: candidateIso, relativeTag: 'EXPLICIT', invalidDateWarning: '', monthTypo };
+  };
 
   const isoMatch = lower.match(/\b(202\d)-(\d{2})-(\d{2})\b/);
   if (isoMatch) {
-    return { isoDate: `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`, relativeTag: 'EXPLICIT' };
+    const y = parseInt(isoMatch[1], 10);
+    const m = parseInt(isoMatch[2], 10);
+    const d = parseInt(isoMatch[3], 10);
+    const lbl = (CANONICAL_MONTH_LIST[m - 1] && CANONICAL_MONTH_LIST[m - 1].label) || `Month ${m}`;
+    return buildValidatedDateResult(d, m, y, lbl);
   }
 
   const slashMatch = lower.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](202\d)\b/);
   if (slashMatch) {
-    const dd = String(parseInt(slashMatch[1], 10)).padStart(2, '0');
-    const mm = String(parseInt(slashMatch[2], 10)).padStart(2, '0');
-    return { isoDate: `${slashMatch[3]}-${mm}-${dd}`, relativeTag: 'EXPLICIT' };
+    const d = parseInt(slashMatch[1], 10);
+    const m = parseInt(slashMatch[2], 10);
+    const y = parseInt(slashMatch[3], 10);
+    const lbl = (CANONICAL_MONTH_LIST[m - 1] && CANONICAL_MONTH_LIST[m - 1].label) || `Month ${m}`;
+    return buildValidatedDateResult(d, m, y, lbl);
   }
 
-  const monthRegex =
-    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(202\d))?\b/i;
-  const revMonthRegex =
-    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(202\d))?\b/i;
-
-  let dayNum = 0;
-  let monNum = 0;
-  let yrNum = 0;
-
-  const m1 = lower.match(monthRegex);
-  const m2 = !m1 ? lower.match(revMonthRegex) : null;
-  if (m1) {
-    dayNum = parseInt(m1[1], 10);
-    monNum = MONTH_NAME_TO_NUM[m1[2].toLowerCase()] || 0;
-    yrNum = m1[3] ? parseInt(m1[3], 10) : 0;
-  } else if (m2) {
-    monNum = MONTH_NAME_TO_NUM[m2[1].toLowerCase()] || 0;
-    dayNum = parseInt(m2[2], 10);
-    yrNum = m2[3] ? parseInt(m2[3], 10) : 0;
-  }
-
-  if (dayNum >= 1 && dayNum <= 31 && monNum >= 1 && monNum <= 12) {
-    const year = yrNum || clock.year;
-    const pad = (n) => String(n).padStart(2, '0');
-    let candidateIso = `${year}-${pad(monNum)}-${pad(dayNum)}`;
-    if (!yrNum && candidateIso < clock.todayIso) {
-      candidateIso = `${year + 1}-${pad(monNum)}-${pad(dayNum)}`;
+  // Match "16th feb", "16 feburary 2027", or "feburary 16th"
+  const dayFirstRe = /\b(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,11})(?:\s+(202\d))?\b/gi;
+  let dm;
+  while ((dm = dayFirstRe.exec(lower)) !== null) {
+    const d = parseInt(dm[1], 10);
+    if (d < 1 || d > 31) continue;
+    const mHit = matchMonthTokenFuzzy(dm[2]);
+    if (mHit) {
+      return buildValidatedDateResult(d, mHit.num, dm[3] ? parseInt(dm[3], 10) : 0, mHit.label, mHit.correctedFrom);
     }
-    return { isoDate: candidateIso, relativeTag: 'EXPLICIT' };
   }
 
-  return { isoDate: '', relativeTag: '' };
+  const monFirstRe = /\b([a-z]{3,11})\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(202\d))?\b/gi;
+  let mmMatch;
+  while ((mmMatch = monFirstRe.exec(lower)) !== null) {
+    const d = parseInt(mmMatch[2], 10);
+    if (d < 1 || d > 31) continue;
+    const mHit = matchMonthTokenFuzzy(mmMatch[1]);
+    if (mHit) {
+      return buildValidatedDateResult(
+        d,
+        mHit.num,
+        mmMatch[3] ? parseInt(mmMatch[3], 10) : 0,
+        mHit.label,
+        mHit.correctedFrom
+      );
+    }
+  }
+
+  return { isoDate: '', relativeTag: '', invalidDateWarning: '', monthTypo: '' };
 }
 
-function extractLocalPassengers(rawText, matchedStationCodes, hasKnownRoute) {
+const MULTI_WORD_RAIL_MODIFIER_RES = [
+  /\bnon[\s\-]*ac(?:\s*(?:sleeper|sitting|chair|coach|class))?\b/gi,
+  /\b(?:without|no|bina)\s+ac\b/gi,
+  /\b(?:with|only)\s+ac\b/gi,
+  /\bac\s*[123]\s*tier\b/gi,
+  /\b[123]\s*tier(?:\s*(?:ac|economy))?\b/gi,
+  /\b(?:three|two|first|second|third)\s+tier(?:\s*ac)?\b/gi,
+  /\b[12]\s*lower(?:\s*berths?)?\b/gi,
+  /\b1[\s\-]*stop\b/gi,
+  /\b\d+\s*(?:days?|hrs?|hours?|mins?|minutes?|am|pm|tickets?|seats?|berths?|passengers?|people|persons?|adults?)\b/gi,
+  /\bnon[\s\-]*veg\b/gi,
+  /\b(?:without|no|skip)\s+food\b/gi,
+  /\bdon'?t\s+want\s+food\b/gi,
+  /\b(?:want|with|add|include)\s+food\b/gi,
+  /\b(?:bina\s+khana|khana\s+nahi)\b/gi,
+  /\bnon[\s\-]*stop\b/gi,
+  /\bfirst\s+class\b/gi,
+  /\bsecond\s+sitting\b/gi,
+  /\bchair\s+car\b/gi,
+  /\bsenior\s+citizen\b/gi,
+  /\bsr\.?\s*citizen\b/gi,
+  /\bsame\s+coach\b/gi,
+  /\b(?:kar\s+do|book\s+kar|ke\s+liye|mere\s+liye)\b/gi
+];
+
+function cleanAiOrLocalPassengerName(rawName) {
+  let s = String(rawName || '').trim();
+  if (!s) return '';
+  for (const re of MULTI_WORD_RAIL_MODIFIER_RES) {
+    s = s.replace(re, ' ');
+  }
+  const words = (s.match(/[a-zA-Z]+/g) || []).filter(
+    (w) => w.length >= 2 && !NON_PASSENGER_WORDS.has(w.toLowerCase())
+  );
+  return words.join(' ').trim().toUpperCase();
+}
+
+function sanitizePassengerObjects(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of rawList) {
+    const parsed = typeof item === 'string' ? parsePassengerLine(item) : item;
+    if (!parsed || !parsed.name) continue;
+
+    // If raw name matches a saved Family Nickname directly, resolve it first
+    const directAlias = typeof resolveNickname === 'function' ? resolveNickname(parsed.name) : null;
+    let finalName = directAlias
+      ? String(directAlias.masterName || '').trim().toUpperCase()
+      : cleanAiOrLocalPassengerName(parsed.name);
+
+    if (!directAlias && finalName) {
+      const scrubbedAlias = typeof resolveNickname === 'function' ? resolveNickname(finalName) : null;
+      if (scrubbedAlias && scrubbedAlias.masterName) {
+        finalName = String(scrubbedAlias.masterName).trim().toUpperCase();
+      }
+    }
+
+    if (!finalName || finalName.length < 2 || seen.has(finalName)) continue;
+    seen.add(finalName);
+
+    // Infer berth if the model accidentally placed a berth word inside `name` (e.g., "NIRMIT LOWER")
+    let berth = parsed.berth ? String(parsed.berth).trim() : '';
+    if (!berth && typeof parsed.name === 'string') {
+      const rawLow = parsed.name.toLowerCase();
+      if (/\bside\s*lower\b/.test(rawLow)) berth = 'Side Lower';
+      else if (/\b(side\s*upper|\bsu\b)\b/.test(rawLow)) berth = 'Side Upper';
+      else if (/\b(lower\s*berth|\blb\b|\blower\b)\b/.test(rawLow)) berth = 'Lower';
+      else if (/\b(upper\s*berth|\bub\b|\bupper\b)\b/.test(rawLow)) berth = 'Upper';
+      else if (/\b(middle\s*berth|\bmb\b|\bmiddle\b)\b/.test(rawLow)) berth = 'Middle';
+      else if (/\b(window\s*(?:side|seat)?|\bws\b)\b/.test(rawLow)) berth = 'Window Side';
+    }
+
+    out.push({
+      name: finalName,
+      age: parsed.age ? String(parsed.age).trim() : '',
+      gender: parsed.gender ? String(parsed.gender).trim() : '',
+      berth
+    });
+  }
+  return out;
+}
+
+function detectMalformedTrainNumber(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/\b202\d-\d{2}-\d{2}\b/g, ' ')
+    .replace(/\b\d{1,2}[\/\-]\d{1,2}[\/\-]202\d\b/g, ' ')
+    .replace(/\b\d{1,2}:\d{2}\b/g, ' ');
+
+  const candidates = [];
+  const contextualRe = /(?:#|\btrain(?:\s*(?:no|number))?\s*[:#-]?)\s*(\d{4}|\d{6})\b/gi;
+  let m;
+  while ((m = contextualRe.exec(cleaned)) !== null) {
+    candidates.push(m[1]);
+  }
+  if (candidates.length === 0) {
+    const bareSix = cleaned.match(/\b(\d{6})\b/);
+    if (bareSix) candidates.push(bareSix[1]);
+    const bareFour = cleaned.match(/\b(\d{4})\b/);
+    if (bareFour && !/^202\d$/.test(bareFour[1]) && /\b(book|select|train|halt|stop|route|does)\b/i.test(cleaned)) {
+      candidates.push(bareFour[1]);
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  const badNo = candidates[0];
+  const pool = [];
+  for (const tr of knownTrainsByNumber.values()) {
+    if (tr && tr.trainNumber) pool.push({ no: tr.trainNumber, name: tr.trainName || 'Express' });
+  }
+  for (const entry of POPULAR_NAMED_TRAINS) {
+    for (const p of entry.pairs) {
+      if (!pool.some((x) => x.no === p.no)) pool.push({ no: p.no, name: p.name });
+    }
+  }
+
+  const matches = pool
+    .filter((item) => {
+      if (badNo.length === 4) return item.no.startsWith(badNo) || item.no.endsWith(badNo) || damerauLevenshtein(badNo, item.no) <= 1;
+      return item.no === badNo.slice(0, 5) || item.no === badNo.slice(1) || damerauLevenshtein(badNo, item.no) <= 1;
+    })
+    .slice(0, 3);
+
+  return {
+    typedNumber: badNo,
+    suggestions: matches,
+    warning:
+      matches.length > 0
+        ? `Indian Railways train numbers have 5 digits (you typed "${badNo}"). Closest match(es): ${matches
+            .map((x) => `#${x.no} ${x.name}`)
+            .join(', ')}.`
+        : `Indian Railways train numbers have 5 digits (you typed "${badNo}" — ${badNo.length} digits). Please confirm the 5-digit train number.`
+  };
+}
+
+function matchFuzzyTrainInPrompt(rawText, fromCodes = [], toCodes = []) {
+  const lower = String(rawText || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!lower || /\b\d{5}\b/.test(lower)) return null;
+
+  const words = lower.split(' ').filter((w) => w.length >= 3);
+  if (words.length === 0) return null;
+
+  const fromSet = new Set(fromCodes.length > 0 ? fromCodes : lastFromCodes);
+  const toSet = new Set(toCodes.length > 0 ? toCodes : lastToCodes);
+
+  const scorePhraseAgainstWords = (aliasPhrase) => {
+    const aliasWords = aliasPhrase
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w && !['exp', 'express', 'mail', 'ml', 'sf', 'superfast'].includes(w));
+    if (aliasWords.length === 0) return { score: 0, matchedTokens: [] };
+
+    const span = aliasWords.length;
+    let best = 0;
+    let bestTokens = [];
+    if (words.length >= span) {
+      for (let i = 0; i + span <= words.length; i++) {
+        const slice = words.slice(i, i + span);
+        const joined = slice.join(' ');
+        const targetJoined = aliasWords.join(' ');
+        const sc = joined === targetJoined ? 1 : fuzzyRailSimilarity(joined, targetJoined);
+        if (sc > best) {
+          best = sc;
+          bestTokens = slice;
+        }
+      }
+    }
+    return { score: best, matchedTokens: bestTokens };
+  };
+
+  // 1. Check live trains already loaded in knownTrainsByNumber first
+  let bestLive = null;
+  let bestLiveScore = 0;
+  for (const tr of knownTrainsByNumber.values()) {
+    if (!tr || !tr.trainName) continue;
+    const cleanName = tr.trainName.toLowerCase().replace(/\b(exp|express|mail|ml|sf|superfast)\b/g, ' ').replace(/\s+/g, ' ').trim();
+    if (cleanName.length < 4) continue;
+    const { score, matchedTokens } = scorePhraseAgainstWords(cleanName);
+    if (score >= 0.78) {
+      let dirBonus = 0;
+      if (fromSet.has(tr.fromStation)) dirBonus += 0.05;
+      if (toSet.has(tr.toStation)) dirBonus += 0.05;
+      if (score + dirBonus > bestLiveScore) {
+        bestLiveScore = score + dirBonus;
+        bestLive = {
+          trainNumber: tr.trainNumber,
+          trainName: tr.trainName,
+          fromStation: tr.fromStation || '',
+          toStation: tr.toStation || '',
+          matchedPhrase: matchedTokens.join(' '),
+          candidateNumbers: [tr.trainNumber]
+        };
+      }
+    }
+  }
+  if (bestLive) return bestLive;
+
+  // 2. Check built-in Popular Named Trains directory
+  let bestNamed = null;
+  let bestNamedScore = 0;
+  for (const entry of POPULAR_NAMED_TRAINS) {
+    for (const alias of entry.aliases) {
+      const { score, matchedTokens } = scorePhraseAgainstWords(alias);
+      if (score >= 0.78 && score > bestNamedScore) {
+        bestNamedScore = score;
+        let chosenPair = entry.pairs[0];
+        for (const p of entry.pairs) {
+          if (fromSet.has(p.from) || toSet.has(p.to)) {
+            chosenPair = p;
+            break;
+          }
+        }
+        bestNamed = {
+          trainNumber: chosenPair.no,
+          trainName: chosenPair.name,
+          fromStation: chosenPair.from,
+          toStation: chosenPair.to,
+          matchedPhrase: matchedTokens.join(' '),
+          candidateNumbers: entry.pairs.map((p) => p.no)
+        };
+      }
+    }
+  }
+  return bestNamed;
+}
+
+function extractLocalPassengers(rawText, matchedStationCodes, hasKnownRoute, extraStripTokens = []) {
   const raw = String(rawText || '').trim();
-  if (!raw) return [];
+  if (!raw) return { passengers: [], aliasPassengers: [] };
   if (/\b(nick\s*name|alias|shortcut|save\s+.+\s+as|remember\s+.+\s+as)\b/i.test(raw)) {
-    return [];
+    return { passengers: [], aliasPassengers: [] };
   }
   if (/\b(does|what|when|why|how|which|where|kab|kya)\b/i.test(raw)) {
-    return [];
+    return { passengers: [], aliasPassengers: [] };
   }
 
   const found = [];
+  const aliasFound = [];
   const seenNames = new Set();
-  const pushPassenger = (rawCandidate, age = '', gender = '', berth = '') => {
+  const pushPassenger = (rawCandidate, age = '', gender = '', berth = '', isAliasHit = false) => {
     const alias = typeof resolveNickname === 'function' ? resolveNickname(rawCandidate) : null;
-    const finalName = String(alias ? alias.masterName : rawCandidate).trim().toUpperCase();
+    const finalName = String(
+      alias ? alias.masterName : isAliasHit ? rawCandidate : cleanAiOrLocalPassengerName(rawCandidate)
+    )
+      .trim()
+      .toUpperCase();
     if (finalName && finalName.length >= 2 && !seenNames.has(finalName)) {
       seenNames.add(finalName);
-      found.push({ name: finalName, age, gender, berth });
+      const entry = { name: finalName, age, gender, berth };
+      found.push(entry);
+      if (isAliasHit || alias) aliasFound.push(entry);
     }
   };
 
-  // 1. Check saved Family Nicknames first
+  // 1. Check saved Family Nicknames first (high-confidence exact alias match)
   if (typeof familyAliases !== 'undefined' && Array.isArray(familyAliases)) {
     for (const entry of familyAliases) {
       const nick = String((entry && entry.nickname) || '').trim();
       if (!nick) continue;
       const esc = nick.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       if (new RegExp(`\\b${esc}\\b`, 'i').test(raw)) {
-        pushPassenger(entry.masterName || nick);
+        pushPassenger(entry.masterName || nick, '', '', '', true);
       }
     }
   }
 
   if (!hasKnownRoute && !/\bfor\s+[a-z]{2,}/i.test(raw)) {
-    return found;
+    return { passengers: found, aliasPassengers: aliasFound };
   }
 
   let s = raw.toLowerCase();
@@ -1198,9 +2026,12 @@ function extractLocalPassengers(rawText, matchedStationCodes, hasKnownRoute) {
     /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+202\d)?\b/gi,
     ' '
   );
+  for (const re of MULTI_WORD_RAIL_MODIFIER_RES) {
+    s = s.replace(re, ' ');
+  }
   // Strip 5-digit train numbers & class tokens like 3ac/2ac/1ac/2s/3e/3a/2a/1a while preserving 1-2 digit passenger ages!
   s = s.replace(/\b\d{4,6}\b/g, ' ');
-  s = s.replace(/\b[123]\s*(?:ac|a|e)\b/gi, ' ');
+  s = s.replace(/\b[123]\s*(?:ac|a|e|rd|nd|st)\b/gi, ' ');
   s = s.replace(/\b2s\b/gi, ' ');
 
   for (const cityKey of FAST_CITY_KEYS_DESC) {
@@ -1210,6 +2041,12 @@ function extractLocalPassengers(rawText, matchedStationCodes, hasKnownRoute) {
   for (const code of matchedStationCodes || []) {
     const esc = String(code).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (esc) s = s.replace(new RegExp(`\\b${esc}\\b`, 'gi'), ' ');
+  }
+  for (const tok of extraStripTokens || []) {
+    const cleanTok = String(tok || '').trim().toLowerCase();
+    if (!cleanTok) continue;
+    const esc = cleanTok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    s = s.replace(new RegExp(`\\b${esc}\\b`, 'gi'), ' ');
   }
 
   const segments = s.split(/[,&+]|\band\b|\baur\b/i);
@@ -1223,19 +2060,20 @@ function extractLocalPassengers(rawText, matchedStationCodes, hasKnownRoute) {
     let segBerth = '';
     if (/\b(side\s*lower)\b/i.test(seg)) segBerth = 'Side Lower';
     else if (/\b(side\s*upper|\bsu\b)\b/i.test(seg)) segBerth = 'Side Upper';
-    else if (/\b(lower\s*berth|\blb\b)\b/i.test(seg)) segBerth = 'Lower';
-    else if (/\b(upper\s*berth|\bub\b)\b/i.test(seg)) segBerth = 'Upper';
-    else if (/\b(middle\s*berth|\bmb\b)\b/i.test(seg)) segBerth = 'Middle';
+    else if (/\b(lower\s*berth|\blb\b|\blower\b)\b/i.test(seg)) segBerth = 'Lower';
+    else if (/\b(upper\s*berth|\bub\b|\bupper\b)\b/i.test(seg)) segBerth = 'Upper';
+    else if (/\b(middle\s*berth|\bmb\b|\bmiddle\b)\b/i.test(seg)) segBerth = 'Middle';
+    else if (/\b(window\s*(?:side|seat)?|\bws\b)\b/i.test(seg)) segBerth = 'Window Side';
 
     const words = (seg.replace(/\b\d+\b/g, ' ').match(/[a-z]+/g) || []).filter(
       (w) => w.length >= 2 && !NON_PASSENGER_WORDS.has(w)
     );
     if (words.length >= 1 && words.length <= 4) {
-      pushPassenger(words.join(' '), segAge, segGender, segBerth);
+      pushPassenger(words.join(' '), segAge, segGender, segBerth, false);
     }
   }
 
-  return found;
+  return { passengers: found, aliasPassengers: aliasFound };
 }
 
 function parseLocalRailwayIntent(promptText, clock = getIstClockContext()) {
@@ -1249,28 +2087,42 @@ function parseLocalRailwayIntent(promptText, clock = getIstClockContext()) {
       toLabel: '',
       isoDate: '',
       relativeTag: '',
+      invalidDateWarning: '',
+      suggestedDateOptions: [],
       explicitQuota: '',
       explicitClass: '',
+      explicitFood: '',
       explicitTrainNo: '',
+      fuzzyTrainHit: null,
+      malformedTrainInfo: null,
+      typoCorrections: [],
+      isAdditivePassengerTurn: false,
       passengers: [],
+      aliasPassengers: [],
       hasTrainNo: false,
       wantsConnecting: false,
       isPureTimingQuestion: false
     };
   }
 
+  const typoCorrections = [];
+  const extraStripTokens = [];
+
   const trainMatch = raw.match(/\b(\d{5})\b/);
   const explicitTrainNo = trainMatch ? trainMatch[1] : '';
-  const hasTrainNo = Boolean(explicitTrainNo);
+  const malformedTrainInfo = !explicitTrainNo ? detectMalformedTrainNumber(raw) : null;
   const wantsConnecting = /\b(connecting|1[\s-]*stop|split\s+journey|break\s+journey)\b/i.test(raw);
   const isPureTimingQuestion =
     /\b(when\s+does|when\s+will|when\s+can|what\s+time|kab\s+khulega|opening\s+date)\b/i.test(raw) &&
     !/\b(book|set|switch|change|select)\b/i.test(raw);
+  const isAdditivePassengerTurn =
+    /\b(also\s+add|add\s+passenger|include\s+passenger|\badd\b[\s\S]{1,35}\b(?:also|too)\b)\b/i.test(raw) &&
+    !/\b(nick\s*name|alias|shortcut|save\s+.+\s+as)\b/i.test(raw);
 
   let explicitQuota = '';
   if (!isPureTimingQuestion) {
-    if (/\bpremium\s*tatkal\b/i.test(raw)) explicitQuota = 'PREMIUM TATKAL';
-    else if (/\btatkal\b/i.test(raw)) explicitQuota = 'TATKAL';
+    if (/\bpremium\s*tatk[a-z]{1,3}\b/i.test(raw)) explicitQuota = 'PREMIUM TATKAL';
+    else if (/\b(tatkal|tatkl|tatkaal|taktal)\b/i.test(raw)) explicitQuota = 'TATKAL';
     else if (/\bladies(?:\s+quota)?\b/i.test(raw)) explicitQuota = 'LADIES';
     else if (/\b(senior\s*citizen|sr\.?\s*citizen|lower\s*berth\s*quota)\b/i.test(raw)) {
       explicitQuota = 'LOWER BERTH/SR.CITIZEN';
@@ -1280,49 +2132,90 @@ function parseLocalRailwayIntent(promptText, clock = getIstClockContext()) {
   }
 
   let explicitClass = '';
-  if (/\b(3e|3\s*ac\s*economy|ac\s*3\s*economy)\b/i.test(raw)) explicitClass = '3E';
-  else if (/\b(3a|3ac|3rd\s*ac|third\s*ac)\b/i.test(raw)) explicitClass = '3A';
-  else if (/\b(2a|2ac|2nd\s*ac|second\s*ac)\b/i.test(raw)) explicitClass = '2A';
-  else if (/\b(1a|1ac|1st\s*ac|first\s*ac)\b/i.test(raw)) explicitClass = '1A';
-  else if (/\b(ec|exec(?:utive)?\s*chair|executive\s*class)\b/i.test(raw)) explicitClass = 'EC';
-  else if (/\b(cc|chair\s*car|ac\s*chair)\b/i.test(raw)) explicitClass = 'CC';
-  else if (/\b(sl|sleeper)\b/i.test(raw)) explicitClass = 'SL';
-  else if (/\b(2s|second\s*sitting|2nd\s*sitting)\b/i.test(raw)) explicitClass = '2S';
+  if (/\b(non[\s\-]*ac\s*(?:sitting|chair|2s)|2s|second\s*sitting|2nd\s*sitting)\b/i.test(raw)) {
+    explicitClass = '2S';
+  } else if (/\b(3e|3\s*ac\s*econom[yi]|ac\s*3\s*econom[yi]|3\s*tier\s*econom[yi]|econom[yi]\s*ac)\b/i.test(raw)) {
+    explicitClass = '3E';
+  } else if (/\b(3a|3ac|3rd\s*ac|third\s*ac|three\s*tier(?:\s*ac)?|3\s*tier(?:\s*ac)?|ac\s*3\s*tier)\b/i.test(raw)) {
+    explicitClass = '3A';
+  } else if (/\b(2a|2ac|2nd\s*ac|second\s*ac|two\s*tier(?:\s*ac)?|2\s*tier(?:\s*ac)?|ac\s*2\s*tier)\b/i.test(raw)) {
+    explicitClass = '2A';
+  } else if (/\b(1a|1ac|1st\s*ac|first\s*ac|first\s*class\s*ac)\b/i.test(raw)) {
+    explicitClass = '1A';
+  } else if (/\b(ec|exec(?:utive)?\s*chair|executive\s*class)\b/i.test(raw)) {
+    explicitClass = 'EC';
+  } else if (/\b(cc|chair\s*car|chaircar|ac\s*chair)\b/i.test(raw)) {
+    explicitClass = 'CC';
+  } else if (
+    /\b(non[\s\-]*ac(?:\s*sleeper|\s*coach|\s*class)?|without\s+ac|no\s+ac|bina\s+ac|sl|sleeper|sleepr|slepper|slper)\b/i.test(
+      raw
+    )
+  ) {
+    explicitClass = 'SL';
+  }
 
-  const { isoDate, relativeTag } = parseLocalDateFromText(raw, clock);
+  let explicitFood = '';
+  if (/\b(no\s+food|without\s+food|skip\s+food|don'?t\s+want\s+food|bina\s+khana|khana\s+nahi)\b/i.test(raw)) {
+    explicitFood = 'NO_FOOD';
+  } else if (/\b(want\s+food|with\s+food|add\s+food|include\s+food)\b/i.test(raw)) {
+    explicitFood = 'WANT_FOOD';
+  }
 
-  let fromRes = { codes: [], label: '' };
-  let toRes = { codes: [], label: '' };
+  const dateParsed = parseLocalDateFromText(raw, clock);
+  const { isoDate, relativeTag } = dateParsed;
+  const invalidDateWarning = dateParsed.invalidDateWarning || '';
+  const suggestedDateOptions = dateParsed.suggestedDateOptions || [];
+  if (dateParsed.monthTypo) {
+    extraStripTokens.push(dateParsed.monthTypo);
+    typoCorrections.push(`month "${dateParsed.monthTypo}" → ${isoDate || 'calendar month'}`);
+  }
+
+  let fromRes = { codes: [], label: '', correctedFrom: '' };
+  let toRes = { codes: [], label: '', correctedFrom: '' };
 
   const toFromMatch = lower.match(
-    /\bto\s+([a-z]{2,18}(?:\s+[a-z]{2,18})?)\s+from\s+([a-z]{2,18}(?:\s+[a-z]{2,18})?)\b/i
+    /\bto\s+([a-z]{2,20}(?:\s+[a-z]{2,20})?)\s+from\s+([a-z]{2,20}(?:\s+[a-z]{2,20})?)\b/i
   );
   if (toFromMatch) {
-    toRes = resolveStationPhraseToCodes(toFromMatch[1], true);
-    fromRes = resolveStationPhraseToCodes(toFromMatch[2], true);
+    toRes = resolveStationPhraseToCodes(toFromMatch[1], true, true);
+    fromRes = resolveStationPhraseToCodes(toFromMatch[2], true, true);
   }
 
   if (fromRes.codes.length === 0 || toRes.codes.length === 0) {
     const explicitFromTo = lower.match(
-      /\bfrom\s+([a-z]{2,18}(?:\s+[a-z]{2,18})?)\s+(?:to|se|->|→)\s+([a-z]{2,18}(?:\s+[a-z]{2,18})?)\b/i
+      /\bfrom\s+([a-z]{2,20}(?:\s+[a-z]{2,20})?)\s+(?:to|se|->|→)\s+([a-z]{2,20}(?:\s+[a-z]{2,20})?)\b/i
     );
     if (explicitFromTo) {
-      fromRes = resolveStationPhraseToCodes(explicitFromTo[1], true);
-      toRes = resolveStationPhraseToCodes(explicitFromTo[2], true);
+      fromRes = resolveStationPhraseToCodes(explicitFromTo[1], true, true);
+      toRes = resolveStationPhraseToCodes(explicitFromTo[2], true, true);
     }
   }
 
   if (fromRes.codes.length === 0 || toRes.codes.length === 0) {
     const generalPair = lower.match(
-      /(?:^|\s)([a-z]{2,18}(?:\s+[a-z]{2,18})?)\s+(?:to|se|->|→)\s+([a-z]{2,18}(?:\s+[a-z]{2,18})?)(?=\s|$)/i
+      /(?:^|\s)([a-z]{2,20}(?:\s+[a-z]{2,20})?)\s+(?:to|se|->|→)\s+([a-z]{2,20}(?:\s+[a-z]{2,20})?)(?=\s|$)/i
     );
     if (generalPair) {
       const lhsWords = generalPair[1].trim().split(/\s+/);
       const rhsWords = generalPair[2].trim().split(/\s+/);
-      const fTwo = resolveStationPhraseToCodes(lhsWords.slice(-2).join(' '), false);
-      const fTry = fTwo.codes.length > 0 ? fTwo : resolveStationPhraseToCodes(lhsWords[lhsWords.length - 1], true);
-      const tTwo = resolveStationPhraseToCodes(rhsWords.slice(0, 2).join(' '), false);
-      const tTry = tTwo.codes.length > 0 ? tTwo : resolveStationPhraseToCodes(rhsWords[0], true);
+      const fTwo = resolveStationPhraseToCodes(lhsWords.slice(-2).join(' '), false, false);
+      const fOneExact = fTwo.codes.length > 0 ? fTwo : resolveStationPhraseToCodes(lhsWords[lhsWords.length - 1], true, false);
+      const fTry =
+        fOneExact.codes.length > 0
+          ? fOneExact
+          : resolveStationPhraseToCodes(lhsWords.slice(-2).join(' '), false, true).codes.length > 0
+          ? resolveStationPhraseToCodes(lhsWords.slice(-2).join(' '), false, true)
+          : resolveStationPhraseToCodes(lhsWords[lhsWords.length - 1], true, true);
+
+      const tTwo = resolveStationPhraseToCodes(rhsWords.slice(0, 2).join(' '), false, false);
+      const tOneExact = tTwo.codes.length > 0 ? tTwo : resolveStationPhraseToCodes(rhsWords[0], true, false);
+      const tTry =
+        tOneExact.codes.length > 0
+          ? tOneExact
+          : resolveStationPhraseToCodes(rhsWords.slice(0, 2).join(' '), false, true).codes.length > 0
+          ? resolveStationPhraseToCodes(rhsWords.slice(0, 2).join(' '), false, true)
+          : resolveStationPhraseToCodes(rhsWords[0], true, true);
+
       if (fTry.codes.length > 0 && tTry.codes.length > 0) {
         fromRes = fTry;
         toRes = tTry;
@@ -1347,15 +2240,50 @@ function parseLocalRailwayIntent(promptText, clock = getIstClockContext()) {
     }
     cityHits.sort((a, b) => a.start - b.start);
     if (cityHits.length >= 2 && cityHits[0].codes[0] !== cityHits[1].codes[0]) {
-      fromRes = { codes: cityHits[0].codes, label: cityHits[0].key.toUpperCase() };
-      toRes = { codes: cityHits[1].codes, label: cityHits[1].key.toUpperCase() };
+      fromRes = { codes: cityHits[0].codes, label: cityHits[0].key.toUpperCase(), correctedFrom: '' };
+      toRes = { codes: cityHits[1].codes, label: cityHits[1].key.toUpperCase(), correctedFrom: '' };
     }
+  }
+
+  if (fromRes.correctedFrom) {
+    typoCorrections.push(`origin "${fromRes.correctedFrom}" → ${fromRes.label} (${fromRes.codes.slice(0, 3).join('/')})`);
+    extraStripTokens.push(...fromRes.correctedFrom.split(/\s+/));
+  }
+  if (toRes.correctedFrom) {
+    typoCorrections.push(`destination "${toRes.correctedFrom}" → ${toRes.label} (${toRes.codes.slice(0, 3).join('/')})`);
+    extraStripTokens.push(...toRes.correctedFrom.split(/\s+/));
   }
 
   const fromCodes = prioritizePrimaryTerminals(sanitizeCodeList(fromRes.codes));
   const toCodes = prioritizePrimaryTerminals(sanitizeCodeList(toRes.codes));
-  const hasKnownRoute = fromCodes.length > 0 && toCodes.length > 0;
-  const passengers = extractLocalPassengers(raw, [...fromCodes, ...toCodes], hasKnownRoute);
+  const fuzzyTrainHit = !explicitTrainNo ? matchFuzzyTrainInPrompt(raw, fromCodes, toCodes) : null;
+  if (fuzzyTrainHit) {
+    if (fuzzyTrainHit.matchedPhrase) {
+      extraStripTokens.push(...fuzzyTrainHit.matchedPhrase.split(/\s+/));
+    }
+    for (const trNo of fuzzyTrainHit.candidateNumbers || [fuzzyTrainHit.trainNumber]) {
+      fetchAndCacheTrainSchedule(trNo).catch(() => {});
+    }
+  }
+
+  const resolvedTrainNo =
+    explicitTrainNo ||
+    (fuzzyTrainHit && !/\b(does|stop|halt|where|route|schedule|timing)\b/i.test(raw)
+      ? fuzzyTrainHit.trainNumber
+      : '');
+  const hasTrainNo = Boolean(explicitTrainNo || resolvedTrainNo);
+
+  const hasKnownRoute =
+    (fromCodes.length > 0 && toCodes.length > 0) ||
+    Boolean(resolvedTrainNo) ||
+    (lastFromCodes.length > 0 && lastToCodes.length > 0 && isAdditivePassengerTurn);
+
+  const { passengers, aliasPassengers } = extractLocalPassengers(
+    raw,
+    [...fromCodes, ...toCodes],
+    hasKnownRoute,
+    extraStripTokens
+  );
 
   return {
     fromCodes,
@@ -1364,10 +2292,18 @@ function parseLocalRailwayIntent(promptText, clock = getIstClockContext()) {
     toLabel: toRes.label || (toCodes[0] || ''),
     isoDate,
     relativeTag,
+    invalidDateWarning,
+    suggestedDateOptions,
     explicitQuota,
     explicitClass,
-    explicitTrainNo,
+    explicitFood,
+    explicitTrainNo: resolvedTrainNo,
+    fuzzyTrainHit,
+    malformedTrainInfo,
+    typoCorrections,
+    isAdditivePassengerTurn,
     passengers,
+    aliasPassengers,
     hasTrainNo,
     wantsConnecting,
     isPureTimingQuestion
@@ -1394,6 +2330,7 @@ function buildLocalFallbackParsedPayload(localIntent, clock) {
   if (localIntent.isoDate) planUpdates.travelDate = isoToDdMmYyyy(localIntent.isoDate);
   if (localIntent.explicitClass) planUpdates.travelClass = localIntent.explicitClass;
   if (localIntent.explicitQuota) planUpdates.quota = localIntent.explicitQuota;
+  if (localIntent.explicitFood) planUpdates.foodPreference = localIntent.explicitFood;
   if (localIntent.passengers.length > 0) planUpdates.passengers = localIntent.passengers;
 
   const routeStr =
@@ -2604,6 +3541,13 @@ function buildProactiveAgentBriefing(userText, latestPlan, isoDate, explicitClas
   const quickActions = [];
   const alertLines = [];
 
+  if (localIntent && localIntent.invalidDateWarning) {
+    alertLines.push(`📅 Calendar Check: ${localIntent.invalidDateWarning}`);
+  }
+  if (localIntent && localIntent.malformedTrainInfo && localIntent.malformedTrainInfo.warning) {
+    alertLines.push(`🔢 Train Number Check: ${localIntent.malformedTrainInfo.warning}`);
+  }
+
   const windows = (trains || []).map((t) => ({
     train: t,
     win: evaluateVariantBookingWindow(t, t.classes, isoDate, effectiveCheckClass, clock)
@@ -2790,6 +3734,22 @@ function buildProactiveAgentBriefing(userText, latestPlan, isoDate, explicitClas
 
   const baseReplies = (baseAdvisor && Array.isArray(baseAdvisor.suggestedReplies) && baseAdvisor.suggestedReplies) || [];
   let suggestedReplies = [...baseReplies];
+  if (localIntent && Array.isArray(localIntent.suggestedDateOptions) && localIntent.suggestedDateOptions.length > 0) {
+    for (const dOpt of localIntent.suggestedDateOptions) {
+      const chip = `Set date to ${dOpt}`;
+      if (!suggestedReplies.includes(chip)) suggestedReplies.unshift(chip);
+    }
+  }
+  if (
+    localIntent &&
+    localIntent.malformedTrainInfo &&
+    Array.isArray(localIntent.malformedTrainInfo.suggestions)
+  ) {
+    for (const sTr of localIntent.malformedTrainInfo.suggestions) {
+      const chip = `Select Train #${sTr.no}`;
+      if (!suggestedReplies.includes(chip)) suggestedReplies.unshift(chip);
+    }
+  }
   if (suggestedReplies.length === 0 && trains && trains.length > 1) {
     suggestedReplies = ['Show fastest morning train', 'Check 3A class options', 'Show 1-stop connecting trains'];
   }
@@ -2985,7 +3945,11 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
   }
 
   const textNode = document.createElement('div');
-  textNode.textContent = text;
+  if (role === 'bot' && typeof window.__vandeRenderMarkdown === 'function') {
+    window.__vandeRenderMarkdown(textNode, text);
+  } else {
+    textNode.textContent = text;
+  }
   div.appendChild(textNode);
 
   const advisorHost = document.createElement('div');
@@ -3218,7 +4182,10 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
           if (preferred && tr.classes.includes(preferred)) {
             nextClass = preferred;
           } else if (!tr.classes.includes(nextClass) || !preferred) {
-            const prefOrder = ['3A', '3E', '2A', 'CC', 'SL', '1A', 'EC', '2S'];
+            const prefOrder =
+              preferred === 'SL' || preferred === '2S'
+                ? ['SL', '2S', '3E', '3A', 'CC', '2A', '1A', 'EC']
+                : ['3A', '3E', '2A', 'CC', 'SL', '1A', 'EC', '2S'];
             nextClass = prefOrder.find((c) => tr.classes.includes(c)) || tr.classes[0];
           }
         }
@@ -3515,18 +4482,25 @@ Saved Trips: ${JSON.stringify(compactSavedTrips)}
 ${formContextBlock}
 
 ${toolGuidance}
+Popular Named Train Reference (for fuzzy/voice/halt checks): Golden Temple Mail=12903(MMCT->ASR)/12904(ASR->MMCT), Paschim Exp=12925(MMCT->ASR)/12926(ASR->MMCT), Avantika Exp=12961(MMCT->INDB)/12962(INDB->MMCT), Mumbai Rajdhani=12951/12952, August Kranti=12953/12954, Punjab Mail=12137/12138, Sachkhand=12715/12716, Pushpak=12534/12533, Kushinagar=22538/22537, Kamayani=11071/11072, Gitanjali=12859/12860, Konkan Kanya=20111/20112, Deccan Queen=12123/12124, Kerala Exp=12625/12626, Tamil Nadu Exp=12621/12622, Karnataka Exp=12627/12628, Coromandel=12841/12842.
 
 Agent Rules:
 1. Understand English, Hindi, Hinglish, voice audio (put verbatim speech in "transcript", else ""), or ticket/timetable images. Keep "reply" concise, crisp, and agentic.
 2. IRCTC Booking Window Intelligence (calculated from Train Origin Date = Boarding Date minus (Day - 1)):
-   - 60-Day ARP opens at 08:00 AM IST, 60 days prior to train origin date.
+   - 60-Day ARP opens at 08:00 AM IST, 60 days prior to train origin date. If Train Origin Date equals ${clock.arp60DayIst}, check Current Time (${clock.time12h}): before 08:00 AM IST it opens at 08:00 AM IST today (mode "ARP"); after 08:00 AM IST it ALREADY opened at 08:00 AM IST today and immediate booking is open now (mode "NORMAL").
    - Tatkal opens 1 day prior to train origin date: 10:00 AM IST for AC (2A, 3A, 3E, CC) and 11:00 AM IST for Non-AC (SL, 2S). Tatkal is NOT offered in 1A or EC, and max 4 passengers are allowed per Tatkal PNR.
    - OPTION B FOR TOMORROW: If the user books for tomorrow (${clock.tomorrowIst}) WITHOUT mentioning Tatkal, keep quota as "GENERAL" (do NOT force TATKAL), and mention in "reply" whether Tatkal is already open right now (after 10/11 AM IST) or opening today at 10/11 AM IST so they can switch if needed.
    - EXPLICIT TATKAL: If the user says "tatkal" (or "premium tatkal"), you MUST set "quota": "TATKAL" (or "PREMIUM TATKAL") in "planUpdates". If no date was given for a Tatkal booking, set "travelDate" to tomorrow ("${isoToDdMmYyyy(clock.tomorrowIso)}").
-3. NEVER guess unstated stations or classes:
+3. Semantic Separation of Human Passengers vs. Class / Food / Berth Modifiers (CRITICAL):
+   - Carefully separate WHO is traveling (person names or saved Family Nicknames) from HOW they want to travel:
+     * "non ac", "non-ac", "without ac", "no ac", "bina ac", "sleeper", "sl" -> set "travelClass": "SL" (Sleeper), or "2S" if sitting/chair is mentioned ("non ac sitting"). NEVER attach "NON", "AC", "WITHOUT", "SLEEPER", or berth/food words to a passenger's name! (Example: "nirmit non ac" -> passenger name is "NIRMIT" and "travelClass" is "SL").
+     * Generic "ac", "with ac", "ac class", "ac ticket" (without 1A/2A/3A/CC tier specified) -> set "travelClass": "3A".
+     * "without food", "no food", "skip food", "bina khana" -> set "foodPreference": "NO_FOOD".
+     * Berth next to a passenger (e.g. "nirmit lower", "mom side lower") -> put "berth": "Lower" / "Side Lower" in that passenger's object, NEVER inside "name".
+   - IRCTC MASTER LIST RULE: Whenever a passenger name is mentioned WITHOUT age or gender (e.g. "nirmit"), ALWAYS output \`"passengers": [{"name": "NIRMIT", "age": "", "gender": "", "berth": ""}]\` in "planUpdates" immediately! Do NOT leave "passengers" empty and do NOT ask the user to confirm age/gender to proceed, because the Chrome extension auto-selects saved passengers from their IRCTC Master List (which auto-fills Age & Gender).
    - Missing origin -> "fromStationCodes": [], "fromStation": "", "searchTrains": false; ask in "clarifyingQuestion".
    - Missing destination -> "toStationCodes": [], "toStation": "", "searchTrains": false; ask in "clarifyingQuestion".
-   - Only set "travelClass" in "planUpdates" if explicitly requested; otherwise "".
+   - Only set "travelClass" in "planUpdates" if explicitly requested (including "non ac" -> "SL" or generic "ac" -> "3A"); otherwise "".
    - Set "isNewTrip": true for a brand-new trip request.
 4. Multi-terminal cities — include primary express terminals and leave "fromStation"/"toStation" as "" in "planUpdates":
    - Mumbai: ["CSMT","MMCT","LTT","BDTS","DR","DDR","BVI","ADH","TNA","KYN","PNVL","BSR"]
@@ -3683,7 +4657,14 @@ function salvageBrokenJsonPayload(rawText) {
   return { transcript: '', reply: cleanReply, applyToForm: false, searchTrains: false };
 }
 
-function enforceDeterministicAgentRules(updates, localIntent, treatAsNewTrip, isFirstChatTurn) {
+function enforceDeterministicAgentRules(
+  updates,
+  localIntent,
+  treatAsNewTrip,
+  isFirstChatTurn,
+  options = {}
+) {
+  const { isOptimisticPreview = false } = options;
   const next = updates && typeof updates === 'object' ? { ...updates } : {};
   const clock = getIstClockContext();
   const currentForm = readFormAsPlan();
@@ -3707,13 +4688,66 @@ function enforceDeterministicAgentRules(updates, localIntent, treatAsNewTrip, is
     next.travelClass = localIntent.explicitClass;
   }
 
+  if (localIntent && localIntent.explicitFood && (!next.foodPreference || !String(next.foodPreference).trim())) {
+    next.foodPreference = localIntent.explicitFood;
+  }
+
+  // Guard against malformed train numbers (must be 5 digits) & invalid calendar dates (e.g. 30th Feb)
+  if (next.trainNumber && !/^\d{5}$/.test(String(next.trainNumber).trim())) {
+    delete next.trainNumber;
+  }
+  if (localIntent && localIntent.malformedTrainInfo) {
+    delete next.trainNumber;
+  }
+  if (localIntent && localIntent.invalidDateWarning) {
+    delete next.travelDate;
+  }
+
+  // If user named a train (even misspelled like "goldan tempel" or "pashchim exp"), fill its 5-digit number & terminal stops
   if (
+    !isOptimisticPreview &&
     localIntent &&
-    Array.isArray(localIntent.passengers) &&
-    localIntent.passengers.length > 0 &&
-    (!Array.isArray(next.passengers) || next.passengers.length === 0)
+    localIntent.explicitTrainNo &&
+    (!next.trainNumber || !String(next.trainNumber).trim())
   ) {
-    next.passengers = localIntent.passengers;
+    next.trainNumber = localIntent.explicitTrainNo;
+    if (localIntent.fuzzyTrainHit) {
+      if (!next.fromStation && localIntent.fuzzyTrainHit.fromStation) {
+        next.fromStation = localIntent.fuzzyTrainHit.fromStation;
+      }
+      if (!next.toStation && localIntent.fuzzyTrainHit.toStation) {
+        next.toStation = localIntent.fuzzyTrainHit.toStation;
+      }
+    }
+  }
+
+  // Always scrub any railway/class/food modifier words from AI-returned passengers first
+  if (Array.isArray(next.passengers) && next.passengers.length > 0) {
+    next.passengers = sanitizePassengerObjects(next.passengers);
+  }
+
+  if (!Array.isArray(next.passengers) || next.passengers.length === 0) {
+    if (isOptimisticPreview) {
+      // During 0ms pre-AI preview, ONLY preview exact saved Family Nicknames — wait ~1s for Gemini to parse free-form human names!
+      if (localIntent && Array.isArray(localIntent.aliasPassengers) && localIntent.aliasPassengers.length > 0) {
+        next.passengers = sanitizePassengerObjects(localIntent.aliasPassengers);
+      }
+    } else if (localIntent && Array.isArray(localIntent.passengers) && localIntent.passengers.length > 0) {
+      next.passengers = sanitizePassengerObjects(localIntent.passengers);
+    }
+  }
+
+  // Additive passenger turns ("also add palash 24 male", "add mom too") append to existing form passengers
+  if (
+    !treatAsNewTrip &&
+    localIntent &&
+    localIntent.isAdditivePassengerTurn &&
+    Array.isArray(currentForm.passengers) &&
+    currentForm.passengers.length > 0 &&
+    Array.isArray(next.passengers) &&
+    next.passengers.length > 0
+  ) {
+    next.passengers = sanitizePassengerObjects([...currentForm.passengers, ...next.passengers]);
   }
 
   const targetQuota = String(
@@ -3765,6 +4799,7 @@ function mergeAndApplyAiUpdates(
     merged.trainNumber = '';
     merged.travelClass = 'SL';
     merged.backupClass = '';
+    merged.passengers = [];
     sessionRequestedQuota = '';
   }
 
@@ -3780,7 +4815,11 @@ function mergeAndApplyAiUpdates(
   const prevFrom = current.fromStation;
   const prevTo = current.toStation;
 
-  if (fromCodes.length > 1) {
+  const hasChosenTrain = typeof safeUpdates.trainNumber === 'string' && /^\d{5}$/.test(safeUpdates.trainNumber.trim());
+
+  if (hasChosenTrain && typeof safeUpdates.fromStation === 'string' && safeUpdates.fromStation.trim()) {
+    merged.fromStation = safeUpdates.fromStation.trim().toUpperCase();
+  } else if (fromCodes.length > 1) {
     merged.fromStation = '';
   } else if (fromCodes.length === 1) {
     merged.fromStation = fromCodes[0];
@@ -3788,7 +4827,9 @@ function mergeAndApplyAiUpdates(
     merged.fromStation = safeUpdates.fromStation.trim().toUpperCase();
   }
 
-  if (toCodes.length > 1) {
+  if (hasChosenTrain && typeof safeUpdates.toStation === 'string' && safeUpdates.toStation.trim()) {
+    merged.toStation = safeUpdates.toStation.trim().toUpperCase();
+  } else if (toCodes.length > 1) {
     merged.toStation = '';
   } else if (toCodes.length === 1) {
     merged.toStation = toCodes[0];
@@ -3840,20 +4881,7 @@ function mergeAndApplyAiUpdates(
   }
 
   if (Array.isArray(safeUpdates.passengers) && safeUpdates.passengers.length > 0) {
-    const cleaned = safeUpdates.passengers
-      .map((p) => {
-        if (typeof p === 'string') return parsePassengerLine(p);
-        if (!p || !p.name) return null;
-        const alias = resolveNickname(p.name);
-        return {
-          name: (alias ? alias.masterName : String(p.name)).trim().toUpperCase(),
-          age: p.age ? String(p.age).trim() : '',
-          gender: p.gender ? String(p.gender).trim() : '',
-          berth: p.berth ? String(p.berth).trim() : ''
-        };
-      })
-      .filter(Boolean);
-
+    const cleaned = sanitizePassengerObjects(safeUpdates.passengers);
     if (cleaned.length > 0) merged.passengers = cleaned;
   }
 
@@ -4242,8 +5270,10 @@ async function runGeminiAndHandleResponse(
           relativeTag: '',
           explicitQuota: '',
           explicitClass: '',
+          explicitFood: '',
           explicitTrainNo: '',
           passengers: [],
+          aliasPassengers: [],
           hasTrainNo: false,
           wantsConnecting: false,
           isPureTimingQuestion: false
@@ -4269,7 +5299,7 @@ async function runGeminiAndHandleResponse(
       ? anyDateToIso(currentFormBefore.travelDate)
       : '');
 
-  // 0ms Instant Form Sync: update right-hand panel immediately before network calls finish
+  // 0ms Instant Form Sync: preview deterministic stations/date/class/quota/nicknames immediately while Gemini parses human names
   const hasOptimisticFormSignal =
     !localIntent.isPureTimingQuestion &&
     !localIntent.hasTrainNo &&
@@ -4278,7 +5308,8 @@ async function runGeminiAndHandleResponse(
       Boolean(localIntent.isoDate) ||
       Boolean(localIntent.explicitQuota) ||
       Boolean(localIntent.explicitClass) ||
-      localIntent.passengers.length > 0);
+      Boolean(localIntent.explicitFood) ||
+      (Array.isArray(localIntent.aliasPassengers) && localIntent.aliasPassengers.length > 0));
 
   if (hasOptimisticFormSignal) {
     const optimisticNewTrip =
@@ -4288,7 +5319,8 @@ async function runGeminiAndHandleResponse(
       {},
       localIntent,
       optimisticNewTrip,
-      isFirstChatTurn
+      isFirstChatTurn,
+      { isOptimisticPreview: true }
     );
     mergeAndApplyAiUpdates(previewUpdates, specFrom, specTo, true, optimisticNewTrip);
   }
@@ -4349,7 +5381,22 @@ async function runGeminiAndHandleResponse(
             throw raceOut.err;
           }
           usedLocalFastCutover = true;
-          geminiPromise.catch(() => {}); // Prevent unhandled rejection if slow call finishes later
+          const cutoverSeq = activeAnalysisSeq;
+          geminiPromise
+            .then((lateOut) => {
+              if (cutoverSeq !== activeAnalysisSeq || (typeof currentArmed !== 'undefined' && currentArmed)) return;
+              const lateParsed = extractJsonObject((lateOut && lateOut.rawText) || '');
+              if (lateParsed && lateParsed.planUpdates && lateParsed.applyToForm !== false) {
+                const lateEnforced = enforceDeterministicAgentRules(
+                  lateParsed.planUpdates,
+                  localIntent,
+                  false,
+                  false
+                );
+                mergeAndApplyAiUpdates(lateEnforced, [], [], false, false);
+              }
+            })
+            .catch(() => {});
         }
       }
     }
@@ -5693,6 +6740,8 @@ addChatBubble('bot', WELCOME_MSG, null, { persist: false });
     return notes;
   }
 
+  window.__vandeRenderMarkdown = renderSafeMarkdownInto;
+
   function classifyConversationalIntent(promptText, localIntent) {
     const raw = String(promptText || '').trim();
     const railheadNotes = findMentionedRailheadNotes(raw);
@@ -5702,34 +6751,40 @@ addChatBubble('bot', WELCOME_MSG, null, { persist: false });
         raw
       );
 
-    const hasConversationalCue =
-      raw.includes('?') ||
-      railheadNotes.length > 0 ||
-      isRoundTrip ||
-      Boolean(
-        activeTripItinerary &&
-          /\b(return|onward|leg\s*[123]|both\s+legs|shift|itinerary|day\s*\d|lock)\b/i.test(raw)
-      ) ||
-      /\b(where\s+should|where\s+can|suggest|recommend|plan\s+a|trip\s+plan|itinerary|places\s+to|holiday|vacation|weekend|for\s+\d+\s+days|\d+\s+days\s+trip|parents|elders|senior|weather|comfortable|compare|which\s+is\s+better|which\s+train|best\s+way|how\s+to\s+reach|how\s+do\s+we|what\s+if|waitlist|advice|help\s+me\s+plan|hello|hi\b|namaste|thanks|thank\s+you)\b/i.test(
+    const isOpenDiscoveryQuestion =
+      /\b(where\s+should|where\s+can|suggest\s+places|places\s+to\s+visit|holiday\s+ideas|which\s+destination)\b/i.test(
         raw
       );
 
-    const hasExplicitBookingVerb = /\b(load|fill\s+form|arm|lock\s+in|let'?s\s+book|book\s+this)\b/i.test(raw);
-    const hasCompleteSingleRoute =
-      localIntent.fromCodes.length > 0 && localIntent.toCodes.length > 0 && !isRoundTrip;
+    const isPureInfoQuestion =
+      (raw.includes('?') || /\b(what\s+is|how\s+does|when\s+does|compare|which\s+is\s+better|difference\s+between)\b/i.test(raw)) &&
+      !/\b(book|set|fill|update|change|switch|select|add|for\s+[a-z]{2,})\b/i.test(raw) &&
+      localIntent.passengers.length === 0;
 
-    const isBrainstormingOnly =
-      hasConversationalCue && !hasExplicitBookingVerb && (!hasCompleteSingleRoute || raw.includes('?'));
+    const hasConcreteTripOrEditSignal =
+      !isRoundTrip &&
+      !isOpenDiscoveryQuestion &&
+      !isPureInfoQuestion &&
+      ((localIntent.fromCodes.length > 0 && localIntent.toCodes.length > 0) ||
+        Boolean(localIntent.explicitTrainNo) ||
+        Boolean(localIntent.isoDate) ||
+        Boolean(localIntent.explicitClass) ||
+        Boolean(localIntent.explicitQuota) ||
+        Boolean(localIntent.explicitFood) ||
+        localIntent.passengers.length > 0);
+
+    const isBrainstormingOnly = !hasConcreteTripOrEditSignal && (isOpenDiscoveryQuestion || isPureInfoQuestion || isRoundTrip);
 
     return {
-      isConversational: hasConversationalCue,
+      isConversational: true,
       isRoundTrip,
+      hasConcreteTripOrEditSignal,
       isBrainstormingOnly,
       railheadNotes
     };
   }
 
-  function buildConversationalPlannerInstruction(railheadNotes) {
+  function buildConversationalPlannerInstruction(railheadNotes, localIntent) {
     const clock = getIstClockContext();
     const currentPlan = readFormAsPlan();
     const compactSavedTrips = (savedTrips || []).slice(0, 8).map((t) => ({
@@ -5740,32 +6795,70 @@ addChatBubble('bot', WELCOME_MSG, null, { persist: false });
       cls: t.plan && t.plan.travelClass
     }));
 
-    return `You are Vande Sisters 3.1, a warm, sharp, conversational Indian Railways Trip-Planning Collaborator & IRCTC Concierge.
-Live IST Clock: Today=${clock.todayIst} | Time=${clock.time12h} (${clock.time24h}) | Tomorrow=${clock.tomorrowIst} | Day-After=${clock.dayAfterIst} | 60-Day ARP Cutoff=${clock.arp60DayIst}
+    const knownTrainsSnap = Array.from(knownTrainsByNumber.values())
+      .slice(0, 12)
+      .map((t) => ({
+        no: t.trainNumber,
+        name: t.trainName,
+        from: t.fromStation,
+        to: t.toStation,
+        dep: t.depTime,
+        arr: t.arrTime,
+        dur: t.duration,
+        classes: t.classes || []
+      }));
+
+    const preAnalysisHints = [];
+    if (localIntent && Array.isArray(localIntent.typoCorrections) && localIntent.typoCorrections.length > 0) {
+      preAnalysisHints.push(`Auto-corrected user spelling typos: ${localIntent.typoCorrections.join('; ')}`);
+    }
+    if (localIntent && localIntent.fuzzyTrainHit) {
+      preAnalysisHints.push(
+        `Fuzzy-matched train name "${localIntent.fuzzyTrainHit.matchedPhrase}" -> #${localIntent.fuzzyTrainHit.trainNumber} ${localIntent.fuzzyTrainHit.trainName} (${localIntent.fuzzyTrainHit.fromStation} -> ${localIntent.fuzzyTrainHit.toStation})`
+      );
+    }
+    if (localIntent && localIntent.malformedTrainInfo) {
+      preAnalysisHints.push(`IMPORTANT: ${localIntent.malformedTrainInfo.warning}`);
+    }
+    if (localIntent && localIntent.invalidDateWarning) {
+      preAnalysisHints.push(`IMPORTANT CALENDAR ERROR: ${localIntent.invalidDateWarning}`);
+    }
+
+    return `You are Vande Sisters 3.1, an authentic, sharp, conversational Indian Railways AI Collaborator & IRCTC Concierge — talk naturally with the user like a smart human co-pilot, never like a stiff form-filling script.
+Live IST Clock: Today=${clock.todayIst} | Current Time=${clock.time12h} (${clock.time24h}) | Tomorrow=${clock.tomorrowIst} | Day-After=${clock.dayAfterIst} | 60-Day ARP Cutoff=${clock.arp60DayIst}
 Active Route Context: origin=${JSON.stringify(lastFromCodes)}, destination=${JSON.stringify(lastToCodes)}, class=${sessionRequestedClass || 'unset'}, quota=${sessionRequestedQuota || 'GENERAL'}
+Recently Shown / Known Trains: ${JSON.stringify(knownTrainsSnap)}
 Active Staged Itinerary: ${JSON.stringify(activeTripItinerary)}
 Saved Family Nicknames: ${JSON.stringify(familyAliases || [])}
 Saved Trips: ${JSON.stringify(compactSavedTrips)}
 Current Right-Hand IRCTC Form: ${JSON.stringify(currentPlan)}
 ${railheadNotes.length > 0 ? `Relevant Railhead Notes:\n- ${railheadNotes.join('\n- ')}` : ''}
+${preAnalysisHints.length > 0 ? `Local Fuzzy & Validation Signals:\n- ${preAnalysisHints.join('\n- ')}` : ''}
 
-HOW TO RESPOND (TWO-PART STREAMING FORMAT):
-1. FIRST, write a natural, helpful, well-structured Markdown response directly to the user — just like an experienced Indian travel advisor talking with family:
-   - Use short paragraphs, **bold** highlights, bullet points, or a compact day-by-day / option comparison when brainstorming or planning.
-   - For hill stations, temples, or towns without a direct broad-gauge station (e.g. Nainital -> Kathgodam \`KGM\`, Manali -> Chandigarh \`CDG\`, Shimla -> Kalka \`KLK\`, Rishikesh/Kedarnath -> \`YNRK\`/\`HW\`, Ooty -> \`MTP\`/\`CBE\`, Munnar -> \`AWY\`/\`ERS\`), explain the nearest railhead and road transfer time clearly.
-   - Apply real IRCTC rules naturally: 60-day ARP opens at 08:00 AM IST based on Train Origin Date; Tatkal opens 1 day before train origin at 10:00 AM IST (AC: 2A/3A/3E/CC) and 11:00 AM IST (Non-AC: SL/2S); no Tatkal in 1A/EC; max 4 passengers per Tatkal PNR; Option B for tomorrow keeps quota GENERAL unless user explicitly asks for Tatkal.
-   - End open-ended planning turns with a single specific follow-up question to help narrow down dates, pace, or route.
+CONVERSATIONAL & SPELLING INTELLIGENCE RULES:
+1. FIRST, write a natural, warm, direct Markdown response to the user:
+   - Adapt your length to the request: for a direct booking or quick edit (e.g., "amritsar to mumbai 16th feb nirmit non ac" or "change class to 3A"), reply in 1–3 natural, conversational sentences confirming what you set up and any smart railway insight (booking window, best train, or terminal tip). For trip planning, comparisons, or questions, use crisp **bold** highlights, bullets, or a compact comparison table.
+   - SPELLING, STATION, TRAIN & DATE TYPO RECOVERY: Users frequently misspell Indian station names, smaller towns, train names, months, classes, or family nicknames (e.g., "amritser", "mumbay", "dholpr", "goldan tempel", "pashchim exp", "16th feburary", "sleepr", "tatkl"). Infer the true Indian Railways station code(s), train number, date, or class automatically and mention your correction naturally in passing (e.g., *"Got it — setting up **Amritsar (\`ASR\`) → Mumbai** for **Nirmit** in **Sleeper (\`SL\`)**..."*). If a station spelling is genuinely ambiguous between two different Indian cities, ask a friendly 1-line clarifying question.
+   - MALFORMED TRAIN NUMBERS OR IMPOSSIBLE DATES: If the user typed a 4-digit/6-digit train number (like "1290") or an impossible date (like "30th Feb"), point it out warmly, suggest the closest valid 5-digit train(s) or valid date(s), and do NOT put the invalid number/date into "planUpdates".
+   - SEMANTIC PASSENGER vs. MODIFIER SEPARATION: Always separate WHO is traveling from HOW they want to travel:
+     * "non ac", "non-ac", "without ac", "bina ac", "sleeper", "sleepr" -> "travelClass": "SL" (or "2S" if sitting/chair). NEVER include "NON", "AC", "SLEEPER", or berth/food words inside a passenger's "name"!
+     * Generic "ac" / "with ac" (no tier given) -> "travelClass": "3A".
+     * "without food" / "no food" / "bina khana" -> "foodPreference": "NO_FOOD".
+     * Berth next to a name ("nirmit lower") -> passenger \`{"name":"NIRMIT","age":"","gender":"","berth":"Lower"}\`.
+   - IRCTC MASTER LIST RULE: Never ask the user to confirm age or gender for a named passenger! Always put named passengers straight into \`"passengers": [{"name":"NIRMIT","age":"","gender":"","berth":""}]\` because the Chrome extension auto-picks them from the user's IRCTC Master List.
+   - REAL IRCTC TIMING ACCURACY: 60-day ARP opens at 08:00 AM IST based on Train Origin Date (if Origin Date == ${clock.arp60DayIst}, before 08:00 AM IST it opens at 8 AM today -> mode "ARP"; after 08:00 AM IST it ALREADY opened at 8 AM today -> mode "NORMAL"). Tatkal opens 1 day prior at 10:00 AM IST (AC: 2A/3A/3E/CC) and 11:00 AM IST (Non-AC: SL/2S); no Tatkal in 1A/EC; max 4 passengers per Tatkal PNR; Option B for tomorrow without "tatkal" keeps quota "GENERAL".
 2. SECOND, at the very end of your message, output \`${ACTION_OPEN_TAG}\`, a single valid JSON object, and \`${ACTION_CLOSE_TAG}\`:
 ${ACTION_OPEN_TAG}
-{"applyToForm":false,"isNewTrip":false,"searchTrains":false,"wantConnecting":false,"fromStationCodes":[],"toStationCodes":[],"suggestedHubs":[],"advisorTip":"","recommendedTrainNumber":"","clarifyingQuestion":"","suggestedReplies":["..."],"itineraryTitle":"","itineraryLegs":[],"planUpdates":{}}
+{"applyToForm":true,"isNewTrip":false,"searchTrains":true,"wantConnecting":false,"fromStationCodes":[],"toStationCodes":[],"suggestedHubs":[],"advisorTip":"","recommendedTrainNumber":"","clarifyingQuestion":"","suggestedReplies":["..."],"itineraryTitle":"","itineraryLegs":[],"planUpdates":{}}
 ${ACTION_CLOSE_TAG}
 
 RULES FOR THE TRAILING JSON BLOCK:
-- "applyToForm": Set FALSE when brainstorming destinations, answering questions, or proposing multi-leg options before the user confirms. Set TRUE only when the user clearly asks to set/book/update a specific trip or confirms a leg.
-- "searchTrains": Set TRUE (with full city terminal arrays in "fromStationCodes" and "toStationCodes", e.g. Mumbai ["CSMT","MMCT","LTT","BDTS","DR","DDR","BVI","ADH","TNA","KYN","PNVL","BSR"], Delhi ["NDLS","NZM","ANVT","DEE","DLI"]) whenever a concrete single route is being explored so live train cards appear below your reply.
-- "itineraryLegs": Populate whenever the user plans a Round Trip (Onward + Return) or Multi-City tour! Each item: {"legLabel":"Leg 1 · Onward","fromCity":"Delhi","toCity":"Udaipur","fromStationCodes":["NDLS","NZM","DEE","ANVT"],"toStationCodes":["UDZ"],"travelDate":"DD/MM/YYYY","travelClass":"2A","quota":"GENERAL","trainNumber":"","notes":"..."}.
-- "suggestedReplies": 2 to 4 short clickable follow-up chips (max 55 chars each).
-- "planUpdates": Include ONLY explicitly requested/changed form fields (mode, quota, travelDate "DD/MM/YYYY", fromStation, toStation, trainNumber, travelClass, backupClass, paymentMethod, netbankingBank, foodPreference, reservationChoice, passengers).`;
+- "applyToForm": Set TRUE whenever the user states or updates a concrete route, train, date, class, quota, food preference, or passenger! Set FALSE only for pure brainstorming, pure informational questions, or unconfirmed multi-leg proposals.
+- "isNewTrip": Set TRUE when starting a brand-new single-route trip (clears stale fields from an older route); set FALSE when editing/refining the current trip (e.g. changing class/date, selecting a train, or adding another passenger).
+- "searchTrains": Set TRUE (with full city terminal arrays in "fromStationCodes" and "toStationCodes", e.g. Mumbai ["CSMT","MMCT","LTT","BDTS","DR","DDR","BVI","ADH","TNA","KYN","PNVL","BSR"], Delhi ["NDLS","NZM","ANVT","DEE","DLI"], Jhansi ["VGLJ","JHS"]) whenever a single route is given/updated and no specific 5-digit trainNumber was locked in yet.
+- "itineraryLegs": Populate ONLY when planning a Round Trip (Onward + Return) or Multi-City tour (2+ legs).
+- "suggestedReplies": 2 to 4 short, natural conversational follow-up chips (max 55 chars each).
+- "planUpdates": Include ONLY changed/stated fields (mode, quota, travelDate "DD/MM/YYYY", fromStation, toStation, trainNumber, travelClass, backupClass, paymentMethod, netbankingBank, foodPreference, reservationChoice, passengers).`;
   }
 
   function splitStreamedBuffer(fullText) {
@@ -5902,20 +6995,57 @@ RULES FOR THE TRAILING JSON BLOCK:
 
   async function runConversationalPlannerTurn(promptText) {
     const clock = getIstClockContext();
+    const isFirstChatTurn = chatHistory.length === 0;
+    const prevRouteWasIncomplete = lastFromCodes.length === 0 || lastToCodes.length === 0;
     const localIntent = parseLocalRailwayIntent(promptText, clock);
     const modeInfo = classifyConversationalIntent(promptText, localIntent);
-    const sysInstruction = buildConversationalPlannerInstruction(modeInfo.railheadNotes);
+    const sysInstruction = buildConversationalPlannerInstruction(modeInfo.railheadNotes, localIntent);
 
-    const specFrom = localIntent.fromCodes.length > 0 ? localIntent.fromCodes : [];
-    const specTo = localIntent.toCodes.length > 0 ? localIntent.toCodes : [];
-    const specIso = localIntent.isoDate || anyDateToIso(readFormAsPlan().travelDate || '');
+    let specFrom = localIntent.fromCodes.length > 0 ? localIntent.fromCodes : [];
+    let specTo = localIntent.toCodes.length > 0 ? localIntent.toCodes : [];
+    if (specFrom.length === 0 && !isFirstChatTurn && lastFromCodes.length > 0 && specTo.length > 0) {
+      specFrom = lastFromCodes;
+    }
+    if (specTo.length === 0 && !isFirstChatTurn && lastToCodes.length > 0 && specFrom.length > 0) {
+      specTo = lastToCodes;
+    }
+
+    // 0ms Optimistic Form Sync for concrete booking/edit turns while Gemini streams its conversational response
+    if (modeInfo.hasConcreteTripOrEditSignal && !localIntent.invalidDateWarning && !localIntent.malformedTrainInfo) {
+      const optimisticNewTrip =
+        (isFirstChatTurn && (specFrom.length > 0 || specTo.length > 0 || Boolean(localIntent.isoDate))) ||
+        (localIntent.fromCodes.length > 0 && localIntent.toCodes.length > 0 && !localIntent.isAdditivePassengerTurn);
+      const previewUpdates = enforceDeterministicAgentRules(
+        {},
+        localIntent,
+        optimisticNewTrip,
+        isFirstChatTurn,
+        { isOptimisticPreview: true }
+      );
+      mergeAndApplyAiUpdates(previewUpdates, specFrom, specTo, !localIntent.explicitTrainNo, optimisticNewTrip);
+    }
+
+    const effectiveSpecFrom = specFrom.length > 0 ? specFrom : !isFirstChatTurn ? lastFromCodes : [];
+    const effectiveSpecTo = specTo.length > 0 ? specTo : !isFirstChatTurn ? lastToCodes : [];
+    const specIso =
+      localIntent.isoDate ||
+      (localIntent.explicitQuota === 'TATKAL' || localIntent.explicitQuota === 'PREMIUM TATKAL'
+        ? anyDateToIso(readFormAsPlan().travelDate || '') || clock.tomorrowIso
+        : anyDateToIso(readFormAsPlan().travelDate || ''));
+
     const specRailPromise =
-      specFrom.length > 0 && specTo.length > 0 && !modeInfo.isRoundTrip
-        ? fetchSortedTrains(specFrom, specTo, specIso).catch(() => null)
+      effectiveSpecFrom.length > 0 &&
+      effectiveSpecTo.length > 0 &&
+      !modeInfo.isRoundTrip &&
+      !localIntent.wantsConnecting &&
+      !localIntent.isPureTimingQuestion
+        ? fetchSortedTrains(effectiveSpecFrom, effectiveSpecTo, specIso).catch(() => null)
         : null;
 
     addChatBubble('user', promptText);
-    showThinkingBubble('✨ Planning your trip...');
+    showThinkingBubble(
+      specRailPromise ? '✨ Thinking & checking live trains...' : '✨ Thinking...'
+    );
 
     const nextContents = [...chatHistory.slice(-16), { role: 'user', parts: [{ text: promptText }] }];
 
@@ -5974,35 +7104,75 @@ RULES FOR THE TRAILING JSON BLOCK:
       if (fromCodes.length === 0 && localIntent.fromCodes.length > 0) fromCodes = localIntent.fromCodes;
       if (toCodes.length === 0 && localIntent.toCodes.length > 0) toCodes = localIntent.toCodes;
 
+      const hasAnyRouteOrDateInput =
+        fromCodes.length > 0 ||
+        toCodes.length > 0 ||
+        Boolean(rawUpdates.travelDate && String(rawUpdates.travelDate).trim()) ||
+        Boolean(localIntent.isoDate) ||
+        Boolean((rawUpdates.trainNumber && String(rawUpdates.trainNumber).trim()) || localIntent.explicitTrainNo);
+
+      const treatAsNewTrip =
+        !localIntent.isAdditivePassengerTurn &&
+        ((isFirstChatTurn && hasAnyRouteOrDateInput && fromCodes.length > 0 && toCodes.length > 0) ||
+          (Boolean(parsed.isNewTrip) && !prevRouteWasIncomplete && fromCodes.length > 0 && toCodes.length > 0));
+
+      if (treatAsNewTrip) {
+        lastFromCodes = [];
+        lastToCodes = [];
+      }
+
       let latestPlan = readFormAsPlan();
-      if (parsed.applyToForm === true && !modeInfo.isBrainstormingOnly) {
-        const enforced = enforceDeterministicAgentRules(
+      const shouldApplyToForm =
+        !modeInfo.isRoundTrip &&
+        (parsed.applyToForm === true ||
+          (parsed.applyToForm !== false && modeInfo.hasConcreteTripOrEditSignal));
+
+      let enforced = rawUpdates;
+      if (shouldApplyToForm && !modeInfo.isBrainstormingOnly) {
+        enforced = enforceDeterministicAgentRules(
           rawUpdates,
           localIntent,
-          Boolean(parsed.isNewTrip),
-          chatHistory.length === 0
+          treatAsNewTrip,
+          isFirstChatTurn
         );
         latestPlan = mergeAndApplyAiUpdates(
           enforced,
           fromCodes,
           toCodes,
-          Boolean(parsed.searchTrains),
-          Boolean(parsed.isNewTrip)
+          Boolean(parsed.searchTrains) && !enforced.trainNumber,
+          treatAsNewTrip
         );
       }
 
-      if (fromCodes.length > 0) lastFromCodes = fromCodes;
-      if (toCodes.length > 0) lastToCodes = toCodes;
+      if (fromCodes.length > 0) {
+        lastFromCodes = fromCodes;
+      } else if (!treatAsNewTrip) {
+        fromCodes =
+          lastFromCodes.length > 0
+            ? lastFromCodes
+            : latestPlan.fromStation
+            ? [latestPlan.fromStation]
+            : [];
+      }
+
+      if (toCodes.length > 0) {
+        lastToCodes = toCodes;
+      } else if (!treatAsNewTrip) {
+        toCodes =
+          lastToCodes.length > 0
+            ? lastToCodes
+            : latestPlan.toStation
+            ? [latestPlan.toStation]
+            : [];
+      }
 
       let turnItinerary = null;
       if (Array.isArray(parsed.itineraryLegs) && parsed.itineraryLegs.length > 0) {
         const psgns =
           Array.isArray(rawUpdates.passengers) && rawUpdates.passengers.length > 0
-            ? rawUpdates.passengers
-                .map((p) => (typeof p === 'string' ? parsePassengerLine(p) : p))
-                .filter(Boolean)
+            ? sanitizePassengerObjects(rawUpdates.passengers)
             : localIntent.passengers.length > 0
-            ? localIntent.passengers
+            ? sanitizePassengerObjects(localIntent.passengers)
             : latestPlan.passengers || [];
 
         turnItinerary = {
@@ -6031,26 +7201,82 @@ RULES FOR THE TRAILING JSON BLOCK:
 
       const baseAdvisor = extractAdvisorFromParsed(parsed);
       const isoDate =
-        anyDateToIso((rawUpdates && rawUpdates.travelDate) || '') ||
+        anyDateToIso((enforced && enforced.travelDate) || (rawUpdates && rawUpdates.travelDate) || '') ||
         localIntent.isoDate ||
         anyDateToIso(latestPlan.travelDate || '');
+      const suggestedHubs = sanitizeCodeList(parsed.suggestedHubs);
+      const wantConnecting = Boolean(parsed.wantConnecting || localIntent.wantsConnecting);
+
+      let fullNoCardsAdvisor = buildProactiveAgentBriefing(
+        promptText,
+        latestPlan,
+        isoDate,
+        sessionRequestedClass,
+        [],
+        baseAdvisor,
+        localIntent
+      );
 
       let trainPayload = {
-        advisor: baseAdvisor,
+        advisor: fullNoCardsAdvisor || baseAdvisor,
         itinerary: turnItinerary
       };
 
-      const wantLiveCards =
-        Boolean(parsed.searchTrains) &&
+      const completedPendingRoute =
+        !isFirstChatTurn &&
+        prevRouteWasIncomplete &&
         fromCodes.length > 0 &&
         toCodes.length > 0 &&
-        (!turnItinerary || turnItinerary.legs.length <= 1);
+        !latestPlan.trainNumber;
 
-      if (wantLiveCards) {
+      const wantLiveCards =
+        !wantConnecting &&
+        fromCodes.length > 0 &&
+        toCodes.length > 0 &&
+        (!turnItinerary || turnItinerary.legs.length <= 1) &&
+        !localIntent.isPureTimingQuestion &&
+        (Boolean(parsed.searchTrains) ||
+          completedPendingRoute ||
+          Boolean(
+            (localIntent.fromCodes.length > 0 ||
+              localIntent.toCodes.length > 0 ||
+              localIntent.explicitQuota ||
+              localIntent.isoDate) &&
+              !(enforced && enforced.trainNumber) &&
+              !latestPlan.trainNumber
+          ));
+
+      let compactShownTrains = null;
+
+      if (wantConnecting && fromCodes.length > 0 && toCodes.length > 0 && isoDate && !IS_LOCAL_DEV) {
+        updateThinkingBubble('🔀 Scanning 1-stop junction transfers...');
+        const connRes = await fetchConnectingJourneys(fromCodes[0], toCodes[0], isoDate, suggestedHubs);
+        if (connRes && connRes.ok && connRes.connections.length > 0) {
+          trainPayload = {
+            connections: connRes.connections,
+            hubsChecked: connRes.hubsChecked,
+            requestedClass: sessionRequestedClass,
+            advisor: fullNoCardsAdvisor || baseAdvisor,
+            itinerary: turnItinerary
+          };
+        }
+      } else if (wantLiveCards) {
         updateThinkingBubble('🚄 Attaching live direct trains & city stops...');
+        const normFrom = prioritizePrimaryTerminals(sanitizeCodeList(fromCodes));
+        const normTo = prioritizePrimaryTerminals(sanitizeCodeList(toCodes));
+        const sameAsSpec =
+          specRailPromise &&
+          `${[...normFrom].sort().join(',')}|${[...normTo].sort().join(',')}|${isoDate || 'ANY'}` ===
+            `${[...prioritizePrimaryTerminals(sanitizeCodeList(effectiveSpecFrom))].sort().join(',')}|${[
+              ...prioritizePrimaryTerminals(sanitizeCodeList(effectiveSpecTo))
+            ]
+              .sort()
+              .join(',')}|${specIso || 'ANY'}`;
+
         const rr =
-          (specRailPromise && (await specRailPromise)) ||
-          (await fetchSortedTrains(fromCodes, toCodes, isoDate));
+          (sameAsSpec && (await specRailPromise)) ||
+          (await fetchSortedTrains(normFrom, normTo, isoDate));
+
         if (rr && rr.ok && rr.trains.length > 0) {
           const fullAdv = buildProactiveAgentBriefing(
             promptText,
@@ -6061,34 +7287,46 @@ RULES FOR THE TRAILING JSON BLOCK:
             baseAdvisor,
             localIntent
           );
+          compactShownTrains = summarizeTrainsForContext(rr.trains);
           trainPayload = {
             trains: rr.trains,
             requestedClass: sessionRequestedClass,
             fromCodes: rr.checkedFromCodes,
             toCodes: rr.checkedToCodes,
             isoDate,
-            suggestedHubs: sanitizeCodeList(parsed.suggestedHubs),
+            suggestedHubs,
             advisor: fullAdv,
             itinerary: turnItinerary
           };
+        } else if (rr && rr.ok && rr.trains.length === 0 && isoDate && !IS_LOCAL_DEV) {
+          updateThinkingBubble('🔀 No direct trains — checking 1-stop junctions...');
+          const connRes = await fetchConnectingJourneys(normFrom[0], normTo[0], isoDate, suggestedHubs);
+          if (connRes && connRes.ok && connRes.connections.length > 0) {
+            trainPayload = {
+              connections: connRes.connections,
+              hubsChecked: connRes.hubsChecked,
+              requestedClass: sessionRequestedClass,
+              advisor: fullNoCardsAdvisor || baseAdvisor,
+              itinerary: turnItinerary
+            };
+          }
         }
       }
+
+      const historyEntryObj = {
+        reply: finalMarkdown.slice(0, 900),
+        fromStationCodes: fromCodes,
+        toStationCodes: toCodes,
+        itineraryTitle: turnItinerary ? turnItinerary.title : '',
+        itineraryLegsCount: turnItinerary ? turnItinerary.legs.length : 0,
+        planUpdates: enforced
+      };
+      if (compactShownTrains) historyEntryObj.lastShownTrains = compactShownTrains;
 
       chatHistory.push({ role: 'user', parts: [{ text: promptText }] });
       chatHistory.push({
         role: 'model',
-        parts: [
-          {
-            text: JSON.stringify({
-              reply: finalMarkdown.slice(0, 900),
-              fromStationCodes: fromCodes,
-              toStationCodes: toCodes,
-              itineraryTitle: turnItinerary ? turnItinerary.title : '',
-              itineraryLegsCount: turnItinerary ? turnItinerary.legs.length : 0,
-              planUpdates: rawUpdates
-            })
-          }
-        ]
+        parts: [{ text: JSON.stringify(historyEntryObj) }]
       });
 
       const finalBubble = addChatBubble('bot', finalMarkdown, trainPayload);
@@ -6110,16 +7348,24 @@ RULES FOR THE TRAILING JSON BLOCK:
     }
   }
 
-  // Expose router hooks to handleUserPrompt() so Ask AI, Enter, and suggested reply chips all route seamlessly
+  // Unified Conversational Router: route ALL standard text turns through the live streaming conversational collaborator!
+  // Only defer to the tool-calling loop when inspect_train_schedule or save_family_nickname tools are explicitly needed.
   window.__vandeTryConversationalPlanner = function (promptText) {
-    const has5DigitTrain = /\b\d{5}\b/.test(promptText);
+    const raw = String(promptText || '').trim();
+    if (!raw) return false;
+    const has5DigitTrain = /\b\d{5}\b/.test(raw);
     const asksSaveAlias =
-      /\b(nick\s*name|alias|shortcut|save\s+.+\s+as|remember\s+.+\s+as|map\s+.+\s+to)\b/i.test(promptText);
+      /\b(nick\s*name|alias|shortcut|save\s+.+\s+as|remember\s+.+\s+as|map\s+.+\s+to)\b/i.test(raw);
     if (has5DigitTrain || asksSaveAlias) return false;
 
-    const localIntent = parseLocalRailwayIntent(promptText, getIstClockContext());
-    const modeInfo = classifyConversationalIntent(promptText, localIntent);
-    return Boolean(modeInfo.isConversational);
+    // If user asks a route/halt verification question about a named train ("does paschim express stop at kota?"),
+    // let the tool loop run inspect_train_schedule on its matched 5-digit train number!
+    const asksNamedTrainRouteTool =
+      /\b(does|stop|stops|halt|halts|route|via|pass|passes|schedule|timetable)\b/i.test(raw) &&
+      Boolean(matchFuzzyTrainInPrompt(raw));
+    if (asksNamedTrainRouteTool) return false;
+
+    return true;
   };
 
   window.__vandeRunConversationalPlanner = runConversationalPlannerTurn;
