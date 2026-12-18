@@ -42,6 +42,7 @@ let lastPayBookClickTime = 0;
 let payBookRetries = 0;
 let postPaymentSeenAt = 0;
 let inFlightHoldUntil = 0;
+let stageSubmitSawActivity = false;
 let sawRetryableSubmitError = false;
 let lastDisarmBadge = null;
 
@@ -278,11 +279,15 @@ function getCleanText(el) {
 }
 
 function scrollIntoViewIfNeeded(el, margin = 0) {
-  if (!el) return;
+  if (!el) return false;
   const r = el.getBoundingClientRect();
   if (r.top < margin || r.bottom > window.innerHeight - margin || r.left < 0 || r.right > window.innerWidth) {
+    const prevX = window.scrollX;
+    const prevY = window.scrollY;
     el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    return window.scrollX !== prevX || window.scrollY !== prevY;
   }
+  return false;
 }
 
 // --- High-Speed Trusted Mouse & Keyboard Helpers ---
@@ -339,8 +344,15 @@ async function humanClick(el, options = {}) {
     skipApproachMove = true
   } = options;
 
-  if (scrollMode === 'comfortable') scrollIntoViewIfNeeded(el, 32);
-  else if (scrollMode === 'ifNeeded') scrollIntoViewIfNeeded(el, 0);
+  let didScroll = false;
+  if (scrollMode === 'comfortable') didScroll = scrollIntoViewIfNeeded(el, 32);
+  else if (scrollMode === 'ifNeeded') didScroll = scrollIntoViewIfNeeded(el, 0);
+
+  // Let Chrome's compositor commit the new scroll offset before reading coordinates for CDP_CLICK
+  if (didScroll) {
+    await sleep(24);
+    if (!el.isConnected) return false;
+  }
 
   const rect = el.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) {
@@ -362,6 +374,12 @@ async function humanClick(el, options = {}) {
   }
 
   if (cdpEligible) {
+    let domClickObserved = false;
+    const onObservedClick = () => {
+      domClickObserved = true;
+    };
+    el.addEventListener('click', onObservedClick, { capture: true, once: true });
+
     const holdMs = holdMax > 0 ? randInt(holdMin, holdMax) : 0;
     const cdpOk = await sendCdpMessage({
       type: 'CDP_CLICK',
@@ -372,7 +390,16 @@ async function humanClick(el, options = {}) {
       prevY: lastCursorY,
       skipApproachMove
     });
-    if (cdpOk) {
+
+    if (cdpOk && !domClickObserved && el.isConnected) {
+      await sleep(18);
+    }
+    try {
+      el.removeEventListener('click', onObservedClick, { capture: true });
+    } catch (_) {}
+
+    // Only return early if CDP_CLICK actually landed a DOM click on `el` (or unmounted `el` via navigation)!
+    if (cdpOk && (domClickObserved || !el.isConnected)) {
       lastCursorX = cx;
       lastCursorY = cy;
       if (focusOnPress && el.isConnected && el.focus && document.activeElement !== el) {
@@ -429,7 +456,11 @@ async function humanClick(el, options = {}) {
     el.dispatchEvent(new PointerEvent('pointerup', { ...upInit, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
   }
   el.dispatchEvent(new MouseEvent('mouseup', upInit));
-  el.dispatchEvent(new MouseEvent('click', upInit));
+  if (typeof el.click === 'function') {
+    el.click();
+  } else {
+    el.dispatchEvent(new MouseEvent('click', upInit));
+  }
   return true;
 }
 
@@ -659,7 +690,12 @@ function isLoadingOverlayVisible() {
   const spinners = document.querySelectorAll(
     '.preloader, .loader, .loader-overlay, p-progressspinner, .ui-progress-spinner, .p-progress-spinner, .ui-blockui, .p-blockui, .ui-blockui-document, #preloaderP, .loading-bg, ngx-spinner, .spinner-border, .lds-roller, .lds-ring, .lds-dual-ring, .lds-ellipsis, .fa-spinner, .pi-spin, [aria-busy="true"], app-loader'
   );
-  return Array.from(spinners).some(isVisible);
+  if (Array.from(spinners).some(isVisible)) return true;
+  return Array.from(document.querySelectorAll('div, span, p')).some((el) => {
+    if (!isVisible(el) || el.children.length > 3) return false;
+    const t = getCleanText(el);
+    return t === 'please wait...' || t === 'please wait';
+  });
 }
 
 function isUnderProcessMessageText(txt) {
@@ -703,6 +739,7 @@ function hasActiveStageSubmissionInFlight() {
 function extendAllSubmitTimersForInFlight(holdMs = 16000) {
   if (!hasActiveStageSubmissionInFlight()) return;
   const now = Date.now();
+  stageSubmitSawActivity = true;
   inFlightHoldUntil = Math.max(inFlightHoldUntil, now + holdMs);
   sawRetryableSubmitError = false;
   if (trainBookedAt > 0) trainBookedAt = now;
@@ -3770,6 +3807,7 @@ async function clickPayAndBookWithBadge(badgeText) {
   const payBtn = await fastWaitForMatch(findPayAndBookBtn, 950, 8);
   if (payBtn) {
     completedSteps.add('payment-triggered');
+    stageSubmitSawActivity = false;
     lastPayBookClickTime = Date.now();
     sawRetryableSubmitError = false;
     inFlightHoldUntil = Date.now() + 9000;
@@ -3778,7 +3816,12 @@ async function clickPayAndBookWithBadge(badgeText) {
     await chrome.storage.local.set({ paymentStarted: true });
     beep(1, 920);
     updateBadge(badgeText, '#1a73e8');
-    await realClick(payBtn);
+    if (payBookRetries > 1) {
+      scrollIntoViewIfNeeded(payBtn, 24);
+      dispatchDirectDomOptionClick(payBtn);
+    } else {
+      await realClick(payBtn);
+    }
     return true;
   }
   updateBadge('Pay & Book not found - Click manually', '#e37400');
@@ -3801,6 +3844,7 @@ function resetStageCounters() {
   payBookRetries = 0;
   postPaymentSeenAt = 0;
   inFlightHoldUntil = 0;
+  stageSubmitSawActivity = false;
   sawRetryableSubmitError = false;
   lastPausedDialogKey = '';
 
@@ -4225,14 +4269,24 @@ async function runEngine() {
 
       const now = Date.now();
       if (lastContinueClickTime > 0) {
-        if (now < inFlightHoldUntil || hasDisabledVisibleButtonByText('Continue')) {
-          if (hasDisabledVisibleButtonByText('Continue')) lastContinueClickTime = now;
+        const btnDisabled = hasDisabledVisibleButtonByText('Continue');
+        if (btnDisabled) {
+          stageSubmitSawActivity = true;
+          lastContinueClickTime = now;
+        }
+        // If 2.0s elapsed with ZERO spinner, ZERO disabled state, and ZERO toast, the click never triggered a submit — allow clean retry
+        const noSubmitStarted = !stageSubmitSawActivity && now - lastContinueClickTime > 2000;
+        if (!noSubmitStarted && (now < inFlightHoldUntil || btnDisabled)) {
           updateBadge('Waiting for IRCTC Review Page (Single Request Active)...', '#1a73e8');
           return;
         }
       }
 
-      const psgnRetryWaitMs = sawRetryableSubmitError ? randInt(1650, 2250) : randInt(28000, 32000);
+      const psgnRetryWaitMs = sawRetryableSubmitError
+        ? randInt(1650, 2250)
+        : !stageSubmitSawActivity
+        ? 2000
+        : randInt(28000, 32000);
       if ((lastContinueClickTime === 0 || now - lastContinueClickTime > psgnRetryWaitMs) && continueRetries < 3) {
         await ensureConfirmBerthsOnlyChecked();
         if (!isExpectedPsgnPaymentModeActive(wantBhimUpi)) {
@@ -4253,6 +4307,7 @@ async function runEngine() {
         // Lock single-flight timer BEFORE dispatching click so overlapping events can never double-submit
         const prevClickTs = lastContinueClickTime;
         const prevHoldTs = inFlightHoldUntil;
+        stageSubmitSawActivity = false;
         lastContinueClickTime = Date.now();
         inFlightHoldUntil = lastContinueClickTime + 14000;
 
@@ -4278,6 +4333,11 @@ async function runEngine() {
         'input[formcontrolname*="captcha" i], app-captcha input:not([type="hidden"]), .captcha_div input[type="text"], input[id*="captcha" i], input[placeholder*="Captcha" i], input[name*="captcha" i], input[aria-label*="Captcha" i], input[placeholder*="OTP" i], input[id*="otp" i]'
       );
       if (manualInput && isVisible(manualInput)) {
+        // Clear any pre-captcha auto-continue timer if captcha loaded late
+        if (!stageSubmitSawActivity) {
+          lastReviewClickTime = 0;
+          inFlightHoldUntil = 0;
+        }
         if (!completedSteps.has('review-manual-focused')) {
           completedSteps.add('review-manual-focused');
           scrollIntoViewIfNeeded(manualInput, 24);
@@ -4288,30 +4348,67 @@ async function runEngine() {
         return;
       }
 
-      // If IRCTC's <app-captcha> widget or captcha image is still mounting, wait up to 620ms so we don't click Continue with blank captcha
+      // Let <app-review-booking> hydrate completely (and allow any async Captcha widget to mount) before auto-clicking Continue
       const captchaHostMounting = document.querySelector('app-captcha, img[src*="captcha" i], .captcha-img, #nlpCaptchaContainer');
-      const minReviewWaitMs = captchaHostMounting ? 620 : 120;
+      const minReviewWaitMs = captchaHostMounting ? 700 : 380;
       if (Date.now() - reviewPageEnteredAt < minReviewWaitMs) return;
+
+      const reviewScope =
+        document.querySelector('app-review-booking') ||
+        document.querySelector('app-QuickBook, .review-booking') ||
+        document;
+
+      const findReviewContinueBtn = () => {
+        const btns = Array.from(reviewScope.querySelectorAll('button, input[type="submit"]')).filter((el) => {
+          if (!isVisible(el) || isActionControlDisabledOrBusy(el)) return false;
+          if (el.closest('app-psgn-input, app-passenger-input')) return false;
+          const t = normalize(el.value || getCleanText(el));
+          return t === 'continue';
+        });
+        return btns[0] || null;
+      };
 
       const now = Date.now();
       if (lastReviewClickTime > 0) {
-        if (now < inFlightHoldUntil || hasDisabledVisibleButtonByText('Continue')) {
-          if (hasDisabledVisibleButtonByText('Continue')) lastReviewClickTime = now;
+        const btnDisabled = hasDisabledVisibleButtonByText('Continue');
+        if (btnDisabled) {
+          stageSubmitSawActivity = true;
+          lastReviewClickTime = now;
+        }
+        // If 1.6s elapsed with ZERO spinner, ZERO disabled button, and ZERO toast, the click didn't fire — retry cleanly!
+        const noSubmitStarted = !stageSubmitSawActivity && now - lastReviewClickTime > 1600;
+        if (!noSubmitStarted && (now < inFlightHoldUntil || btnDisabled)) {
           updateBadge('Waiting for IRCTC Payment Page (Single Request Active)...', '#1a73e8');
           return;
         }
       }
 
-      // No captcha present -> auto-click Continue once and lock single-flight timer
-      const reviewRetryWaitMs = sawRetryableSubmitError ? randInt(1650, 2250) : randInt(28000, 32000);
-      if ((lastReviewClickTime === 0 || now - lastReviewClickTime > reviewRetryWaitMs) && reviewRetries < 3) {
+      // No captcha present -> auto-click Continue and verify submission starts
+      const reviewRetryWaitMs = sawRetryableSubmitError
+        ? randInt(1650, 2250)
+        : !stageSubmitSawActivity
+        ? 1600
+        : randInt(28000, 32000);
+      if ((lastReviewClickTime === 0 || now - lastReviewClickTime > reviewRetryWaitMs) && reviewRetries < 4) {
+        const revBtn = findReviewContinueBtn();
+        if (!revBtn) return;
+
         const prevRevTs = lastReviewClickTime;
         const prevHoldTs = inFlightHoldUntil;
+        stageSubmitSawActivity = false;
         lastReviewClickTime = Date.now();
         inFlightHoldUntil = lastReviewClickTime + 14000;
 
-        let clickedRev = await clickByText(document, 'button', 'Continue', true);
-        if (!clickedRev) clickedRev = await clickByText(document, 'button', 'Continue');
+        let clickedRev = false;
+        if (reviewRetries > 0) {
+          // On retry after an ignored click, scroll into view and invoke native DOM .click() directly
+          scrollIntoViewIfNeeded(revBtn, 24);
+          dispatchDirectDomOptionClick(revBtn);
+          clickedRev = true;
+        } else {
+          clickedRev = await realClick(revBtn);
+        }
+
         if (clickedRev) {
           sawRetryableSubmitError = false;
           reviewRetries++;
@@ -4363,17 +4460,26 @@ async function runEngine() {
           detachTrustedInput();
           return;
         }
+        const payBtnDisabled = hasDisabledVisibleButtonByText('Pay & Book');
+        if (payBtnDisabled) {
+          stageSubmitSawActivity = true;
+          lastPayBookClickTime = now;
+        }
         const sawToast = hasSelectPaymentTypeToast() && now - lastPayBookClickTime > 1250;
-        if (!sawToast && (now < inFlightHoldUntil || hasDisabledVisibleButtonByText('Pay & Book'))) {
-          if (hasDisabledVisibleButtonByText('Pay & Book')) lastPayBookClickTime = now;
+        const noPaySubmitStarted = !stageSubmitSawActivity && now - lastPayBookClickTime > 2000;
+        if (!sawToast && !noPaySubmitStarted && (now < inFlightHoldUntil || payBtnDisabled)) {
           return;
         }
-        const payRetryWaitMs = sawRetryableSubmitError ? randInt(1650, 2250) : randInt(22000, 26000);
+        const payRetryWaitMs = sawRetryableSubmitError
+          ? randInt(1650, 2250)
+          : !stageSubmitSawActivity
+          ? 2000
+          : randInt(22000, 26000);
         const timedOut = now - lastPayBookClickTime > payRetryWaitMs;
-        if ((sawToast || timedOut) && payBookRetries < 3) {
+        if ((sawToast || timedOut || noPaySubmitStarted) && payBookRetries < 3) {
           completedSteps.delete('payment-triggered');
           sawRetryableSubmitError = false;
-          forceCardClick = true;
+          forceCardClick = Boolean(sawToast);
         } else {
           return;
         }
@@ -5111,10 +5217,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 // Passive Single-Flight Submit Guard: records manual user Continue / Enter submits so the agent never fires a duplicate click
 (function initSingleFlightSubmitObserver() {
-  const lockActiveStageSubmit = () => {
+  const lockActiveStageSubmit = (fromManualOrFormSubmit = false) => {
     if (!state.armed) return;
     const now = Date.now();
     const u = window.location.href;
+    if (fromManualOrFormSubmit) {
+      stageSubmitSawActivity = true;
+    }
     if (u.includes('/psgninput')) {
       lastContinueClickTime = now;
       inFlightHoldUntil = Math.max(inFlightHoldUntil, now + 14000);
@@ -5130,7 +5239,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   document.addEventListener(
     'submit',
     () => {
-      lockActiveStageSubmit();
+      lockActiveStageSubmit(true);
     },
     true
   );
@@ -5138,12 +5247,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   document.addEventListener(
     'click',
     (e) => {
-      if (!state.armed) return;
+      if (!state.armed || isBusy) return;
       const btn = e.target && e.target.closest && e.target.closest('button, input[type="submit"]');
       if (!btn) return;
       const t = normalize(btn.value || getCleanText(btn));
       if (t === 'continue' || t === 'pay & book') {
-        lockActiveStageSubmit();
+        lockActiveStageSubmit(true);
       }
     },
     true
@@ -5152,9 +5261,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   document.addEventListener(
     'keydown',
     (e) => {
-      if (!state.armed || e.key !== 'Enter') return;
+      if (!state.armed || isBusy || e.key !== 'Enter') return;
       if (window.location.href.includes('/reviewBooking')) {
-        lockActiveStageSubmit();
+        lockActiveStageSubmit(true);
       }
     },
     true
