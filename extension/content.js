@@ -825,7 +825,7 @@ function isLoadingOverlayVisible() {
   for (const el of nodes) {
     if (el.children.length > 3) continue;
     const raw = el.textContent;
-    if (!raw || raw.length > 36) continue;
+    if (!raw || !/please\s+wait/i.test(raw)) continue;
     const t = normalize(raw);
     if ((t === 'please wait...' || t === 'please wait') && isVisible(el)) {
       return true;
@@ -4028,8 +4028,7 @@ function getPaymentMethodsTopY() {
   let topY = 140;
   for (const el of nodes) {
     const raw = el.textContent;
-    if (!raw || raw.length > 44) continue;
-    if (normalize(raw) !== 'payment methods') continue;
+    if (!raw || !/payment\s+methods/i.test(raw)) continue;
     if (!isVisible(el) || el.closest('header, app-header, nav')) continue;
     if (getCleanText(el) === 'payment methods') {
       topY = el.getBoundingClientRect().top;
@@ -4046,10 +4045,6 @@ function findLeftPaymentTab(matcherFn) {
   const matches = [];
 
   for (const el of document.querySelectorAll('div, span, li, a, label, strong')) {
-    const raw = el.textContent;
-    if (!raw || raw.length > 160) continue;
-    const fastTxt = normalize(raw);
-    if (!fastTxt || fastTxt.length > 110 || !matcherFn(fastTxt)) continue;
     if (!isVisible(el)) continue;
     if (el.closest('header, app-header, nav, .h_container')) continue;
     const r = el.getBoundingClientRect();
@@ -4066,10 +4061,7 @@ function findLeftPaymentTab(matcherFn) {
 }
 
 function isSingleLeftPaymentTabContainer(el, matcherFn) {
-  if (!el) return false;
-  const raw = el.textContent;
-  if (!raw || raw.length > 170) return false;
-  if (!isVisible(el)) return false;
+  if (!el || !isVisible(el)) return false;
   const r = el.getBoundingClientRect();
   if (r.height > 82 || r.width > (window.innerWidth || 1280) * 0.44) return false;
   const txt = getCleanText(el);
@@ -4093,12 +4085,6 @@ function getRightGatewayPaneSignature() {
   const maxCardWidth = Math.max(1150, Math.round((window.innerWidth || 1280) * 0.68));
   const labels = [];
   for (const el of document.querySelectorAll('div, li, label, span, strong')) {
-    const raw = el.textContent;
-    if (!raw || raw.length > 220) continue;
-    const fast = normalize(raw);
-    if (!fast || fast.length > 95 || fast.includes('pay & book') || fast === 'back' || fast.includes('journey summary')) {
-      continue;
-    }
     if (!isVisible(el) || el.closest('header, app-header, nav, .h_container')) continue;
     const r = el.getBoundingClientRect();
     if (
@@ -4132,7 +4118,7 @@ function findSingleLeftTabRow(innerTab, matcherFn) {
   return best;
 }
 
-async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 140) {
+async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 180) {
   if (readyCheckFn && readyCheckFn()) return true;
   const innerTab = findLeftPaymentTab(matcherFn);
   if (!innerTab) return false;
@@ -4164,15 +4150,15 @@ async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 1
       invalidateStage6Cache();
       return readyCheckFn() ? true : null;
     },
-    Math.min(18, maxWaitMs),
+    Math.min(24, maxWaitMs),
     2
   );
   if (fastDomOk) return true;
 
-  // 2. Hardware-trusted CDP_CLICK fallback only if synchronous DOM click did not switch the pane
+  // 2. Hardware-trusted CDP_CLICK fallback if synchronous DOM click did not switch the pane
   await fastFillClick(target);
   invalidateStage6Cache();
-  const ok = await fastWaitForMatch(
+  let ok = await fastWaitForMatch(
     () => {
       invalidateStage6Cache();
       return readyCheckFn() ? true : null;
@@ -4183,16 +4169,16 @@ async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 1
   if (!ok && rowTab && innerTab !== rowTab && isVisible(innerTab)) {
     await fastFillClick(innerTab);
     invalidateStage6Cache();
-    await fastWaitForMatch(
+    ok = await fastWaitForMatch(
       () => {
         invalidateStage6Cache();
         return readyCheckFn() ? true : null;
       },
-      90,
+      110,
       3
     );
   }
-  return true;
+  return Boolean(ok || readyCheckFn());
 }
 
 function getRightGatewayMinLeftX() {
@@ -4247,11 +4233,8 @@ function findRightGatewayCard(matchTextFn, rejectTextFn = null, keywordHint = ''
 
   for (const el of document.querySelectorAll('span, div, label, p, strong, li')) {
     const raw = el.textContent;
-    if (!raw || raw.length > 720) continue;
+    if (!raw) continue;
     if (hintLow && !raw.toLowerCase().includes(hintLow)) continue;
-    const fast = normalize(raw);
-    if (!fast || fast.length > 480 || fast.includes('pay & book') || fast === 'back') continue;
-    if (fast.includes('journey summary') || fast.includes('fare summary')) continue;
 
     if (!isVisible(el)) continue;
     if (el.closest('header, app-header, nav, .h_container')) continue;
@@ -4419,13 +4402,10 @@ async function clickGatewayCardDomHierarchy(cardInfo, findFn, isSameTextFn, reje
   }
   scrollIntoViewIfNeeded(cardEl, 16);
 
-  // Order from innerEl -> directParent -> cardEl -> logo, checking selection immediately after each click so an expanded card is never double-toggled
+  // Order from innerEl -> directParent -> cardEl -> primeRadioBox -> logo, checking real Angular selection after each
   const targets = [];
   const primeRadioBox = cardEl.querySelector('.ui-radiobutton-box, .p-radiobutton-box, [role="radio"]');
-  if (primeRadioBox && isVisible(primeRadioBox) && isSafeFromForeignLabel(primeRadioBox, cardEl)) {
-    targets.push(primeRadioBox);
-  }
-  for (const cand of [innerEl, directParent, cardEl, cardEl.querySelector('img')]) {
+  for (const cand of [innerEl, directParent, cardEl, primeRadioBox, cardEl.querySelector('img')]) {
     if (
       cand &&
       isVisible(cand) &&
@@ -4437,14 +4417,8 @@ async function clickGatewayCardDomHierarchy(cardInfo, findFn, isSameTextFn, reje
     }
   }
 
-  const ownRadio = Array.from(cardEl.querySelectorAll('input[type="radio"]')).find((r) => cardEl.contains(r));
-
   for (const t of targets) {
     dispatchDirectDomOptionClick(t);
-    if (ownRadio && !ownRadio.checked) {
-      ownRadio.click();
-      ownRadio.dispatchEvent(new Event('change', { bubbles: true }));
-    }
     invalidateStage6Cache();
 
     // Immediate 0ms synchronous check + 0.01ms microtask check (Angular NgZone AppRef.tick())
@@ -4463,7 +4437,7 @@ async function clickGatewayCardDomHierarchy(cardInfo, findFn, isSameTextFn, reje
       const live = findFn();
       return live && isGatewayCardSelected(live, isSameTextFn, rejectTextFn) ? true : null;
     },
-    12,
+    14,
     2
   );
   return Boolean(matchedAfterPaint);
@@ -4499,7 +4473,7 @@ async function clickGatewayCardCleanly(cardInfo, attempt) {
   const cy = Math.round(rect.top + rect.height * 0.5);
   const hitEl = document.elementFromPoint(cx, cy);
   const target = hitEl && cardEl.contains(hitEl) && isSafeFromForeignLabel(hitEl, cardEl) ? hitEl : cardEl;
-  await humanClick(target, { scrollMode: 'none', holdMin: 1, holdMax: 4, customPoint: { x: cx, y: cy }, skipApproachMove: true });
+  await humanClick(target, { scrollMode: 'none', holdMin: 0, holdMax: 2, customPoint: { x: cx, y: cy }, skipApproachMove: true });
   invalidateStage6Cache();
 }
 
@@ -4521,20 +4495,30 @@ async function selectGatewayCardWithVerify(
         }, initialWaitMs, 3)
       : null);
   if (!card) return false;
-  if (!forceClick && isGatewayCardSelected(card, isSameTextFn, rejectTextFn)) return true;
-
-  // 1. Sub-millisecond synchronous DOM click + strict multi-signal verification FIRST (< 0.5ms on Angular payment cards!)
-  if (!forceClick) {
-    const domOk = await clickGatewayCardDomHierarchy(card, findFn, isSameTextFn, rejectTextFn);
-    if (domOk) return true;
+  if (!forceClick && isGatewayCardSelected(card, isSameTextFn, rejectTextFn) && Boolean(findPayAndBookBtn())) {
+    return true;
   }
 
-  // 2. Automatic hardware-trusted CDP_CLICK fallback if synchronous DOM click didn't activate or on retry (forceClick)
+  // 1. Sub-millisecond synchronous DOM click FIRST (< 1ms), requiring BOTH card selection AND Pay & Book enabled!
+  if (!forceClick) {
+    const domOk = await clickGatewayCardDomHierarchy(card, findFn, isSameTextFn, rejectTextFn);
+    if (domOk) {
+      const payEnabled = findPayAndBookBtn() || (await fastWaitForMatch(findPayAndBookBtn, 20, 2));
+      if (payEnabled) return true;
+    }
+  }
+
+  // 2. Automatic hardware-trusted CDP_CLICK (~5-8ms) whenever synchronous DOM click didn't enable Pay & Book or on retry
   for (let attempt = 0; attempt < 3; attempt++) {
     invalidateStage6Cache();
     card = findFn();
     if (!card) return false;
-    if (!forceClick && attempt > 0 && isGatewayCardSelected(card, isSameTextFn, rejectTextFn)) {
+    if (
+      !forceClick &&
+      attempt > 0 &&
+      isGatewayCardSelected(card, isSameTextFn, rejectTextFn) &&
+      Boolean(findPayAndBookBtn())
+    ) {
       return true;
     }
     await clickGatewayCardCleanly(card, attempt);
@@ -4542,8 +4526,15 @@ async function selectGatewayCardWithVerify(
       invalidateStage6Cache();
       const updated = findFn();
       return updated && isGatewayCardSelected(updated, isSameTextFn, rejectTextFn) ? true : null;
-    }, 90, 3);
+    }, 110, 3);
     if (confirmed) return true;
+  }
+
+  // 3. Final DOM hierarchy fallback if debugger was detached/canceled
+  card = findFn();
+  if (card && !isGatewayCardSelected(card, isSameTextFn, rejectTextFn)) {
+    const domFallbackOk = await clickGatewayCardDomHierarchy(card, findFn, isSameTextFn, rejectTextFn);
+    if (domFallbackOk) return true;
   }
 
   invalidateStage6Cache();
@@ -4556,16 +4547,14 @@ function hasAnyRightGatewayCardVisible() {
   const minLeftX = getRightGatewayMinLeftX();
   const maxCardWidth = Math.max(1150, Math.round((window.innerWidth || 1280) * 0.68));
   for (const el of document.querySelectorAll('div, li, label')) {
-    const raw = el.textContent;
-    if (!raw || raw.length > 650) continue;
-    const fast = normalize(raw);
-    if (!fast || fast.length > 440 || fast.includes('pay & book') || fast === 'back') continue;
-    if (fast.includes('journey summary') || fast.includes('fare summary')) continue;
     if (!isVisible(el) || el.closest('header, app-header, nav, .h_container')) continue;
     const r = el.getBoundingClientRect();
     if (r.top < minTopY || r.left < minLeftX) continue;
     if (r.width < 110 || r.width > maxCardWidth || r.height < 34 || r.height > 260) continue;
     if (parseFloat(window.getComputedStyle(el).borderTopWidth) < 0.5) continue;
+    const txt = getCleanText(el);
+    if (!txt || txt.length > 440 || txt.includes('pay & book') || txt === 'back') continue;
+    if (txt.includes('journey summary') || txt.includes('fare summary')) continue;
     return true;
   }
   return false;
@@ -5181,12 +5170,14 @@ function findPayAndBookBtn() {
     'button, input[type="submit"], input[type="button"], a, div[role="button"], span[role="button"], .btn'
   )) {
     const raw = el.value || el.textContent || '';
-    if (!raw || raw.length > 48) continue;
-    const fast = normalize(raw);
-    if (!fast.includes('pay & book') || fast.includes('back') || /\bcancel\b/i.test(fast)) continue;
+    if (!raw || !/pay\s*&\s*book/i.test(raw)) continue;
     if (!isVisible(el) || isActionControlDisabledOrBusy(el)) continue;
     const txt = normalize(el.value || getCleanText(el));
-    if ((txt === 'pay & book' || (txt.includes('pay & book') && txt.length < 30)) && !txt.includes('back')) {
+    if (
+      (txt === 'pay & book' || (txt.includes('pay & book') && txt.length < 30)) &&
+      !txt.includes('back') &&
+      !/\bcancel\b/i.test(txt)
+    ) {
       candidates.push(el);
     }
   }
@@ -5201,21 +5192,19 @@ function findPayAndBookBtn() {
 }
 
 async function clickPayAndBookWithBadge(badgeText, verifySelectedFn = null) {
-  // Flush Angular NgZone microtask queue (0.01ms) instead of sleeping 28ms, then re-verify gateway selection!
   await Promise.resolve();
   invalidateStage6Cache();
   if (typeof verifySelectedFn === 'function' && !verifySelectedFn()) {
     return false;
   }
 
-  const payBtn = findPayAndBookBtn() || (await fastWaitForMatch(findPayAndBookBtn, 160, 2));
+  const payBtn = findPayAndBookBtn() || (await fastWaitForMatch(findPayAndBookBtn, 450, 3));
   if (payBtn) {
     if (typeof verifySelectedFn === 'function') {
       invalidateStage6Cache();
       if (!verifySelectedFn()) return false;
     }
 
-    const useSyncFirstClick = payBookRetries === 0;
     completedSteps.add('payment-triggered');
     stageSubmitSawActivity = false;
     lastPayBookClickTime = Date.now();
@@ -5225,17 +5214,12 @@ async function clickPayAndBookWithBadge(badgeText, verifySelectedFn = null) {
     state.paymentStarted = true;
     chrome.storage.local.set({ paymentStarted: true });
     updateBadge(badgeText, '#1a73e8');
-    scrollIntoViewIfNeeded(payBtn, 12);
-
-    if (useSyncFirstClick) {
-      dispatchDirectDomOptionClick(payBtn);
-    } else {
-      await fastFillClick(payBtn);
-    }
+    // 0ms-hold hardware-trusted CDP click (~4-6ms via pre-warmed debugger, with instant DOM fallback if detached)
+    await humanClick(payBtn, { scrollMode: 'ifNeeded', holdMin: 0, holdMax: 0, skipApproachMove: true });
     beep(1, 920);
     return true;
   }
-  updateBadge('Pay & Book not found - Click manually', '#e37400');
+  updateBadge('Waiting for Pay & Book button...', '#e37400');
   return false;
 }
 
@@ -5876,7 +5860,7 @@ async function runEngine() {
       const findReviewContinueBtn = () => {
         for (const el of reviewScope.querySelectorAll('button, input[type="submit"]')) {
           const raw = el.value || el.textContent || '';
-          if (!raw || raw.length > 32 || normalize(raw) !== 'continue') continue;
+          if (!raw || !/\bcontinue\b/i.test(raw)) continue;
           if (!isVisible(el) || isActionControlDisabledOrBusy(el)) continue;
           if (el.closest('app-psgn-input, app-passenger-input')) continue;
           if (normalize(el.value || getCleanText(el)) === 'continue') return el;
@@ -5970,11 +5954,23 @@ async function runEngine() {
             (mpsPhonePeCheck && isGatewayCardSelected(mpsPhonePeCheck, isPhonePeMpsText, phonePeReject)) ||
             (mpsPayuCheck && isGatewayCardSelected(mpsPayuCheck, isPayuMpsText, payuReject)) ||
             (bhimCheck && isGatewayCardSelected(bhimCheck, isPaytmUpiBhimText, paytmReject)) ||
-            (ipayCheck && isGatewayCardSelected(ipayCheck, isIpayNewText, (t) => t.includes('credit card/debit card/upi')));
+            (ipayCheck &&
+              isGatewayCardSelected(
+                ipayCheck,
+                isIpayNewText,
+                (t) => !t.includes('irctc ipay new') && t.includes('credit card/debit card/upi')
+              ));
           if (!anyQrSelected) return;
         } else if (effectiveMethod === 'CREDIT_CARD') {
           const check = findIpayNewCard();
-          if (!check || !isGatewayCardSelected(check, isIpayNewText, (t) => t.includes('credit card/debit card/upi'))) {
+          if (
+            !check ||
+            !isGatewayCardSelected(
+              check,
+              isIpayNewText,
+              (t) => !t.includes('irctc ipay new') && t.includes('credit card/debit card/upi')
+            )
+          ) {
             return;
           }
         } else if (effectiveMethod === 'NETBANKING') {
@@ -6202,7 +6198,7 @@ async function runEngine() {
         return;
       }
 
-      // FLOW D: QR-SCAN (5-Tier Sub-Millisecond Fallback Cascade)
+      // FLOW D: QR-SCAN (5-Tier Fast & Hydration-Safe Cascade)
       // Priority 1: Multiple Payment Service -> Paytm (directly opens QR page)
       // Priority 2: Multiple Payment Service -> PhonePe (directly opens QR code)
       // Priority 3: Multiple Payment Service -> PayU (auto-clicks "Pay through UPI QR Code")
@@ -6215,6 +6211,7 @@ async function runEngine() {
       const paytmReject = (t) => NON_PAYTM_GATEWAY_RE.test(t);
       const phonePeReject = (t) => NON_PHONEPE_GATEWAY_RE.test(t);
       const payuReject = (t) => NON_PAYU_GATEWAY_RE.test(t);
+      const ipayReject = (t) => !t.includes('irctc ipay new') && t.includes('credit card/debit card/upi');
       const isMpsLeftTab = (t) =>
         t.includes('multiple payment service') && !t.includes('irctc ipay') && !t.includes('bhim');
       const isBhimLeftTab = (t) =>
@@ -6229,17 +6226,18 @@ async function runEngine() {
 
       if (needMpsTier) {
         const isAnyMpsQrCardVisible = () => Boolean(findPaytmCard() || findPhonePeCard() || findPayuCard());
-        const alreadyOnMpsCards = isAnyMpsQrCardVisible();
-        const hasMpsTab = alreadyOnMpsCards || Boolean(findLeftPaymentTab(isMpsLeftTab));
+        let mpsPaneReady = isAnyMpsQrCardVisible();
+        const hasMpsTab = mpsPaneReady || Boolean(findLeftPaymentTab(isMpsLeftTab));
 
         if (!hasMpsTab) {
+          if (Date.now() - paymentPageEnteredAt < 1200) return;
           completedSteps.add('qr-mps-paytm-absent');
           completedSteps.add('qr-mps-phonepe-absent');
           completedSteps.add('qr-mps-payu-absent');
         } else {
-          if (!alreadyOnMpsCards && !completedSteps.has('mps-category-selected')) {
+          if (!mpsPaneReady) {
             const sigBeforeMps = getRightGatewayPaneSignature();
-            await clickLeftPaymentTab(
+            mpsPaneReady = await clickLeftPaymentTab(
               isMpsLeftTab,
               () =>
                 isAnyMpsQrCardVisible() ||
@@ -6247,18 +6245,17 @@ async function runEngine() {
                   !findPaytmUpiBhimCard() &&
                   getRightGatewayPaneSignature() !== sigBeforeMps &&
                   hasAnyRightGatewayCardVisible()),
-              90
+              180
             );
+            if (!mpsPaneReady && Date.now() - paymentPageEnteredAt < 1500) {
+              return;
+            }
             completedSteps.add('mps-category-selected');
           }
 
-          // Only micro-poll once if right-hand MPS cards are still mounting; otherwise switch across tiers in 0ms!
-          const paneReadyNow = hasAnyRightGatewayCardVisible();
-
           // Tier 1: Multiple Payment Service -> Paytm
           if (!completedSteps.has('qr-mps-paytm-absent')) {
-            const mpsPaytmCard =
-              findPaytmCard() || (!paneReadyNow ? await fastWaitForMatch(findPaytmCard, 18, 2) : null);
+            const mpsPaytmCard = findPaytmCard() || (await fastWaitForMatch(findPaytmCard, 28, 3));
             if (mpsPaytmCard) {
               updateBadge('Selecting Paytm...', '#137333');
               const paytmSelected = await selectGatewayCardWithVerify(
@@ -6267,7 +6264,7 @@ async function runEngine() {
                 paytmReject,
                 forceCardClick,
                 false,
-                0
+                25
               );
               const verifyPaytmStillSelected = () => {
                 const c = findPaytmCard();
@@ -6283,6 +6280,7 @@ async function runEngine() {
                   return;
                 }
                 completedSteps.delete('qr-trying-mps-paytm');
+                if (Date.now() - paymentPageEnteredAt < 2200) return;
               }
             }
             completedSteps.add('qr-mps-paytm-absent');
@@ -6290,8 +6288,7 @@ async function runEngine() {
 
           // Tier 2: Multiple Payment Service -> PhonePe
           if (!completedSteps.has('qr-mps-phonepe-absent')) {
-            const mpsPhonePeCard =
-              findPhonePeCard() || (!hasAnyRightGatewayCardVisible() ? await fastWaitForMatch(findPhonePeCard, 16, 2) : null);
+            const mpsPhonePeCard = findPhonePeCard() || (await fastWaitForMatch(findPhonePeCard, 24, 3));
             if (mpsPhonePeCard) {
               updateBadge('Selecting PhonePe...', '#137333');
               const phonePeSelected = await selectGatewayCardWithVerify(
@@ -6300,7 +6297,7 @@ async function runEngine() {
                 phonePeReject,
                 forceCardClick,
                 false,
-                0
+                25
               );
               const verifyPhonePeStillSelected = () => {
                 const c = findPhonePeCard();
@@ -6316,6 +6313,7 @@ async function runEngine() {
                   return;
                 }
                 completedSteps.delete('qr-trying-mps-phonepe');
+                if (Date.now() - paymentPageEnteredAt < 2200) return;
               }
             }
             completedSteps.add('qr-mps-phonepe-absent');
@@ -6323,8 +6321,7 @@ async function runEngine() {
 
           // Tier 3: Multiple Payment Service -> PayU
           if (!completedSteps.has('qr-mps-payu-absent')) {
-            const mpsPayuCard =
-              findPayuCard() || (!hasAnyRightGatewayCardVisible() ? await fastWaitForMatch(findPayuCard, 16, 2) : null);
+            const mpsPayuCard = findPayuCard() || (await fastWaitForMatch(findPayuCard, 24, 3));
             if (mpsPayuCard) {
               updateBadge('Selecting PayU...', '#137333');
               const payuSelected = await selectGatewayCardWithVerify(
@@ -6333,7 +6330,7 @@ async function runEngine() {
                 payuReject,
                 forceCardClick,
                 false,
-                0
+                25
               );
               const verifyPayuStillSelected = () => {
                 const c = findPayuCard();
@@ -6349,6 +6346,7 @@ async function runEngine() {
                   return;
                 }
                 completedSteps.delete('qr-trying-mps-payu');
+                if (Date.now() - paymentPageEnteredAt < 2200) return;
               }
             }
             completedSteps.add('qr-mps-payu-absent');
@@ -6358,19 +6356,17 @@ async function runEngine() {
 
       // --- TIER 4: BHIM/ UPI/ USSD -> Paytm UPI ---
       if (!completedSteps.has('qr-bhim-paytm-absent')) {
-        const alreadyOnBhimPaytm = Boolean(findPaytmUpiBhimCard());
-        const hasBhimTab = alreadyOnBhimPaytm || Boolean(findLeftPaymentTab(isBhimLeftTab));
+        let bhimReady = Boolean(findPaytmUpiBhimCard());
+        const hasBhimTab = bhimReady || Boolean(findLeftPaymentTab(isBhimLeftTab));
         if (!hasBhimTab) {
           completedSteps.add('qr-bhim-paytm-absent');
         } else {
-          if (!alreadyOnBhimPaytm && !completedSteps.has('qr-bhim-tab-selected')) {
-            await clickLeftPaymentTab(isBhimLeftTab, findPaytmUpiBhimCard, 90);
+          if (!bhimReady) {
+            bhimReady = await clickLeftPaymentTab(isBhimLeftTab, findPaytmUpiBhimCard, 150);
             completedSteps.add('qr-bhim-tab-selected');
           }
 
-          const bhimPaytmCard =
-            findPaytmUpiBhimCard() ||
-            (!hasAnyRightGatewayCardVisible() ? await fastWaitForMatch(findPaytmUpiBhimCard, 20, 2) : null);
+          const bhimPaytmCard = findPaytmUpiBhimCard() || (await fastWaitForMatch(findPaytmUpiBhimCard, 35, 3));
           if (bhimPaytmCard) {
             updateBadge('Selecting Paytm UPI...', '#137333');
             const bhimSelected = await selectGatewayCardWithVerify(
@@ -6379,7 +6375,7 @@ async function runEngine() {
               paytmReject,
               forceCardClick,
               false,
-              0
+              30
             );
             const verifyBhimPaytmStillSelected = () => {
               const c = findPaytmUpiBhimCard();
@@ -6395,6 +6391,7 @@ async function runEngine() {
                 return;
               }
               completedSteps.delete('qr-trying-bhim-paytm');
+              if (Date.now() - paymentPageEnteredAt < 2200) return;
             }
           }
           completedSteps.add('qr-bhim-paytm-absent');
@@ -6403,20 +6400,17 @@ async function runEngine() {
 
       // --- TIER 5: IRCTC iPay -> IRCTC iPay New ---
       if (!completedSteps.has('qr-ipay-absent')) {
-        const alreadyOnIpayCard = Boolean(findIpayNewCard());
-        const hasIpayTab = alreadyOnIpayCard || Boolean(findLeftPaymentTab(isIpayLeftTab));
+        let ipayReady = Boolean(findIpayNewCard());
+        const hasIpayTab = ipayReady || Boolean(findLeftPaymentTab(isIpayLeftTab));
         if (!hasIpayTab) {
           completedSteps.add('qr-ipay-absent');
         } else {
-          if (!alreadyOnIpayCard && !completedSteps.has('qr-ipay-tab-selected')) {
-            await clickLeftPaymentTab(isIpayLeftTab, findIpayNewCard, 90);
+          if (!ipayReady) {
+            ipayReady = await clickLeftPaymentTab(isIpayLeftTab, findIpayNewCard, 150);
             completedSteps.add('qr-ipay-tab-selected');
           }
 
-          const ipayReject = (t) => !t.includes('irctc ipay new') && t.includes('credit card/debit card/upi');
-          const ipayCard =
-            findIpayNewCard() ||
-            (!hasAnyRightGatewayCardVisible() ? await fastWaitForMatch(findIpayNewCard, 20, 2) : null);
+          const ipayCard = findIpayNewCard() || (await fastWaitForMatch(findIpayNewCard, 35, 3));
           if (ipayCard) {
             updateBadge('Selecting IRCTC iPay New (QR)...', '#137333');
             const ipaySelected = await selectGatewayCardWithVerify(
@@ -6425,7 +6419,7 @@ async function runEngine() {
               ipayReject,
               forceCardClick,
               false,
-              0
+              30
             );
             const verifyIpayStillSelected = () => {
               const c = findIpayNewCard();
@@ -6437,10 +6431,26 @@ async function runEngine() {
                 return;
               }
               completedSteps.delete('qr-trying-ipay');
+              if (Date.now() - paymentPageEnteredAt < 2200) return;
             }
           }
           completedSteps.add('qr-ipay-absent');
         }
+      }
+
+      // Hydration recovery: if /bkgPaymentOptions is still under 1.8s old, clear transient absent flags and re-sweep cleanly
+      if (Date.now() - paymentPageEnteredAt < 1800) {
+        [
+          'mps-category-selected',
+          'qr-mps-paytm-absent',
+          'qr-mps-phonepe-absent',
+          'qr-mps-payu-absent',
+          'qr-bhim-tab-selected',
+          'qr-bhim-paytm-absent',
+          'qr-ipay-tab-selected',
+          'qr-ipay-absent'
+        ].forEach((k) => completedSteps.delete(k));
+        return;
       }
 
       const healedQr = await trySystem2VisionSelfHeal({
