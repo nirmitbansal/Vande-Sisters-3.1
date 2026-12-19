@@ -2,7 +2,9 @@ name: Vande Sisters Rail Watchdog
 
 on:
   schedule:
-    - cron: '*/15 * * * *' # Change to '*/30 * * * *' if your GitHub repo is Private
+    # Off-peak UTC slots (:38, :53, :08, :23 IST) — fires 7 min before 07:00/07:30/09:00/09:30/10:00/10:30 IST & avoids :00/:30 GitHub cron delays
+    # (If your GitHub repo is Private, you can use '23,53 * * * *' which still hits :53 & :23 IST right before every :00 & :30 IST slot!)
+    - cron: '8,23,38,53 * * * *'
   workflow_dispatch:
     inputs:
       send_test_email:
@@ -23,6 +25,7 @@ concurrency:
 jobs:
   check-trips:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

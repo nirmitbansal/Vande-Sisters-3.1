@@ -726,6 +726,60 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
       color: #fff;
       border-color: #174ea6;
     }
+    .train-class-picker {
+      margin-top: 6px;
+      padding: 9px 10px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, rgba(30, 58, 138, 0.55) 0%, rgba(124, 45, 18, 0.45) 100%);
+      border: 1px solid rgba(251, 146, 60, 0.65);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .train-class-picker.hidden {
+      display: none !important;
+    }
+    .train-class-picker-head {
+      font-size: 11.4px;
+      font-weight: 800;
+      color: #ffedd5;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .train-class-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .train-class-chip {
+      height: 25px;
+      padding: 0 9px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 800;
+      background: rgba(15, 23, 42, 0.86);
+      color: #e2e8f0;
+      border: 1px solid rgba(147, 197, 253, 0.45);
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .train-class-chip:hover {
+      background: rgba(249, 115, 22, 0.35);
+      color: #ffffff;
+      border-color: rgba(253, 186, 116, 0.85);
+    }
+    .train-class-chip.active {
+      background: linear-gradient(135deg, #f97316 0%, #ea580c 100%);
+      color: #ffffff;
+      border-color: #fdba74;
+    }
+    .train-class-note {
+      font-size: 10.4px;
+      color: #cbd5e1;
+    }
   `;
   document.head.appendChild(style);
 })();
@@ -1041,6 +1095,7 @@ let micListening = false;
 let lastFromCodes = [];
 let lastToCodes = [];
 let sessionRequestedClass = '';
+let pendingClassConfirmation = false;
 let sessionRequestedQuota = '';
 let activeAnalysisSeq = 0;
 
@@ -1271,6 +1326,7 @@ function saveChatSession() {
       lastFromCodes,
       lastToCodes,
       sessionRequestedClass,
+      pendingClassConfirmation,
       sessionRequestedQuota
     };
     sessionStorage.setItem(CHAT_SESSION_STORAGE, JSON.stringify(payload));
@@ -3693,15 +3749,190 @@ async function executeAgentTool(toolName, args, onStatus) {
   }
 }
 
+const CLASS_DISPLAY_LABELS = {
+  SL: 'SL · Sleeper',
+  '2S': '2S · 2nd Sitting',
+  '3E': '3E · AC 3 Econ',
+  '3A': '3A · AC 3 Tier',
+  '2A': '2A · AC 2 Tier',
+  '1A': '1A · First AC',
+  CC: 'CC · Chair Car',
+  EC: 'EC · Exec Chair'
+};
+
+function getSelectableClassesForTrain(trainOrNo, quotaOverride = '') {
+  let trObj = null;
+  if (trainOrNo && typeof trainOrNo === 'object' && !Array.isArray(trainOrNo)) {
+    trObj = trainOrNo;
+  } else if (typeof trainOrNo === 'string' && trainOrNo.trim()) {
+    trObj = knownTrainsByNumber.get(trainOrNo.trim()) || { trainNumber: trainOrNo.trim() };
+  }
+
+  const rawArr = Array.isArray(trainOrNo)
+    ? trainOrNo
+    : Array.isArray(trObj && trObj.classes)
+    ? trObj.classes
+    : [];
+  const cleanKnown = rawArr
+    .map((c) => String(c || '').trim().toUpperCase())
+    .filter((c, i, arr) => VALID_CLASSES.has(c) && arr.indexOf(c) === i);
+
+  const CANON_ORDER = ['SL', '2S', '3E', '3A', '2A', '1A', 'CC', 'EC'];
+  let base = [];
+  if (cleanKnown.length > 0) {
+    base = CANON_ORDER.filter((c) => cleanKnown.includes(c));
+    for (const c of cleanKnown) {
+      if (!base.includes(c)) base.push(c);
+    }
+  } else {
+    const tName = String((trObj && trObj.trainName) || '').toLowerCase();
+    const durMins = Number((trObj && trObj.durationMins) || 0);
+    if (/\b(vande\s*bharat|shatabdi|gatimaan|tejas\s*exp)\b/i.test(tName) && !/\brajdhani\b/i.test(tName)) {
+      base = ['CC', 'EC'];
+    } else if (/\b(jan\s*shatabdi)\b/i.test(tName)) {
+      base = ['CC', '2S'];
+    } else if (/\b(rajdhani|aug(?:ust)?\s*kranti)\b/i.test(tName)) {
+      base = ['3A', '2A', '1A'];
+    } else if (/\b(garib\s*rath)\b/i.test(tName)) {
+      base = ['3A', 'CC'];
+    } else if (/\b(humsafar)\b/i.test(tName)) {
+      base = ['3A', 'SL'];
+    } else if (
+      durMins > 0 &&
+      durMins <= 390 &&
+      /\b(intercity|deccan|flying\s*ranee|pragati|sinhagad|indrayani|taj|gomti|double\s*decker)\b/i.test(tName)
+    ) {
+      base = ['CC', '2S'];
+    } else {
+      base = ['SL', '3E', '3A', '2A', '1A'];
+    }
+  }
+
+  const currentForm = typeof readFormAsPlan === 'function' ? readFormAsPlan() : {};
+  const activeQuota = String(quotaOverride || currentForm.quota || 'GENERAL').toUpperCase();
+  const excludedForTatkal = [];
+  let filtered = base;
+
+  if (activeQuota.includes('TATKAL')) {
+    filtered = base.filter((c) => {
+      if (TATKAL_EXCLUDED_CLASSES.has(c)) {
+        excludedForTatkal.push(c);
+        return false;
+      }
+      return true;
+    });
+    if (filtered.length === 0) {
+      filtered = ['3A', '2A', 'CC', 'SL'];
+    }
+  }
+
+  return {
+    classes: filtered,
+    excludedForTatkal,
+    hasExactTrainClasses: cleanKnown.length > 0
+  };
+}
+
+function lockExplicitTravelClass(chosenClass, options = {}) {
+  const { silentToast = false, trainLabel = '' } = options;
+  const upper = String(chosenClass || '').trim().toUpperCase();
+  if (!VALID_CLASSES.has(upper)) return false;
+
+  sessionRequestedClass = upper;
+  pendingClassConfirmation = false;
+
+  const current = readFormAsPlan();
+  fillFormFromPlan({ ...current, travelClass: upper });
+  queueDraftSave();
+  saveChatSession();
+
+  if (window.VandeWatchdogUI && typeof window.VandeWatchdogUI.renderDualDateCard === 'function') {
+    window.VandeWatchdogUI.renderDualDateCard();
+  }
+
+  if (!silentToast && typeof showToast === 'function') {
+    const label = CLASS_DISPLAY_LABELS[upper] || upper;
+    showToast(
+      trainLabel ? `Class set to ${label} for ${trainLabel}!` : `Travel Class set to ${label}!`
+    );
+  }
+  return true;
+}
+
+window.VandeClassState = {
+  CLASS_DISPLAY_LABELS,
+  hasExplicitClass: () => Boolean(sessionRequestedClass && VALID_CLASSES.has(sessionRequestedClass)),
+  needsClassConfirmation: () => Boolean(pendingClassConfirmation && !sessionRequestedClass),
+  getExplicitClass: () => sessionRequestedClass,
+  getSelectableClassesForTrain,
+  setExplicitClass: lockExplicitTravelClass,
+  markClassPending: () => {
+    if (!sessionRequestedClass) pendingClassConfirmation = true;
+  }
+};
+
+function renderInlineClassPicker(hostEl, opts) {
+  if (!hostEl) return;
+  const {
+    trainMeta,
+    promptHtmlText,
+    activeQuota,
+    onPickClass
+  } = opts || {};
+
+  const { classes, excludedForTatkal } = getSelectableClassesForTrain(trainMeta, activeQuota);
+  hostEl.replaceChildren();
+  hostEl.classList.remove('hidden');
+
+  const head = document.createElement('div');
+  head.className = 'train-class-picker-head';
+  head.textContent = promptHtmlText || '🎯 Which travel class do you want?';
+  hostEl.appendChild(head);
+
+  const chipsWrap = document.createElement('div');
+  chipsWrap.className = 'train-class-chips';
+
+  for (const cls of classes) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `train-class-chip ${sessionRequestedClass === cls ? 'active' : ''}`.trim();
+    btn.textContent = CLASS_DISPLAY_LABELS[cls] || cls;
+    btn.addEventListener('click', () => {
+      chipsWrap.querySelectorAll('.train-class-chip').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      if (typeof onPickClass === 'function') {
+        onPickClass(cls, head);
+      }
+    });
+    chipsWrap.appendChild(btn);
+  }
+  hostEl.appendChild(chipsWrap);
+
+  const isTatkal = String(activeQuota || readFormAsPlan().quota || '').toUpperCase().includes('TATKAL');
+  if (isTatkal || excludedForTatkal.length > 0) {
+    const note = document.createElement('div');
+    note.className = 'train-class-note';
+    const exclBit =
+      excludedForTatkal.length > 0 ? ` (${excludedForTatkal.join('/')} not offered in Tatkal)` : '';
+    note.textContent = `⚡ Tatkal opens 10:00 AM IST for AC (2A/3A/3E/CC) · 11:00 AM IST for Non-AC (SL/2S)${exclBit}`;
+    hostEl.appendChild(note);
+  }
+}
+
 function loadLegIntoForm(leg, preferredClass) {
   const current = readFormAsPlan();
-  let nextClass =
+  const explicitKnown =
     (preferredClass && VALID_CLASSES.has(preferredClass) && preferredClass) ||
     (sessionRequestedClass && VALID_CLASSES.has(sessionRequestedClass) && sessionRequestedClass) ||
-    current.travelClass;
-  if (leg.classes && leg.classes.length > 0 && !leg.classes.includes(nextClass)) {
+    '';
+
+  let nextClass = explicitKnown || current.travelClass;
+  if (explicitKnown && leg.classes && leg.classes.length > 0 && !leg.classes.includes(nextClass)) {
     const prefOrder = ['3A', '3E', '2A', 'CC', 'SL', '1A', 'EC', '2S'];
     nextClass = prefOrder.find((c) => leg.classes.includes(c)) || leg.classes[0];
+  }
+  if (!explicitKnown) {
+    pendingClassConfirmation = true;
   }
 
   const nextPlan = {
@@ -3727,6 +3958,7 @@ function loadLegIntoForm(leg, preferredClass) {
       silentAutoModeToast: false
     });
   }
+  return Boolean(explicitKnown);
 }
 
 // --- Deterministic Per-Train Tatkal / ARP / Departure Readiness Engine ---
@@ -3906,6 +4138,45 @@ function scoreAndPickBestTrain(trains, userText, isoDate, activeQuota, requested
     bestWin: scored[0] ? scored[0].win : null,
     runnerUp: scored[1] ? scored[1].train : null
   };
+}
+
+function userExplicitlyMentionedClassInText(rawPromptText, activeLocalIntent) {
+  if (activeLocalIntent && activeLocalIntent.explicitClass) return true;
+  const txt = String(rawPromptText || '');
+  if (/\b(non[\s-]*ac|sleeper|sl|3a|3ac|3e|2a|2ac|1a|1ac|cc|ec|2s|chair\s*car|first\s*ac|second\s*ac|third\s*ac)\b/i.test(txt)) {
+    return true;
+  }
+  if (/\bac\b/i.test(txt)) return true;
+  return false;
+}
+
+function hasExplicitProfilePreferredClassForTurn(updatesObj, activeLocalIntent) {
+  const candidatePsgns = [
+    ...(Array.isArray(updatesObj && updatesObj.passengers) ? updatesObj.passengers : []),
+    ...(Array.isArray(activeLocalIntent && activeLocalIntent.passengers) ? activeLocalIntent.passengers : [])
+  ];
+  const matched = getMatchedProfilesForPassengers(candidatePsgns);
+  return matched.some((p) => Boolean(p && p.preferredClass));
+}
+
+function injectMissingClassPromptIntoAdvisor(advisorObj, latestPlan) {
+  if (!latestPlan || !latestPlan.trainNumber || sessionRequestedClass) return advisorObj;
+  pendingClassConfirmation = true;
+  const { classes } = getSelectableClassesForTrain(latestPlan.trainNumber, latestPlan.quota);
+  const classChips = classes.slice(0, 4).map((c) => `Set class to ${c}`);
+  const base = advisorObj && typeof advisorObj === 'object' ? { ...advisorObj } : {};
+  const existingQ = String(base.clarifyingQuestion || '').trim();
+  if (!existingQ || !/\bclass\b/i.test(existingQ)) {
+    base.clarifyingQuestion = `Which travel class do you want for Train #${latestPlan.trainNumber} (${classes.join(' / ')})?`;
+  }
+  const existingReplies = Array.isArray(base.suggestedReplies) ? base.suggestedReplies : [];
+  const mergedReplies = [...classChips];
+  for (const r of existingReplies) {
+    if (mergedReplies.length >= 4) break;
+    if (!mergedReplies.includes(r)) mergedReplies.push(r);
+  }
+  base.suggestedReplies = mergedReplies.slice(0, 4);
+  return base;
 }
 
 function buildProactiveAgentBriefing(userText, latestPlan, isoDate, explicitClass, trains, baseAdvisor, localIntent) {
@@ -4289,6 +4560,23 @@ function applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, listWrap, advi
       btn.className = 'ai-reply-chip';
       btn.textContent = label;
       btn.addEventListener('click', () => {
+        const directClsMatch = String(label || '').match(/^(?:set\s+class\s+to|choose\s+class|class)\s+(SL|3E|3A|2A|1A|CC|EC|2S)\b/i);
+        const curForm = typeof readFormAsPlan === 'function' ? readFormAsPlan() : {};
+        if (directClsMatch && curForm.trainNumber) {
+          const pickedCls = directClsMatch[1].toUpperCase();
+          lockExplicitTravelClass(pickedCls, {
+            silentToast: false,
+            trainLabel: `#${curForm.trainNumber}`
+          });
+          row.querySelectorAll('.ai-reply-chip').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          clarifyHost.replaceChildren();
+          const doneBox = document.createElement('div');
+          doneBox.className = 'ai-clarify-box';
+          doneBox.textContent = `✓ Travel Class set to ${CLASS_DISPLAY_LABELS[pickedCls] || pickedCls} for Train #${curForm.trainNumber}.`;
+          clarifyHost.appendChild(doneBox);
+          return;
+        }
         if (aiSendBtn.disabled) return;
         aiPromptInput.value = label;
         handleUserPrompt();
@@ -4302,6 +4590,7 @@ function applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, listWrap, advi
 // --- Chat Rendering: Tool Traces, Live Window Badges, Direct Trains & 1-Stop Cards ---
 function addChatBubble(role, text, trainPayload = null, options = {}) {
   const { persist = true, scroll = true } = options;
+  const restoringChatBubble = !scroll;
 
   if (role !== 'user') {
     removeThinkingBubble();
@@ -4512,69 +4801,25 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
         window.open(url, '_blank', 'noopener,noreferrer');
       });
 
-      const watchBtn = document.createElement('button');
-      watchBtn.type = 'button';
-      watchBtn.className = 'btn-saffron train-select-btn';
-      watchBtn.textContent = '🔔';
-      watchBtn.title = 'Arm Cloud Watchdog email alert for this train';
-      watchBtn.addEventListener('click', async () => {
-        if (!window.VandeWatchdogUI) {
-          showToast('Watchdog UI is still loading.', true);
-          return;
-        }
-        const current = readFormAsPlan();
-        const isoDate = trainPayload.isoDate || anyDateToIso(current.travelDate);
-        if (!isoDate) {
-          showToast('Pick a Journey Date on the right before arming Watchdog.', true);
-          return;
-        }
-        watchBtn.disabled = true;
-        try {
-          const trip = await window.VandeWatchdogUI.armSingleTrip({
-            trainNumber: tr.trainNumber,
-            trainName: tr.trainName,
-            fromStation: activeVariant.fromStation,
-            toStation: activeVariant.toStation,
-            boardingDate: isoDate,
-            depTime: activeVariant.depTime,
-            boardingDayNumber: activeVariant.boardingDayNumber || 1,
-            travelClass: requestedClass || sessionRequestedClass || current.travelClass
-          });
-          if (trip) {
-            showToast(`Cloud Watchdog armed for ${trip.trainNo} → ${trip.alertEmail}`);
-          }
-        } catch (err) {
-          showToast(err.message, true);
-        } finally {
-          watchBtn.disabled = false;
-        }
-      });
+      const classPickerHost = document.createElement('div');
+      classPickerHost.className = 'train-class-picker hidden';
 
-      const selectBtn = document.createElement('button');
-      selectBtn.type = 'button';
-      selectBtn.className = 'btn-blue train-select-btn train-select-primary';
-      selectBtn.textContent = 'Select';
-      selectBtn.addEventListener('click', () => {
-        listWrap.querySelectorAll('.train-card').forEach((c) => c.classList.remove('selected'));
+      const loadTrainRouteOntoForm = (explicitCls = '') => {
+        listWrap.querySelectorAll('.train-card').forEach((c) => {
+          c.classList.remove('selected');
+          const otherPicker = c.querySelector('.train-class-picker');
+          if (otherPicker && otherPicker !== classPickerHost) otherPicker.classList.add('hidden');
+        });
         card.classList.add('selected');
 
         const current = readFormAsPlan();
-        const preferred =
-          (requestedClass && VALID_CLASSES.has(requestedClass) && requestedClass) ||
-          (sessionRequestedClass && VALID_CLASSES.has(sessionRequestedClass) && sessionRequestedClass) ||
-          '';
-        let nextClass = preferred || current.travelClass;
-
-        if (tr.classes && tr.classes.length > 0 && (!preferred || !tr.classes.includes(nextClass))) {
-          if (preferred && tr.classes.includes(preferred)) {
-            nextClass = preferred;
-          } else if (!tr.classes.includes(nextClass) || !preferred) {
-            const prefOrder =
-              preferred === 'SL' || preferred === '2S'
-                ? ['SL', '2S', '3E', '3A', 'CC', '2A', '1A', 'EC']
-                : ['3A', '3E', '2A', 'CC', 'SL', '1A', 'EC', '2S'];
-            nextClass = prefOrder.find((c) => tr.classes.includes(c)) || tr.classes[0];
-          }
+        let nextClass = explicitCls || current.travelClass;
+        if (explicitCls && tr.classes && tr.classes.length > 0 && !tr.classes.includes(explicitCls)) {
+          const prefOrder =
+            explicitCls === 'SL' || explicitCls === '2S'
+              ? ['SL', '2S', '3E', '3A', 'CC', '2A', '1A', 'EC']
+              : ['3A', '3E', '2A', 'CC', 'SL', '1A', 'EC', '2S'];
+          nextClass = prefOrder.find((c) => tr.classes.includes(c)) || tr.classes[0];
         }
 
         const nextPlan = {
@@ -4600,6 +4845,138 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
             silentAutoModeToast: true
           });
         }
+        return { nextClass, autoModeInfo };
+      };
+
+      const executeCardWatchdogArm = async (chosenCls) => {
+        if (!window.VandeWatchdogUI) {
+          showToast('Watchdog UI is still loading.', true);
+          return;
+        }
+        const current = readFormAsPlan();
+        const isoDate = trainPayload.isoDate || anyDateToIso(current.travelDate);
+        if (!isoDate) {
+          showToast('Pick a Journey Date on the right before arming Watchdog.', true);
+          return;
+        }
+        watchBtn.disabled = true;
+        try {
+          const trip = await window.VandeWatchdogUI.armSingleTrip({
+            trainNumber: tr.trainNumber,
+            trainName: tr.trainName,
+            fromStation: activeVariant.fromStation,
+            toStation: activeVariant.toStation,
+            boardingDate: isoDate,
+            depTime: activeVariant.depTime,
+            boardingDayNumber: activeVariant.boardingDayNumber || 1,
+            travelClass: chosenCls
+          });
+          if (trip) {
+            showToast(`Cloud Watchdog armed for ${trip.trainNo} (${trip.travelClass} · ${trip.quota}) → ${trip.alertEmail}`);
+          }
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          watchBtn.disabled = false;
+        }
+      };
+
+      const openCardClassPrompt = (forWatchdog = false) => {
+        pendingClassConfirmation = true;
+        saveChatSession();
+        const curQuota = readFormAsPlan().quota;
+        renderInlineClassPicker(classPickerHost, {
+          trainMeta: tr,
+          activeQuota: curQuota,
+          promptHtmlText: forWatchdog
+            ? `🔔 Which class do you want to watch on #${tr.trainNumber}? (sets 10 AM AC vs 11 AM SL Tatkal alert)`
+            : `🎯 Which class do you want for #${tr.trainNumber} (${activeVariant.fromStation} → ${activeVariant.toStation})?`,
+          onPickClass: async (pickedCls, headEl) => {
+            lockExplicitTravelClass(pickedCls, { silentToast: true });
+            const { nextClass, autoModeInfo } = loadTrainRouteOntoForm(pickedCls);
+            if (nextClass !== pickedCls) {
+              lockExplicitTravelClass(nextClass, { silentToast: true });
+            }
+            selectBtn.textContent = `✓ ${nextClass}`;
+            refreshCardMeta();
+            headEl.textContent = `✓ Class locked: ${CLASS_DISPLAY_LABELS[nextClass] || nextClass} (tap another chip to switch)`;
+
+            if (forWatchdog) {
+              await executeCardWatchdogArm(nextClass);
+            } else {
+              const dayNote =
+                Number(activeVariant.boardingDayNumber || 1) > 1
+                  ? ` (Day-${activeVariant.boardingDayNumber} shift!)`
+                  : '';
+              const modeNote =
+                autoModeInfo && autoModeInfo.opensToday
+                  ? autoModeInfo.mode === 'ARP'
+                    ? ' · Mode → ARP (opens 8 AM today)'
+                    : ' · Mode → NORMAL (past 8 AM)'
+                  : '';
+              showToast(
+                `Selected ${tr.trainNumber} (${activeVariant.fromStation} → ${activeVariant.toStation}, ${nextClass})${dayNote}${modeNote}`
+              );
+            }
+          }
+        });
+      };
+
+      const watchBtn = document.createElement('button');
+      watchBtn.type = 'button';
+      watchBtn.className = 'btn-saffron train-select-btn';
+      watchBtn.textContent = '🔔';
+      watchBtn.title = 'Arm Cloud Watchdog email alert for this train';
+      watchBtn.addEventListener('click', async () => {
+        if (!window.VandeWatchdogUI) {
+          showToast('Watchdog UI is still loading.', true);
+          return;
+        }
+        const current = readFormAsPlan();
+        const isoDate = trainPayload.isoDate || anyDateToIso(current.travelDate);
+        if (!isoDate) {
+          showToast('Pick a Journey Date on the right before arming Watchdog.', true);
+          return;
+        }
+        const knownExplicitCls =
+          (requestedClass && VALID_CLASSES.has(requestedClass) && requestedClass) ||
+          (sessionRequestedClass && VALID_CLASSES.has(sessionRequestedClass) && sessionRequestedClass) ||
+          '';
+        if (!knownExplicitCls) {
+          loadTrainRouteOntoForm('');
+          selectBtn.textContent = 'Pick Class ↓';
+          openCardClassPrompt(true);
+          showToast(`Tap your Travel Class on #${tr.trainNumber} to arm the exact Watchdog alert!`);
+          return;
+        }
+        await executeCardWatchdogArm(knownExplicitCls);
+      });
+
+      const selectBtn = document.createElement('button');
+      selectBtn.type = 'button';
+      selectBtn.className = 'btn-blue train-select-btn train-select-primary';
+      selectBtn.textContent = 'Select';
+      selectBtn.addEventListener('click', () => {
+        const preferred =
+          (requestedClass && VALID_CLASSES.has(requestedClass) && requestedClass) ||
+          (sessionRequestedClass && VALID_CLASSES.has(sessionRequestedClass) && sessionRequestedClass) ||
+          '';
+
+        if (!preferred) {
+          loadTrainRouteOntoForm('');
+          selectBtn.textContent = 'Pick Class ↓';
+          openCardClassPrompt(false);
+          showToast(`Train #${tr.trainNumber} loaded — please choose your travel class on the card!`);
+          return;
+        }
+
+        pendingClassConfirmation = false;
+        const { nextClass, autoModeInfo } = loadTrainRouteOntoForm(preferred);
+        if (nextClass !== sessionRequestedClass) {
+          lockExplicitTravelClass(nextClass, { silentToast: true });
+        }
+        classPickerHost.classList.add('hidden');
+        selectBtn.textContent = `✓ ${nextClass}`;
 
         const dayNote =
           Number(activeVariant.boardingDayNumber || 1) > 1
@@ -4621,7 +4998,20 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
       actionsDiv.append(seatsBtn, watchBtn, selectBtn);
 
       topRow.append(timeCol, infoCol, actionsDiv);
-      card.appendChild(topRow);
+      card.append(topRow, classPickerHost);
+
+      if (
+        !restoringChatBubble &&
+        trainPayload.trains.length === 1 &&
+        !requestedClass &&
+        !sessionRequestedClass &&
+        readFormAsPlan().trainNumber === String(tr.trainNumber || '').trim()
+      ) {
+        card.classList.add('selected');
+        selectBtn.textContent = 'Pick Class ↓';
+        openCardClassPrompt(false);
+      }
+
       listWrap.appendChild(card);
     }
 
@@ -4739,12 +5129,38 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
       const actions = document.createElement('div');
       actions.className = 'conn-actions';
 
+      const connClassPicker = document.createElement('div');
+      connClassPicker.className = 'train-class-picker hidden';
+
+      const promptConnClass = (targetLeg, labelText, onChosen) => {
+        pendingClassConfirmation = true;
+        renderInlineClassPicker(connClassPicker, {
+          trainMeta: targetLeg,
+          activeQuota: readFormAsPlan().quota,
+          promptHtmlText: labelText,
+          onPickClass: async (pickedCls, headEl) => {
+            lockExplicitTravelClass(pickedCls, { silentToast: true });
+            headEl.textContent = `✓ Class locked: ${CLASS_DISPLAY_LABELS[pickedCls] || pickedCls}`;
+            await onChosen(pickedCls);
+          }
+        });
+      };
+
       const loadL1Btn = document.createElement('button');
       loadL1Btn.type = 'button';
       loadL1Btn.className = 'btn-sm btn-blue';
       loadL1Btn.textContent = 'Load Leg 1';
       loadL1Btn.addEventListener('click', () => {
-        loadLegIntoForm(l1, requestedClass);
+        const hasCls = loadLegIntoForm(l1, requestedClass);
+        if (!hasCls) {
+          promptConnClass(l1, `🎯 Which class for Leg 1 (#${l1.trainNumber})?`, (cls) => {
+            loadLegIntoForm(l1, cls);
+            showToast(`Loaded Leg 1: ${l1.trainNumber} (${l1.fromStation} → ${l1.toStation}, ${cls})`);
+          });
+          showToast(`Leg 1 (#${l1.trainNumber}) loaded — choose your travel class below!`);
+          return;
+        }
+        connClassPicker.classList.add('hidden');
         showToast(`Loaded Leg 1: ${l1.trainNumber} (${l1.fromStation} → ${l1.toStation})`);
       });
 
@@ -4753,9 +5169,33 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
       loadL2Btn.className = 'btn-sm btn-light';
       loadL2Btn.textContent = 'Load Leg 2';
       loadL2Btn.addEventListener('click', () => {
-        loadLegIntoForm(l2, requestedClass);
+        const hasCls = loadLegIntoForm(l2, requestedClass);
+        if (!hasCls) {
+          promptConnClass(l2, `🎯 Which class for Leg 2 (#${l2.trainNumber})?`, (cls) => {
+            loadLegIntoForm(l2, cls);
+            showToast(`Loaded Leg 2: ${l2.trainNumber} (${l2.fromStation} → ${l2.toStation}, ${cls})`);
+          });
+          showToast(`Leg 2 (#${l2.trainNumber}) loaded — choose your travel class below!`);
+          return;
+        }
+        connClassPicker.classList.add('hidden');
         showToast(`Loaded Leg 2: ${l2.trainNumber} (${l2.fromStation} → ${l2.toStation})`);
       });
+
+      const armBothConnLegs = async (chosenCls) => {
+        if (!window.VandeWatchdogUI) return;
+        watchBothBtn.disabled = true;
+        watchBothBtn.textContent = 'Arming...';
+        try {
+          const ok = await window.VandeWatchdogUI.armConnectingJourney(conn, chosenCls);
+          if (ok) showToast(`Cloud Watchdog armed for both legs via ${conn.hub} (${chosenCls})!`);
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          watchBothBtn.disabled = false;
+          watchBothBtn.textContent = '🔔 Watch Both Legs';
+        }
+      };
 
       const watchBothBtn = document.createElement('button');
       watchBothBtn.type = 'button';
@@ -4763,24 +5203,23 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
       watchBothBtn.textContent = '🔔 Watch Both Legs';
       watchBothBtn.addEventListener('click', async () => {
         if (!window.VandeWatchdogUI) return;
-        watchBothBtn.disabled = true;
-        watchBothBtn.textContent = 'Arming...';
-        try {
-          const ok = await window.VandeWatchdogUI.armConnectingJourney(
-            conn,
-            requestedClass || sessionRequestedClass || readFormAsPlan().travelClass
+        const explicitCls = requestedClass || sessionRequestedClass || '';
+        if (!explicitCls) {
+          promptConnClass(
+            l1,
+            `🔔 Pick travel class to watch both legs via ${conn.hub}:`,
+            async (cls) => {
+              await armBothConnLegs(cls);
+            }
           );
-          if (ok) showToast(`Cloud Watchdog armed for both legs via ${conn.hub}!`);
-        } catch (err) {
-          showToast(err.message, true);
-        } finally {
-          watchBothBtn.disabled = false;
-          watchBothBtn.textContent = '🔔 Watch Both Legs';
+          showToast('Pick your Travel Class below to arm Watchdog for both legs!');
+          return;
         }
+        await armBothConnLegs(explicitCls);
       });
 
       actions.append(loadL1Btn, loadL2Btn, watchBothBtn);
-      card.append(head, leg1El, layoverEl, leg2El, actions);
+      card.append(head, leg1El, layoverEl, leg2El, actions, connClassPicker);
       connWrap.appendChild(card);
     }
 
@@ -4901,7 +5340,7 @@ Agent Rules:
    - Hyderabad: ["SC","HYB","KCG"]
    - Single-station city/named terminal (e.g. Jaipur -> ["JP"], Pune -> ["PUNE"], Dhaulpur -> ["DHO"]): pass 1-element array and set that code in "planUpdates".
 5. When both stations are known, include 2-3 intermediate junction codes in "suggestedHubs".
-6. If user selects a train from lastShownTrains (or verified train), set "trainNumber", single "fromStation", single "toStation" in "planUpdates" and "searchTrains": false.
+6. If user selects a train from lastShownTrains (or verified train), set "trainNumber", single "fromStation", single "toStation" in "planUpdates" and "searchTrains": false. CRITICAL CLASS PROMPT RULE: If "classInChat" in Active Chat State is null AND the user did NOT explicitly state a class in this message, leave "travelClass": "" in "planUpdates", ask which class they want in "clarifyingQuestion", and list one-tap options like ["Set class to 3A", "Set class to 2A", "Set class to SL", "Set class to 3E"] in "suggestedReplies".
 7. Allowed "planUpdates" fields (include ONLY changed/stated fields):
    mode ("NORMAL"|"ARP"), quota ("GENERAL"|"TATKAL"|"PREMIUM TATKAL"|"LADIES"|"LOWER BERTH/SR.CITIZEN"), travelDate ("DD/MM/YYYY"), fromStation, toStation, trainNumber, travelClass ("SL"|"3E"|"3A"|"2A"|"1A"|"CC"|"EC"|"2S"|""), backupClass, paymentMethod ("QR_SCAN"|"CREDIT_CARD"|"NETBANKING"|"E_WALLET"), netbankingBank, foodPreference ("WANT_FOOD"|"NO_FOOD"), reservationChoice ("", "Book, only if all berths are allotted in same coach.", "Book, only if at least 1 lower berth is allotted.", "Book, only if 2 lower berths are allotted."), passengers ([{ "name": "UPPERCASE NAME", "age": "", "gender": "", "berth": "" }]).
 
@@ -5155,11 +5594,8 @@ function enforceDeterministicAgentRules(
       Boolean(next.travelClass && String(next.travelClass).trim());
     if (!hasExplicitClassNow && (treatAsNewTrip || !sessionRequestedClass)) {
       const explicitProfCls = matchedMemoryProfiles.map((p) => p.preferredClass).find(Boolean);
-      const habitualCls = matchedMemoryProfiles
-        .map((p) => (p.learnedStats && p.learnedStats.bookingsCount >= 2 ? p.learnedStats.lastClass : ''))
-        .find(Boolean);
-      if (explicitProfCls || habitualCls) {
-        next.travelClass = explicitProfCls || habitualCls;
+      if (explicitProfCls) {
+        next.travelClass = explicitProfCls;
       }
     }
 
@@ -5292,8 +5728,12 @@ function mergeAndApplyAiUpdates(
     const explicitCls = String(safeUpdates.travelClass).toUpperCase();
     merged.travelClass = explicitCls;
     sessionRequestedClass = explicitCls;
+    pendingClassConfirmation = false;
   } else if (treatAsNewTrip) {
     sessionRequestedClass = '';
+    pendingClassConfirmation = true;
+  } else if (hasChosenTrain && !sessionRequestedClass) {
+    pendingClassConfirmation = true;
   }
 
   if (typeof safeUpdates.backupClass === 'string') {
@@ -5941,6 +6381,15 @@ async function runGeminiAndHandleResponse(
       lastToCodes = [];
     }
 
+    const hadClassBeforeTurn = Boolean(sessionRequestedClass && !treatAsNewTrip);
+    if (
+      !hadClassBeforeTurn &&
+      !userExplicitlyMentionedClassInText(effectiveUserText, activeLocalIntent) &&
+      !hasExplicitProfilePreferredClassForTurn(rawUpdates, activeLocalIntent)
+    ) {
+      delete rawUpdates.travelClass;
+    }
+
     const enforcedUpdates = enforceDeterministicAgentRules(
       rawUpdates,
       activeLocalIntent,
@@ -6063,14 +6512,17 @@ async function runGeminiAndHandleResponse(
       const focusedTrain = turnSearchCache.probedTrain || turnSearchCache.inspectedTrain || null;
       const focusedList = focusedTrain ? [focusedTrain] : [];
       const effectiveCardIso = isoDate || (focusedTrain ? clock.tomorrowIso : '');
-      const noSearchAdvisor = buildProactiveAgentBriefing(
-        effectiveUserText,
-        latestPlan,
-        effectiveCardIso,
-        sessionRequestedClass,
-        focusedList,
-        baseAdvisor,
-        activeLocalIntent
+      const noSearchAdvisor = injectMissingClassPromptIntoAdvisor(
+        buildProactiveAgentBriefing(
+          effectiveUserText,
+          latestPlan,
+          effectiveCardIso,
+          sessionRequestedClass,
+          focusedList,
+          baseAdvisor,
+          activeLocalIntent
+        ),
+        latestPlan
       );
       const cardPayload =
         focusedList.length > 0
@@ -6334,6 +6786,7 @@ resetChatBtn.addEventListener('click', () => {
   lastFromCodes = [];
   lastToCodes = [];
   sessionRequestedClass = '';
+  pendingClassConfirmation = false;
   try {
     sessionStorage.removeItem(CHAT_SESSION_STORAGE);
   } catch (_) {}
@@ -6344,9 +6797,53 @@ resetChatBtn.addEventListener('click', () => {
 if (typeof classSelect !== 'undefined' && classSelect) {
   classSelect.addEventListener('change', () => {
     sessionRequestedClass = (classSelect.value || '').trim().toUpperCase();
+    pendingClassConfirmation = false;
+    if (window.VandeWatchdogUI && typeof window.VandeWatchdogUI.renderDualDateCard === 'function') {
+      window.VandeWatchdogUI.renderDualDateCard();
+    }
     saveChatSession();
   });
 }
+
+if (typeof savedTripsSelect !== 'undefined' && savedTripsSelect) {
+  savedTripsSelect.addEventListener('change', () => {
+    setTimeout(() => {
+      if (savedTripsSelect.value && typeof classSelect !== 'undefined' && classSelect) {
+        sessionRequestedClass = (classSelect.value || '').trim().toUpperCase();
+        pendingClassConfirmation = false;
+        saveChatSession();
+      }
+    }, 20);
+  });
+}
+
+[document.getElementById('armBtn'), document.getElementById('armOpenIrctcBtn')].forEach((btn) => {
+  if (!btn) return;
+  btn.addEventListener(
+    'click',
+    (e) => {
+      if (!pendingClassConfirmation || sessionRequestedClass) return;
+      const cur = typeof readFormAsPlan === 'function' ? readFormAsPlan() : {};
+      if (!cur.trainNumber) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const openPicker = document.querySelector('.train-card.selected .train-class-picker:not(.hidden)');
+      if (openPicker) {
+        openPicker.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (typeof classSelect !== 'undefined' && classSelect) {
+        classSelect.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        classSelect.focus();
+      }
+      if (typeof showToast === 'function') {
+        showToast(
+          `Please pick your Travel Class (SL / 3A / 2A...) for Train #${cur.trainNumber} before arming!`,
+          true
+        );
+      }
+    },
+    true
+  );
+});
 
 // --- Photo / Ticket Screenshot Upload ---
 aiPhotoBtn.addEventListener('click', () => aiImageInput.click());
@@ -7098,6 +7595,31 @@ addChatBubble('bot', WELCOME_MSG, null, { persist: false });
           b.textContent = '📋 Load into IRCTC Form';
         });
         card.classList.add('loaded');
+        const hasExplicitLegCls = Boolean(
+          (leg.travelClass && VALID_CLASSES.has(String(leg.travelClass).toUpperCase())) ||
+            sessionRequestedClass
+        );
+        if (!hasExplicitLegCls) {
+          pendingClassConfirmation = true;
+          let itinPicker = card.querySelector('.train-class-picker');
+          if (!itinPicker) {
+            itinPicker = document.createElement('div');
+            itinPicker.className = 'train-class-picker';
+            card.appendChild(itinPicker);
+          }
+          renderInlineClassPicker(itinPicker, {
+            trainMeta: leg.trainNumber || '',
+            activeQuota: nextQuota,
+            promptHtmlText: `🎯 Which class for ${leg.legLabel || `Leg ${idx + 1}`} (${nextPlan.fromStation} → ${nextPlan.toStation})?`,
+            onPickClass: (pickedCls, headEl) => {
+              lockExplicitTravelClass(pickedCls, { silentToast: false });
+              headEl.textContent = `✓ Class locked: ${CLASS_DISPLAY_LABELS[pickedCls] || pickedCls}`;
+            }
+          });
+          loadBtn.textContent = 'Pick Class ↓';
+          showToast(`Loaded ${leg.legLabel || `Leg ${idx + 1}`} — choose your travel class on the card!`);
+          return;
+        }
         loadBtn.textContent = '✓ Loaded in Form';
         showToast(`Loaded ${leg.legLabel || `Leg ${idx + 1}`} (${nextPlan.fromStation} → ${nextPlan.toStation}) into form!`);
       });
@@ -7133,6 +7655,7 @@ addChatBubble('bot', WELCOME_MSG, null, { persist: false });
           lastFromCodes,
           lastToCodes,
           sessionRequestedClass,
+          pendingClassConfirmation,
           sessionRequestedQuota,
           activeTripItinerary
         })
@@ -7154,6 +7677,7 @@ addChatBubble('bot', WELCOME_MSG, null, { persist: false });
       lastFromCodes = Array.isArray(saved.lastFromCodes) ? saved.lastFromCodes : [];
       lastToCodes = Array.isArray(saved.lastToCodes) ? saved.lastToCodes : [];
       sessionRequestedClass = saved.sessionRequestedClass || '';
+      pendingClassConfirmation = Boolean(saved.pendingClassConfirmation && !sessionRequestedClass);
       sessionRequestedQuota = saved.sessionRequestedQuota || '';
       activeTripItinerary = saved.activeTripItinerary || null;
       sessionMessages = [];
@@ -7322,6 +7846,7 @@ RULES FOR THE TRAILING JSON BLOCK:
 - "isNewTrip": Set TRUE when starting a brand-new single-route trip (clears stale fields from an older route); set FALSE when editing/refining the current trip (e.g. changing class/date, selecting a train, or adding another passenger).
 - "searchTrains": Set TRUE (with full city terminal arrays in "fromStationCodes" and "toStationCodes", e.g. Mumbai ["CSMT","MMCT","LTT","BDTS","DR","DDR","BVI","ADH","TNA","KYN","PNVL","BSR"], Delhi ["NDLS","NZM","ANVT","DEE","DLI"], Jhansi ["VGLJ","JHS"]) whenever a single route is given/updated and no specific 5-digit trainNumber was locked in yet.
 - "itineraryLegs": Populate ONLY when planning a Round Trip (Onward + Return) or Multi-City tour (2+ legs).
+- CLASS CLARIFICATION ON TRAIN SELECTION (CRITICAL): Whenever a specific 5-digit train is selected or locked into "planUpdates.trainNumber" AND Active Route Context has class=unset AND the user did NOT explicitly mention a class (or "ac"/"non ac") in the current message, DO NOT guess or set "travelClass" in "planUpdates" (keep it omitted or ""), ask the user which class they want in "clarifyingQuestion" (and briefly in your reply), and set "suggestedReplies" to one-tap class chips such as ["Set class to 3A", "Set class to 2A", "Set class to SL", "Set class to 3E"] (excluding 1A/EC if quota is Tatkal).
 - "suggestedReplies": 2 to 4 short, natural conversational follow-up chips (max 55 chars each).
 - "memoryUpdates": Whenever the user asks to save, remember, or update a family member's standing travel preferences (e.g. "Remember Mom prefers 2A, lower berth, no food, and Bandra or Borivali"), populate \`"memoryUpdates": [{"nickname":"Mom","masterName":"SUNITA BANSAL","defaultBerth":"Lower","preferredClass":"2A","foodPreference":"NO_FOOD","preferredTerminals":["BDTS","BVI"],"requireLowerBerthGuard":true,"seniorOrElder":true}]\`. If updating an existing nickname in Saved Family Nicknames, reuse their saved \`masterName\`. Also proactively honor each named passenger's saved memory traits (preferredTerminals, preferredClass, defaultBerth, foodPreference, seniorOrElder) unless overridden in the current prompt!
 - "planUpdates": Include ONLY changed/stated fields (mode, quota, travelDate "DD/MM/YYYY", fromStation, toStation, trainNumber, travelClass, backupClass, paymentMethod, netbankingBank, foodPreference, reservationChoice, passengers).`;
@@ -7600,6 +8125,15 @@ RULES FOR THE TRAILING JSON BLOCK:
         (parsed.applyToForm === true ||
           (parsed.applyToForm !== false && modeInfo.hasConcreteTripOrEditSignal));
 
+      const hadClassBeforeConvTurn = Boolean(sessionRequestedClass && !treatAsNewTrip);
+      if (
+        !hadClassBeforeConvTurn &&
+        !userExplicitlyMentionedClassInText(promptText, localIntent) &&
+        !hasExplicitProfilePreferredClassForTurn(rawUpdates, localIntent)
+      ) {
+        delete rawUpdates.travelClass;
+      }
+
       let enforced = rawUpdates;
       if (shouldApplyToForm && !modeInfo.isBrainstormingOnly) {
         enforced = enforceDeterministicAgentRules(
@@ -7680,14 +8214,17 @@ RULES FOR THE TRAILING JSON BLOCK:
       const suggestedHubs = sanitizeCodeList(parsed.suggestedHubs);
       const wantConnecting = Boolean(parsed.wantConnecting || localIntent.wantsConnecting);
 
-      let fullNoCardsAdvisor = buildProactiveAgentBriefing(
-        promptText,
-        latestPlan,
-        isoDate,
-        sessionRequestedClass,
-        [],
-        baseAdvisor,
-        localIntent
+      let fullNoCardsAdvisor = injectMissingClassPromptIntoAdvisor(
+        buildProactiveAgentBriefing(
+          promptText,
+          latestPlan,
+          isoDate,
+          sessionRequestedClass,
+          [],
+          baseAdvisor,
+          localIntent
+        ),
+        latestPlan
       );
 
       let trainPayload = {
