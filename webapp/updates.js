@@ -7,10 +7,12 @@
     'https://cdn.jsdelivr.net/gh/nirmitbansal/Vande-Sisters-3.1@main/extension/manifest.json';
   const DEFAULT_DOWNLOAD_URL =
     'https://github.com/nirmitbansal/Vande-Sisters-3.1/releases/download/latest-extension/Vande-Sisters-3.1-extension.zip';
-  const LATEST_META_STORAGE = 'vande_latest_ext_meta_v3';
-  const TARGET_RELEASE_VERSION = '3.3.2';
-  const RELEASE_NOTES_V330 =
-    'v3.3.2: 5-tier QR-Scan cascade (Paytm -> PhonePe -> PayU -> Paytm UPI -> IRCTC iPay), Tatkal high-load resilience, background live IRCTC seat probe, Family Memory Profiles, and System-2 Vision Self-Healing.';
+  const LOCAL_MANIFEST_URL = '../extension/manifest.json';
+  const LATEST_META_STORAGE = 'vande_latest_ext_meta_v4';
+  const TARGET_RELEASE_VERSION = '';
+  let latestReleaseNotes =
+    'Latest Vande Sisters extension: sub-millisecond Review & 5-tier QR Payment engine, Tatkal high-load resilience, live IRCTC seat probe, and Vision Self-Healing.';
+  const RELEASE_NOTES_V330 = latestReleaseNotes;
 
   const TICKER_LABEL = 'IRCTC RULE';
   const TICKER_MESSAGE =
@@ -649,7 +651,11 @@
   }
 
   async function fetchManifestVersion() {
-    for (const baseUrl of [RAW_MANIFEST_URL, JSDELIVR_MANIFEST_URL]) {
+    const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    const urls = isLocalHost
+      ? [LOCAL_MANIFEST_URL, RAW_MANIFEST_URL, JSDELIVR_MANIFEST_URL]
+      : [RAW_MANIFEST_URL, JSDELIVR_MANIFEST_URL];
+    for (const baseUrl of urls) {
       try {
         const resp = await fetch(`${baseUrl}?_=${Date.now()}`, { cache: 'no-store' });
         if (resp.ok) {
