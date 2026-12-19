@@ -86,27 +86,19 @@ async function sendCdp(tabId, method, params) {
 async function handleCdpClick(tabId, msg) {
   const x = Math.round(msg.x);
   const y = Math.round(msg.y);
-  const rawHold = typeof msg.holdMs === 'number' ? Math.round(msg.holdMs) : 8;
-  const holdMs = Math.max(4, rawHold);
+  const holdMs = Math.max(0, Math.round(msg.holdMs || 0));
 
-  // Dispatch a zero-sleep curved intermediate mouseMoved point so pointer trajectories never teleport from (0,0)
-  if (typeof msg.prevX === 'number' && typeof msg.prevY === 'number') {
-    const dist = Math.hypot(x - msg.prevX, y - msg.prevY);
-    if (dist >= 10) {
-      const t = 0.58 + Math.random() * 0.16;
-      const midX = Math.max(1, Math.round(msg.prevX + (x - msg.prevX) * t + randInt(-4, 4)));
-      const midY = Math.max(1, Math.round(msg.prevY + (y - msg.prevY) * t + randInt(-3, 3)));
-      await sendCdp(tabId, 'Input.dispatchMouseEvent', {
-        type: 'mouseMoved',
-        x: midX,
-        y: midY,
-        button: 'none',
-        buttons: 0
-      });
-      if (!msg.skipApproachMove) {
-        await sleep(randInt(4, 10));
-      }
-    }
+  if (!msg.skipApproachMove && typeof msg.prevX === 'number' && typeof msg.prevY === 'number') {
+    const midX = Math.round((msg.prevX + x) / 2 + randInt(-5, 5));
+    const midY = Math.round((msg.prevY + y) / 2 + randInt(-4, 4));
+    await sendCdp(tabId, 'Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: midX,
+      y: midY,
+      button: 'none',
+      buttons: 0
+    });
+    await sleep(randInt(5, 12));
   }
 
   const moved = await sendCdp(tabId, 'Input.dispatchMouseEvent', {
@@ -128,7 +120,7 @@ async function handleCdpClick(tabId, msg) {
   });
   if (!pressed) return false;
 
-  await sleep(holdMs);
+  if (holdMs > 0) await sleep(holdMs);
 
   const released = await sendCdp(tabId, 'Input.dispatchMouseEvent', {
     type: 'mouseReleased',
@@ -158,7 +150,7 @@ async function handleCdpKey(tabId, msg) {
       nativeVirtualKeyCode: 13
     });
     if (!down) return false;
-    await sleep(fast ? randInt(4, 9) : randInt(12, 24));
+    if (!fast) await sleep(randInt(12, 24));
     return sendCdp(tabId, 'Input.dispatchKeyEvent', {
       type: 'keyUp',
       key: 'Enter',
@@ -176,7 +168,7 @@ async function handleCdpKey(tabId, msg) {
     nativeVirtualKeyCode: keyCode
   });
   if (!down) return false;
-  await sleep(fast ? randInt(4, 9) : randInt(12, 22));
+  if (!fast) await sleep(randInt(12, 22));
   return sendCdp(tabId, 'Input.dispatchKeyEvent', {
     type: 'keyUp',
     key,
@@ -192,26 +184,57 @@ async function handleCdpInsertText(tabId, text) {
   return sendCdp(tabId, 'Input.insertText', { text: str });
 }
 
+function getKeyMetaForChar(ch) {
+  if (/^[a-zA-Z]$/.test(ch)) {
+    const upper = ch.toUpperCase();
+    return { vk: upper.charCodeAt(0), code: `Key${upper}` };
+  }
+  if (/^[0-9]$/.test(ch)) {
+    return { vk: ch.charCodeAt(0), code: `Digit${ch}` };
+  }
+  if (ch === ' ') {
+    return { vk: 32, code: 'Space' };
+  }
+  return { vk: 0, code: '' };
+}
+
 async function handleCdpTypeText(tabId, text, fast = true) {
   const str = String(text || '');
   if (!str) return true;
 
-  for (let idx = 0; idx < str.length; idx++) {
-    const ch = str[idx];
-    let vk = 0;
-    let code = '';
-    if (/^[a-zA-Z]$/.test(ch)) {
-      const upper = ch.toUpperCase();
-      vk = upper.charCodeAt(0);
-      code = `Key${upper}`;
-    } else if (/^[0-9]$/.test(ch)) {
-      vk = ch.charCodeAt(0);
-      code = `Digit${ch}`;
-    } else if (ch === ' ') {
-      vk = 32;
-      code = 'Space';
-    }
+  // Ultra-fast atomic burst mode (~5ms total, zero sleeps!):
+  // 1) Insert first N-1 characters in a single native Input.insertText command
+  // 2) Dispatch native keyDown + keyUp on the final character so PrimeNG <p-autocomplete> fires ONE clean query
+  if (fast && str.length > 1) {
+    const prefix = str.slice(0, -1);
+    const lastCh = str.slice(-1);
+    const inserted = await sendCdp(tabId, 'Input.insertText', { text: prefix });
+    if (!inserted) return false;
 
+    const { vk, code } = getKeyMetaForChar(lastCh);
+    const down = await sendCdp(tabId, 'Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: lastCh,
+      code,
+      text: lastCh,
+      unmodifiedText: lastCh,
+      windowsVirtualKeyCode: vk,
+      nativeVirtualKeyCode: vk
+    });
+    if (!down) return false;
+
+    await sendCdp(tabId, 'Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: lastCh,
+      code,
+      windowsVirtualKeyCode: vk,
+      nativeVirtualKeyCode: vk
+    });
+    return true;
+  }
+
+  for (const ch of str) {
+    const { vk, code } = getKeyMetaForChar(ch);
     const down = await sendCdp(tabId, 'Input.dispatchKeyEvent', {
       type: 'keyDown',
       key: ch,
@@ -223,8 +246,7 @@ async function handleCdpTypeText(tabId, text, fast = true) {
     });
     if (!down) return false;
 
-    // Realistic micro-switch contact (4-9ms in fast mode; ~60ms total for a 4-char station code)
-    await sleep(fast ? randInt(4, 9) : randInt(12, 24));
+    if (!fast) await sleep(randInt(12, 24));
     await sendCdp(tabId, 'Input.dispatchKeyEvent', {
       type: 'keyUp',
       key: ch,
@@ -232,9 +254,7 @@ async function handleCdpTypeText(tabId, text, fast = true) {
       windowsVirtualKeyCode: vk,
       nativeVirtualKeyCode: vk
     });
-    if (idx + 1 < str.length) {
-      await sleep(fast ? randInt(5, 11) : randInt(16, 34));
-    }
+    if (!fast) await sleep(randInt(16, 34));
   }
   return true;
 }
