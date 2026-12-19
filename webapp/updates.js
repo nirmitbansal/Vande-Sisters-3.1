@@ -7,10 +7,10 @@
     'https://cdn.jsdelivr.net/gh/nirmitbansal/Vande-Sisters-3.1@main/extension/manifest.json';
   const DEFAULT_DOWNLOAD_URL =
     'https://github.com/nirmitbansal/Vande-Sisters-3.1/releases/download/latest-extension/Vande-Sisters-3.1-extension.zip';
-  const LATEST_META_STORAGE = 'vande_latest_ext_meta_v2';
-  const TARGET_RELEASE_VERSION = '3.3.1';
+  const LATEST_META_STORAGE = 'vande_latest_ext_meta_v3';
+  const TARGET_RELEASE_VERSION = '3.3.2';
   const RELEASE_NOTES_V330 =
-    'v3.3.1: 5-tier QR-Scan cascade (Paytm -> PhonePe -> PayU -> Paytm UPI -> IRCTC iPay), Tatkal high-load resilience, Family Memory Profiles, and System-2 Vision Self-Healing.';
+    'v3.3.2: 5-tier QR-Scan cascade (Paytm -> PhonePe -> PayU -> Paytm UPI -> IRCTC iPay), Tatkal high-load resilience, background live IRCTC seat probe, Family Memory Profiles, and System-2 Vision Self-Healing.';
 
   const TICKER_LABEL = 'IRCTC RULE';
   const TICKER_MESSAGE =
