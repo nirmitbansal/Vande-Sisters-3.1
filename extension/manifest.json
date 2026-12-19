@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Vande Sisters 3.1",
-  "version": "3.3.1",
+  "version": "3.3.2",
   "permissions": [
     "storage",
     "debugger",
@@ -15,7 +15,13 @@
     "https://vande-sisters-31-webapp.vercel.app/*",
     "https://*.irctc.co.in/*",
     "https://*.irctcpayments.com/*",
-    "https://generativelanguage.googleapis.com/*"
+    "https://generativelanguage.googleapis.com/*",
+    "https://*.payu.in/*",
+    "https://*.payubiz.in/*",
+    "https://*.phonepe.com/*",
+    "https://*.paytmpayments.com/*",
+    "https://*.paytm.com/*",
+    "https://*.paytm.in/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -42,7 +48,10 @@
         "https://*.irctcpayments.com/*",
         "https://*.paytm.in/*",
         "https://*.paytm.com/*",
-        "https://*.paytmpayments.com/*"
+        "https://*.paytmpayments.com/*",
+        "https://*.payu.in/*",
+        "https://*.payubiz.in/*",
+        "https://*.phonepe.com/*"
       ],
       "js": [
         "content.js"

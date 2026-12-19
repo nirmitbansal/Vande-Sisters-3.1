@@ -438,7 +438,9 @@ async function handleSystem2VisionHeal(tabId, windowId, payload) {
   const timer = setTimeout(() => controller.abort(), 5800);
 
   try {
-    const allowCdpShot = !String(payload.url || '').includes('irctcpayments.com');
+    const allowCdpShot = !/(?:irctcpayments\.com|payu\.in|payubiz\.in|phonepe\.com|paytm(?:payments)?\.(?:com|in))/i.test(
+      String(payload.url || '')
+    );
     const screenshotB64 = await captureTabScreenshotBase64(tabId, windowId, allowCdpShot);
     if (controller.signal.aborted) {
       return { ok: false, abortedByUser: true, error: 'Aborted by manual user click.' };

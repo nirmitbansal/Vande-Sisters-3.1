@@ -8,9 +8,9 @@
   const DEFAULT_DOWNLOAD_URL =
     'https://github.com/nirmitbansal/Vande-Sisters-3.1/releases/download/latest-extension/Vande-Sisters-3.1-extension.zip';
   const LATEST_META_STORAGE = 'vande_latest_ext_meta_v2';
-  const TARGET_RELEASE_VERSION = '3.3.0';
+  const TARGET_RELEASE_VERSION = '3.3.1';
   const RELEASE_NOTES_V330 =
-    'v3.3.0: Conversational fuzzy-spelling AI, Persistent Family Memory Profiles, single-flight IRCTC iPay QR, and System-2 Vision Self-Healing with manual-click preemption.';
+    'v3.3.1: 5-tier QR-Scan cascade (Paytm -> PhonePe -> PayU -> Paytm UPI -> IRCTC iPay), Tatkal high-load resilience, Family Memory Profiles, and System-2 Vision Self-Healing.';
 
   const TICKER_LABEL = 'IRCTC RULE';
   const TICKER_MESSAGE =
