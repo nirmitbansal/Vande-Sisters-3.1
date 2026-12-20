@@ -300,34 +300,20 @@ async function sendTrustedKey(targetEl, key, code, keyCode, fast = true) {
 }
 
 function ensureStealthBadge() {
-  const hostParent = document.documentElement || document.body;
-  if (!hostParent) return null;
+  if (!document.body) return null;
   if (!shadowHost || !shadowPill) {
     shadowHost = document.createElement('div');
-    Object.assign(shadowHost.style, {
-      all: 'initial',
-      position: 'fixed',
-      bottom: '12px',
-      right: '12px',
-      zIndex: '2147483646',
-      pointerEvents: 'none'
-    });
+    shadowHost.style.cssText =
+      'all: initial !important; display: block !important; position: fixed !important; bottom: 12px !important; right: 12px !important; z-index: 2147483647 !important; pointer-events: none !important; visibility: visible !important; opacity: 1 !important;';
     const closedRoot = shadowHost.attachShadow({ mode: 'closed' });
     shadowPill = document.createElement('div');
-    Object.assign(shadowPill.style, {
-      padding: '6px 11px',
-      borderRadius: '6px',
-      color: '#fff',
-      fontSize: '12px',
-      fontWeight: '600',
-      fontFamily: 'system-ui, -apple-system, sans-serif',
-      boxShadow: '0 2px 10px rgba(0,0,0,0.22)',
-      pointerEvents: 'none',
-      userSelect: 'none'
-    });
+    shadowPill.style.cssText =
+      'display: inline-block; padding: 6px 11px; border-radius: 6px; color: #fff; font-size: 12px; font-weight: 600; line-height: 1.35; font-family: system-ui, -apple-system, sans-serif; box-shadow: 0 2px 10px rgba(0,0,0,0.24); pointer-events: none; user-select: none;';
     closedRoot.appendChild(shadowPill);
   }
-  if (!shadowHost.isConnected) hostParent.appendChild(shadowHost);
+  if (!shadowHost.isConnected || shadowHost.parentElement !== document.body) {
+    document.body.appendChild(shadowHost);
+  }
   return shadowPill;
 }
 
@@ -4185,9 +4171,9 @@ function findLeftPaymentTab(matcherFn) {
 function isSingleLeftPaymentTabContainer(el, matcherFn) {
   if (!el || !isVisible(el)) return false;
   const r = el.getBoundingClientRect();
-  if (r.height > 82 || r.width > (window.innerWidth || 1280) * 0.44) return false;
+  if (r.height > 125 || r.width > (window.innerWidth || 1280) * 0.44) return false;
   const txt = getCleanText(el);
-  if (!txt || txt.length > 95 || !matcherFn(txt)) return false;
+  if (!txt || txt.length > 110 || !matcherFn(txt)) return false;
   // Reject wrapper divs that contain 2+ distinct left-hand category labels (prevents clicking Debit Card in center!)
   const distinctTabs = [
     txt.includes('irctc ipay'),
@@ -4195,7 +4181,7 @@ function isSingleLeftPaymentTabContainer(el, matcherFn) {
     txt.includes('debit card with pin'),
     txt.includes('netbanking'),
     txt.includes('wallets / cash card'),
-    txt.includes('e-wallet') && !txt.includes('wallets / cash card'),
+    /\be-?\s*wallet\b/i.test(txt) && !txt.includes('wallets / cash card'),
     /bhim\s*\/\s*upi/i.test(txt)
   ].filter(Boolean).length;
   return distinctTabs <= 1;
@@ -4231,7 +4217,7 @@ function findSingleLeftTabRow(innerTab, matcherFn) {
   if (!innerTab) return null;
   let curr = innerTab.parentElement;
   let best = null;
-  for (let d = 0; d < 3 && curr && curr !== document.body; d++) {
+  for (let d = 0; d < 5 && curr && curr !== document.body; d++) {
     if (isSingleLeftPaymentTabContainer(curr, matcherFn)) {
       best = curr;
     }
@@ -5227,9 +5213,14 @@ function parseRupeeAmount(str) {
   return Number.isNaN(n) ? null : n;
 }
 
+function isEwalletTabLabel(t) {
+  return Boolean(t) && /\be-?\s*wallet\b/i.test(t) && !t.includes('wallets / cash card') && !t.includes('cash card');
+}
+
 function getEwalletBalanceVsFare() {
-  const ewalletTab = findLeftPaymentTab((t) => t.includes('e-wallet') && !t.includes('cash card'));
-  const balance = ewalletTab ? parseRupeeAmount(getCleanText(ewalletTab)) : null;
+  const innerTab = findLeftPaymentTab(isEwalletTabLabel);
+  const rowTab = innerTab ? findSingleLeftTabRow(innerTab, isEwalletTabLabel) || innerTab : null;
+  const balance = rowTab ? parseRupeeAmount(getCleanText(rowTab)) : null;
 
   const fareRow = Array.from(document.querySelectorAll('div, tr, p, li')).find((el) => {
     if (!isVisible(el)) return false;
@@ -5241,49 +5232,148 @@ function getEwalletBalanceVsFare() {
   return { balance, totalFare };
 }
 
-function isEwalletInsufficientBalance() {
+function findEwalletAddAndPayBtn() {
   const minTopY = getPaymentMethodsTopY();
+  const minLeftX = getRightGatewayMinLeftX();
+  const candidates = [];
 
-  const elems = Array.from(document.querySelectorAll('div, span, p, button, a, strong')).filter((el) => {
-    if (!isVisible(el) || el.closest('header, app-header, nav')) return false;
-    return el.getBoundingClientRect().top >= minTopY - 10;
+  for (const el of document.querySelectorAll(
+    'button, input[type="submit"], input[type="button"], a, div[role="button"], span[role="button"], .btn, div, span'
+  )) {
+    const raw = el.value || el.textContent || '';
+    if (!raw || !/add\s+and\s+pay/i.test(raw)) continue;
+    if (!isVisible(el) || isActionControlDisabledOrBusy(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.top < minTopY - 10 || r.left < minLeftX - 16 || r.width < 80 || r.height < 24 || r.height > 120) {
+      continue;
+    }
+    const txt = normalize(el.value || getCleanText(el));
+    if (/^add\s+and\s+pay\b/i.test(txt) && txt.length <= 44) {
+      candidates.push(el);
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    const aInteractive = a.matches('button, input, a, [role="button"], .btn') ? 0 : 1;
+    const bInteractive = b.matches('button, input, a, [role="button"], .btn') ? 0 : 1;
+    return aInteractive !== bInteractive ? aInteractive - bInteractive : getCleanText(a).length - getCleanText(b).length;
   });
+  return candidates[0];
+}
 
-  for (const el of elems) {
+function hasEwalletRightPaneLowBalanceNotice() {
+  if (findEwalletAddAndPayBtn()) return true;
+  const minTopY = getPaymentMethodsTopY();
+  const minLeftX = getRightGatewayMinLeftX();
+
+  for (const el of document.querySelectorAll('div, span, p, strong')) {
+    const raw = el.textContent || '';
+    if (!raw || !/insufficient/i.test(raw)) continue;
+    if (!isVisible(el) || el.closest('header, app-header, nav')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.top < minTopY - 10 || r.left < minLeftX - 16) continue;
     const txt = getCleanText(el);
     if (
       txt.includes('insufficient ewallet balance') ||
       txt.includes('insufficient e-wallet balance') ||
-      txt.includes('insufficient balance') ||
-      /^add\s+and\s+pay\b/i.test(txt)
+      txt.includes('insufficient balance')
     ) {
       return true;
     }
   }
+  return false;
+}
 
-  const { balance, totalFare } = getEwalletBalanceVsFare();
-  if (balance !== null && totalFare !== null && balance < totalFare) {
+function isEwalletRightCardText(txt) {
+  return (
+    Boolean(txt) &&
+    /\b(irctc\s*e-?\s*wallet|rail\s*e-?\s*wallet|pay\s+using\s+(?:irctc\s+)?e-?\s*wallet|^e-?\s*wallet\b)/i.test(txt)
+  );
+}
+
+function findEwalletRightCard() {
+  return findRightGatewayCard(
+    isEwalletRightCardText,
+    (t) =>
+      t.includes('insufficient') ||
+      t.includes('add and pay') ||
+      t.includes('multiple payment') ||
+      t.includes('irctc ipay') ||
+      t.includes('wallets / cash card'),
+    'wallet'
+  );
+}
+
+function isEwalletLeftTabActive() {
+  if (hasEwalletRightPaneLowBalanceNotice() || hasVisibleEwalletManualPrompt() || findEwalletRightCard()) {
     return true;
   }
 
+  // If another category's exclusive right-hand gateway card is still visible, E-Wallet is not active yet
+  if (findIpayNewCard() || findPaytmCard() || findPhonePeCard() || findPayuCard() || findPaytmUpiBhimCard()) {
+    return false;
+  }
+
+  const innerTab = findLeftPaymentTab(isEwalletTabLabel);
+  if (!innerTab) return false;
+  const rowTab = findSingleLeftTabRow(innerTab, isEwalletTabLabel) || innerTab;
+
+  let node = innerTab;
+  for (let d = 0; d < 5 && node && node !== document.body; d++) {
+    const cls = typeof node.className === 'string' ? node.className : '';
+    if (/\b(bank-active|active-bank|select-bank|selected-bank|bank-select|ui-state-active|p-highlight|active)\b/i.test(cls)) {
+      return true;
+    }
+    if (node === rowTab) break;
+    node = node.parentElement;
+  }
+
+  // IRCTC unselected left tabs are #f5f5f5 (bgSum 735); selected left tab is #cec9c9 (bgSum ~608) with an orange left border
+  const ewBg = getEffectiveBgSum(rowTab);
+  const cs = window.getComputedStyle(rowTab);
+  if (ewBg <= 695 || parseFloat(cs.borderLeftWidth) >= 2.5) {
+    return true;
+  }
+
+  const otherInner = findLeftPaymentTab(
+    (t) => t.includes('multiple payment service') || t === 'netbanking' || t.startsWith('netbanking')
+  );
+  if (otherInner) {
+    const otherRow =
+      findSingleLeftTabRow(
+        otherInner,
+        (t) => t.includes('multiple payment service') || t === 'netbanking' || t.startsWith('netbanking')
+      ) || otherInner;
+    if (getEffectiveBgSum(otherRow) - ewBg >= 20) {
+      return true;
+    }
+  }
+
   return false;
+}
+
+function isEwalletInsufficientBalance() {
+  if (hasEwalletRightPaneLowBalanceNotice()) return true;
+  const { balance, totalFare } = getEwalletBalanceVsFare();
+  return balance !== null && totalFare !== null && balance < totalFare;
 }
 
 function isEwalletSufficientBalanceReady() {
-  const { balance, totalFare } = getEwalletBalanceVsFare();
-  if (balance !== null && totalFare !== null && balance >= totalFare && findPayAndBookBtn()) {
-    return true;
-  }
-  return false;
+  if (!isEwalletLeftTabActive() || hasEwalletRightPaneLowBalanceNotice()) return false;
+  return Boolean(findPayAndBookBtn());
 }
 
-function hasVisibleEwalletManualPrompt() {
-  const manualInputs = Array.from(
+function getVisibleEwalletManualInputs() {
+  return Array.from(
     document.querySelectorAll(
       'input[type="password"], input[placeholder*="password" i], input[placeholder*="otp" i], input[id*="otp" i]'
     )
   ).filter(isVisible);
-  return manualInputs.length > 0;
+}
+
+function hasVisibleEwalletManualPrompt() {
+  return getVisibleEwalletManualInputs().length > 0;
 }
 
 function findPayAndBookBtn() {
@@ -6076,12 +6166,21 @@ async function runEngine() {
 
       if (hasVisibleEwalletManualPrompt()) {
         detachTrustedInput();
+        if (!completedSteps.has('ewallet-manual-focused')) {
+          completedSteps.add('ewallet-manual-focused');
+          const firstInput = getVisibleEwalletManualInputs()[0];
+          if (firstInput) {
+            scrollIntoViewIfNeeded(firstInput, 20);
+            try { firstInput.focus({ preventScroll: true }); } catch (_) { firstInput.focus(); }
+          }
+          beep(2, 880);
+        }
         updateBadge('Complete e-Wallet Password / OTP', '#1a73e8');
         return;
       }
 
       const rawMethod = getNormalizedPaymentMethod(plan);
-      const effectiveMethod = rawMethod === 'E_WALLET' && ewalletFallbackToCreditCard ? 'CREDIT_CARD' : rawMethod;
+      const effectiveMethod = rawMethod;
 
       if (completedSteps.has('payment-manual-handoff')) {
         if (effectiveMethod === 'QR_SCAN') {
@@ -6121,6 +6220,8 @@ async function runEngine() {
           const isBank = makeBankCardMatcher(plan.netbankingBank);
           const check = findNetbankingBankCard(plan.netbankingBank);
           if (!check || !isGatewayCardSelected(check, isBank)) return;
+        } else if (effectiveMethod === 'E_WALLET') {
+          if (!isEwalletLeftTabActive()) return;
         } else {
           return;
         }
@@ -6132,9 +6233,18 @@ async function runEngine() {
 
       if (completedSteps.has('payment-triggered')) {
         if (effectiveMethod === 'E_WALLET') {
-          detachTrustedInput();
-          return;
+          const ewToast = now - lastPayBookClickTime > 260 ? await inspectStage6PaymentErrorToast() : 'none';
+          if ((ewToast === 'select_payment' || ewToast === 'gateway_error') && payBookRetries < 2) {
+            completedSteps.delete('payment-triggered');
+            forceCardClick = true;
+          } else {
+            detachTrustedInput();
+            return;
+          }
         }
+      }
+
+      if (completedSteps.has('payment-triggered')) {
         const payBtnDisabled = hasDisabledVisibleButtonByText('Pay & Book');
         if (payBtnDisabled) {
           stageSubmitSawActivity = true;
@@ -6200,42 +6310,75 @@ async function runEngine() {
 
       // FLOW A: E-WALLET
       if (effectiveMethod === 'E_WALLET') {
-        if (!completedSteps.has('ewallet-tab-clicked')) {
-          updateBadge('Checking IRCTC e-Wallet...', '#137333');
+        if (!isEwalletLeftTabActive()) {
+          updateBadge('Opening IRCTC e-Wallet...', '#137333');
           const clickedTab = await clickLeftPaymentTab(
-            (t) => t.includes('e-wallet') && !t.includes('wallets / cash card'),
-            () => isEwalletSufficientBalanceReady() || isEwalletInsufficientBalance() || findPayAndBookBtn()
+            isEwalletTabLabel,
+            () => isEwalletLeftTabActive(),
+            260
           );
-          if (!clickedTab) {
+          if (!clickedTab && !isEwalletLeftTabActive()) {
             const healedEw = await trySystem2VisionSelfHeal({
               stage: 'payment-ewallet',
-              stuckReason: 'IRCTC e-Wallet tab selector did not match',
-              goal: 'Click the IRCTC e-Wallet payment category tab on the left.'
+              stuckReason: 'IRCTC e-Wallet tab selector did not activate the e-Wallet pane',
+              goal: 'Click the E-Wallet (Instant Payment) tab on the left under Payment Methods.'
             });
             if (healedEw) return;
             completedSteps.add('payment-manual-handoff');
             beep(2, 780);
-            updateBadge('Select e-Wallet manually', '#e37400');
+            updateBadge('Select E-Wallet manually', '#e37400');
             return;
           }
           completedSteps.add('ewallet-tab-clicked');
         }
 
-        let lowBalance = isEwalletInsufficientBalance();
-        if (!lowBalance && !isEwalletSufficientBalanceReady()) {
-          lowBalance = Boolean(await fastWaitForMatch(() => (isEwalletInsufficientBalance() ? true : null), 180, 10));
-        }
-
-        if (lowBalance) {
-          ewalletFallbackToCreditCard = true;
-          completedSteps.delete('ipay-tab-selected');
-          completedSteps.delete('payment-triggered');
-          beep(1, 720);
-          updateBadge('Low e-Wallet balance -> Switching to Credit Card (IRCTC iPay)...', '#e37400');
+        if (hasVisibleEwalletManualPrompt()) {
+          detachTrustedInput();
+          updateBadge('Complete e-Wallet Password / OTP', '#1a73e8');
           return;
         }
 
-        await clickPayAndBookWithBadge('Complete e-Wallet Payment');
+        // If wallet balance is below the ticket fare, click IRCTC's integrated "ADD AND PAY" button inside E-Wallet
+        const addAndPayBtn =
+          findEwalletAddAndPayBtn() ||
+          (isEwalletInsufficientBalance() ? await fastWaitForMatch(findEwalletAddAndPayBtn, 240, 4) : null);
+
+        if (addAndPayBtn) {
+          completedSteps.add('payment-triggered');
+          stageSubmitSawActivity = false;
+          lastPayBookClickTime = Date.now();
+          sawRetryableSubmitError = false;
+          inFlightHoldUntil = lastPayBookClickTime + 12000;
+          payBookRetries++;
+          state.paymentStarted = true;
+          chrome.storage.local.set({ paymentStarted: true });
+          updateBadge('Opening e-Wallet Add & Pay...', '#1a73e8');
+          scrollIntoViewIfNeeded(addAndPayBtn, 12);
+          await fastFillClick(addAndPayBtn);
+          beep(1, 920);
+          return;
+        }
+
+        // If IRCTC renders a selectable right-hand e-Wallet card before enabling Pay & Book, select it cleanly
+        const ewCard = findEwalletRightCard();
+        if (ewCard && (!findPayAndBookBtn() || forceCardClick)) {
+          const ewReject = (t) =>
+            t.includes('insufficient') ||
+            t.includes('add and pay') ||
+            t.includes('multiple payment') ||
+            t.includes('irctc ipay') ||
+            t.includes('wallets / cash card');
+          await selectGatewayCardWithVerify(
+            findEwalletRightCard,
+            isEwalletRightCardText,
+            ewReject,
+            forceCardClick,
+            true,
+            40
+          );
+        }
+
+        await clickPayAndBookWithBadge('Complete e-Wallet Payment', isEwalletLeftTabActive);
         return;
       }
 
