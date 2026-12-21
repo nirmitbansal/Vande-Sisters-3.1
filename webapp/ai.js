@@ -27,7 +27,7 @@ const RAILRADAR_KEY_STORAGE = 'vande_railradar_api_key_v31';
 const RAILRADAR_QUOTA_STORAGE = 'vande_railradar_quota_v31';
 const FAMILY_PASSCODE_STORAGE = 'vande_family_passcode_v31';
 const CHAT_SESSION_STORAGE = 'vande_chat_session_v31';
-const ROUTE_CACHE_STORAGE = 'vande_railradar_route_cache_v6';
+const ROUTE_CACHE_STORAGE = 'vande_railradar_route_cache_v7';
 const ROUTE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const RAILRADAR_BASE = 'https://api.railradar.in/v1';
@@ -89,6 +89,8 @@ const FAST_CITY_MAP = {
   'lokmanya tilak': ['LTT'],
   kurla: ['LTT'],
   csmt: ['CSMT'],
+  cstm: ['CSMT'],
+  'chhatrapati shivaji': ['CSMT'],
   vt: ['CSMT'],
   mmct: ['MMCT'],
   bdts: ['BDTS'],
@@ -1360,28 +1362,50 @@ function renderRailRadarQuotaBadge(remainingOverride = null) {
   railQuotaBadge.classList.remove('hidden');
 }
 
+const LEGACY_STATION_CODE_MAP = {
+  CSTM: 'CSMT',
+  BCT: 'MMCT',
+  JHS: 'VGLJ',
+  MGS: 'DDU',
+  ALD: 'PRYJ',
+  HBJ: 'RKMP'
+};
+
+function normalizeStationCodeCanonical(rawCode) {
+  const code = String(rawCode || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  return LEGACY_STATION_CODE_MAP[code] || code;
+}
+
 function sanitizeCodeList(arr, fallbackSingle = '') {
   const raw = Array.isArray(arr) ? arr : [];
   const cleaned = [];
   const seen = new Set();
   for (const item of raw) {
-    const code = String(item || '')
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '');
+    const code = normalizeStationCodeCanonical(item);
     if (code && code.length <= 10 && !seen.has(code)) {
       seen.add(code);
       cleaned.push(code);
     }
   }
   if (cleaned.length === 0 && fallbackSingle) {
-    const single = String(fallbackSingle)
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '');
+    const single = normalizeStationCodeCanonical(fallbackSingle);
     if (single) cleaned.push(single);
   }
   return cleaned;
+}
+
+function mergeAuthoritativeCityCodes(aiCodes, localCodes) {
+  const cleanAi = sanitizeCodeList(aiCodes);
+  const cleanLocal = sanitizeCodeList(localCodes);
+  // If local parser matched a multi-station city cluster (e.g., Mumbai), keep its full ordered list first so CSMT is never dropped
+  if (cleanLocal.length > 1) {
+    return sanitizeCodeList([...cleanLocal, ...cleanAi]);
+  }
+  if (cleanAi.length > 0) return cleanAi;
+  return cleanLocal;
 }
 
 function prioritizePrimaryTerminals(codes) {
@@ -2624,7 +2648,7 @@ function normalizeRailRadarTrain(rawItem, fallbackFrom, fallbackTo) {
     (typeof rawItem.alighting === 'object' ? rawItem.alighting : null) ||
     {};
 
-  const fromCode = String(
+  const fromCode = normalizeStationCodeCanonical(
     fromSched.stationCode ||
       fromSched.station_code ||
       fromSched.code ||
@@ -2635,11 +2659,9 @@ function normalizeRailRadarTrain(rawItem, fallbackFrom, fallbackTo) {
       (typeof rawItem.fromStation === 'string' ? rawItem.fromStation : '') ||
       (typeof rawItem.from === 'string' ? rawItem.from : '') ||
       fallbackFrom
-  )
-    .trim()
-    .toUpperCase();
+  );
 
-  const toCode = String(
+  const toCode = normalizeStationCodeCanonical(
     toSched.stationCode ||
       toSched.station_code ||
       toSched.code ||
@@ -2650,9 +2672,7 @@ function normalizeRailRadarTrain(rawItem, fallbackFrom, fallbackTo) {
       (typeof rawItem.toStation === 'string' ? rawItem.toStation : '') ||
       (typeof rawItem.to === 'string' ? rawItem.to : '') ||
       fallbackTo
-  )
-    .trim()
-    .toUpperCase();
+  );
 
   const depCandidates = [
     fromSched.departureMinutes,
@@ -2976,6 +2996,8 @@ async function fetchSortedTrains(fromCodesInput, toCodesInput, isoDate) {
   if (!mergedTrains) {
     let collected = [];
 
+    let hadTransientPairFailure = false;
+
     if (!IS_LOCAL_DEV) {
       collected = await queryBatchedTerminalsHosted(fromCodes, toCodes, isoDate);
     } else {
@@ -2985,18 +3007,26 @@ async function fetchSortedTrains(fromCodesInput, toCodesInput, isoDate) {
           if (s !== d) allPairs.push([s, d]);
         }
       }
-      const pairsToRun = allPairs.slice(0, 8);
-      const settled = await Promise.allSettled(
-        pairsToRun.map(([s, d]) => queryBetweenPair(s, d, isoDate, false, apiKey))
-      );
+      // Query all Mumbai/city terminals (up to 16 pairs, matching hosted mode) PLUS a byCity=true cluster sweep
+      const pairsToRun = allPairs.slice(0, 16);
+      const requests = pairsToRun.map(([s, d]) => queryBetweenPair(s, d, isoDate, false, apiKey));
+      if ((fromCodes.length > 1 || toCodes.length > 1) && fromCodes[0] !== toCodes[0]) {
+        requests.push(queryBetweenPair(fromCodes[0], toCodes[0], isoDate, true, apiKey));
+      }
+
+      const settled = await Promise.allSettled(requests);
       for (const res of settled) {
-        if (res.status === 'fulfilled') collected.push(...res.value);
-        else if (res.reason && [401, 403, 429].includes(res.reason.status)) throw res.reason;
+        if (res.status === 'fulfilled') {
+          collected.push(...res.value);
+        } else {
+          if (res.reason && [401, 403, 429].includes(res.reason.status)) throw res.reason;
+          if (!res.reason || res.reason.status !== 404) hadTransientPairFailure = true;
+        }
       }
     }
 
     mergedTrains = mergeTrainsAcrossCityStops(collected);
-    if (mergedTrains.length > 0) {
+    if (mergedTrains.length > 0 && !hadTransientPairFailure) {
       writeCache(ROUTE_CACHE_STORAGE, cacheKey, mergedTrains);
     }
   }
@@ -6348,21 +6378,23 @@ async function runGeminiAndHandleResponse(
 
     const baseAdvisor = extractAdvisorFromParsed(parsed);
     const rawUpdates = parsed.planUpdates || {};
-    let fromCodes = sanitizeCodeList(parsed.fromStationCodes, rawUpdates.fromStation);
-    let toCodes = sanitizeCodeList(parsed.toStationCodes, rawUpdates.toStation);
+    let fromCodes = mergeAuthoritativeCityCodes(
+      sanitizeCodeList(parsed.fromStationCodes, rawUpdates.fromStation),
+      activeLocalIntent.fromCodes
+    );
+    let toCodes = mergeAuthoritativeCityCodes(
+      sanitizeCodeList(parsed.toStationCodes, rawUpdates.toStation),
+      activeLocalIntent.toCodes
+    );
     const suggestedHubs = sanitizeCodeList(parsed.suggestedHubs);
     const wantConnecting = Boolean(parsed.wantConnecting || activeLocalIntent.wantsConnecting);
 
     if (fromCodes.length === 0 && turnSearchCache.directSearch) {
       fromCodes = turnSearchCache.directSearch.fromCodes;
-    } else if (fromCodes.length === 0 && activeLocalIntent.fromCodes.length > 0) {
-      fromCodes = activeLocalIntent.fromCodes;
     }
 
     if (toCodes.length === 0 && turnSearchCache.directSearch) {
       toCodes = turnSearchCache.directSearch.toCodes;
-    } else if (toCodes.length === 0 && activeLocalIntent.toCodes.length > 0) {
-      toCodes = activeLocalIntent.toCodes;
     }
 
     const hasAnyRouteOrDateInput =
@@ -8097,10 +8129,14 @@ RULES FOR THE TRAILING JSON BLOCK:
       }
 
       const rawUpdates = parsed.planUpdates || {};
-      let fromCodes = sanitizeCodeList(parsed.fromStationCodes, rawUpdates.fromStation);
-      let toCodes = sanitizeCodeList(parsed.toStationCodes, rawUpdates.toStation);
-      if (fromCodes.length === 0 && localIntent.fromCodes.length > 0) fromCodes = localIntent.fromCodes;
-      if (toCodes.length === 0 && localIntent.toCodes.length > 0) toCodes = localIntent.toCodes;
+      let fromCodes = mergeAuthoritativeCityCodes(
+        sanitizeCodeList(parsed.fromStationCodes, rawUpdates.fromStation),
+        localIntent.fromCodes
+      );
+      let toCodes = mergeAuthoritativeCityCodes(
+        sanitizeCodeList(parsed.toStationCodes, rawUpdates.toStation),
+        localIntent.toCodes
+      );
 
       const hasAnyRouteOrDateInput =
         fromCodes.length > 0 ||

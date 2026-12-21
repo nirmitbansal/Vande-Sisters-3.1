@@ -89,18 +89,23 @@ async function handleCdpClick(tabId, msg) {
   const holdMs = Math.max(0, Math.round(msg.holdMs || 0));
 
   if (!msg.skipApproachMove && typeof msg.prevX === 'number' && typeof msg.prevY === 'number') {
-    const midX = Math.round((msg.prevX + x) / 2 + randInt(-5, 5));
-    const midY = Math.round((msg.prevY + y) / 2 + randInt(-4, 4));
-    await sendCdp(tabId, 'Input.dispatchMouseEvent', {
-      type: 'mouseMoved',
-      x: midX,
-      y: midY,
-      button: 'none',
-      buttons: 0
-    });
-    await sleep(randInt(5, 12));
+    const dist = Math.hypot(x - msg.prevX, y - msg.prevY);
+    if (dist >= 10) {
+      const t = 0.56 + Math.random() * 0.18;
+      const midX = Math.max(1, Math.round(msg.prevX + (x - msg.prevX) * t + randInt(-4, 4)));
+      const midY = Math.max(1, Math.round(msg.prevY + (y - msg.prevY) * t + randInt(-3, 3)));
+      await sendCdp(tabId, 'Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: midX,
+        y: midY,
+        button: 'none',
+        buttons: 0
+      });
+      await sleep(randInt(4, 9));
+    }
   }
 
+  // Always await mouseMoved -> mousePressed -> mouseReleased sequentially so Angular (click) bindings never drop!
   const moved = await sendCdp(tabId, 'Input.dispatchMouseEvent', {
     type: 'mouseMoved',
     x,
@@ -605,10 +610,105 @@ Return ONLY valid JSON:
   }
 }
 
+// --- Zero-DOM Toolbar Badge & Background Payment Gateway Pre-Warming (v3.3.9) ---
+const PAYMENT_GATEWAY_PREWARM_ORIGINS = [
+  'https://secure.paytmpayments.com',
+  'https://securegw.paytm.in',
+  'https://mercury-t2.phonepe.com',
+  'https://api.payu.in',
+  'https://pg.irctcpayments.com'
+];
+let lastGatewayPrewarmAt = 0;
+let lastGatewayPrewarmTag = '';
+
+function prewarmPaymentGatewaysInWorker(stageTag = '') {
+  const now = Date.now();
+  if (stageTag && stageTag === lastGatewayPrewarmTag && now - lastGatewayPrewarmAt < 12000) {
+    return;
+  }
+  if (now - lastGatewayPrewarmAt < 3500) return;
+  lastGatewayPrewarmAt = now;
+  lastGatewayPrewarmTag = stageTag || 'auto';
+
+  for (const origin of PAYMENT_GATEWAY_PREWARM_ORIGINS) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      try { ctrl.abort(); } catch (_) {}
+    }, 2400);
+    fetch(origin, {
+      method: 'GET',
+      mode: 'no-cors',
+      cache: 'no-store',
+      credentials: 'omit',
+      signal: ctrl.signal
+    })
+      .catch(() => {})
+      .finally(() => clearTimeout(timer));
+  }
+}
+
+function mapStatusToToolbarCode(rawText) {
+  const t = String(rawText || '').trim().toLowerCase();
+  if (!t) return '';
+  if (t.includes('stopped') || t === 'off') return 'OFF';
+  if (t.includes('booked') || t.includes('completed') || t.includes('pnr')) return 'DONE';
+  if (t.includes('captcha') || t.includes('otp') || t.includes('password')) return 'OTP';
+  if (t.includes('manual') || t.includes('action needed') || t.includes('check details') || t.includes('open popup')) return 'ACT';
+  if (t.includes('outside arp') || t.includes('unavailable') || t.includes('regret') || t.includes('not on train')) return 'ERR';
+  if (t.includes('ai vision') || t.includes('ai healed')) return 'AI';
+  if (t.includes('opening hit') || t.includes('hit at')) return 'HIT';
+  if (t.includes('warmup') || t.includes('pre-open')) return 'WARM';
+  if (t.includes('scan qr') || t.includes('showing qr') || t.includes('paytm') || t.includes('phonepe') || t.includes('payu') || t.includes('ipay')) return 'QR';
+  if (t.includes('e-wallet') || t.includes('add & pay') || t.includes('payment') || t.includes('pay & book')) return 'PAY';
+  if (t.includes('review')) return 'REV';
+  if (t.includes('passenger') || t.includes('master list')) return 'PSGN';
+  if (t.includes('book now') || t.includes('selected ')) return 'BOOK';
+  if (t.includes('high load') || t.includes('holding') || t.includes('retrying') || t.includes('waiting')) return 'WAIT';
+  if (t.includes('finding train') || t.includes('checking ') || t.includes('backup ')) return 'TRN';
+  if (t.includes('search') || t.includes('scouting') || t.includes('updating')) return 'SRCH';
+  if (t.includes('armed')) return 'ARM';
+  return 'RUN';
+}
+
+function setToolbarBadgeForTab(tabId, shortText, fullText, color) {
+  if (!chrome.action) return;
+  const code = String(shortText || mapStatusToToolbarCode(fullText) || '').slice(0, 4);
+  const bg = String(color || '#137333');
+  const title = fullText ? `Vande Sisters: ${fullText}` : 'Vande Sisters 3.1';
+  const target = typeof tabId === 'number' ? { tabId } : {};
+
+  try {
+    chrome.action.setBadgeText({ ...target, text: code }).catch(() => {});
+  } catch (_) {}
+  try {
+    chrome.action.setBadgeBackgroundColor({ ...target, color: bg }).catch(() => {});
+  } catch (_) {}
+  try {
+    if (typeof chrome.action.setBadgeTextColor === 'function') {
+      chrome.action.setBadgeTextColor({ ...target, color: '#FFFFFF' }).catch(() => {});
+    }
+  } catch (_) {}
+  try {
+    chrome.action.setTitle({ ...target, title }).catch(() => {});
+  } catch (_) {}
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const tabId = sender && sender.tab ? sender.tab.id : null;
   const windowId = sender && sender.tab ? sender.tab.windowId : null;
   if (!msg || !msg.type) return false;
+
+  if (msg.type === 'SET_TOOLBAR_BADGE') {
+    setToolbarBadgeForTab(tabId, msg.shortText, msg.text, msg.color);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === 'PREWARM_GATEWAYS') {
+    prewarmPaymentGatewaysInWorker(msg.stageTag || '');
+    sendResponse({ ok: true });
+    return false;
+  }
 
   if (msg.type === 'SYSTEM2_ABORT') {
     abortSystem2ForTab(tabId);
@@ -742,8 +842,11 @@ chrome.storage.onChanged.addListener((changes) => {
   if (!changes.armed) return;
   if (changes.armed.newValue) {
     userCanceledTabs.clear();
+    lastGatewayPrewarmTag = '';
+    setToolbarBadgeForTab(null, 'ARM', 'ARMED - Ready', '#137333');
     chrome.storage.local.set({ paymentStarted: false, agentAlert: null });
   } else {
     detachAllTabs();
+    setToolbarBadgeForTab(null, 'OFF', 'STOPPED', '#5f6368');
   }
 });
