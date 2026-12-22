@@ -120,7 +120,7 @@ let lastPayuQrClickAt = 0;
 let payuQrClickAttempts = 0;
 
 let lastModifySearchTime = 0;
-let nextKeepAliveDelayMs = 5200;
+let nextKeepAliveDelayMs = 10000;
 let nextRushClassDelayMs = 340;
 let rushOpenOffsetSec = 0.02 + Math.random() * 0.035;
 let rushSawPreOpen = false;
@@ -233,6 +233,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let activeAgentCdpCount = 0;
 let agentCdpDispatchUntil = 0;
 let suppressCdpForProbe = false;
+function isBackgroundProbeDomMode() {
+  return Boolean(suppressCdpForProbe || document.hidden);
+}
 let system2InFlight = false;
 let system2AbortSeq = 0;
 let lastHumanManualActionAt = 0;
@@ -524,11 +527,11 @@ async function humanClick(el, options = {}) {
   if (!el || !el.isConnected) return false;
   const {
     scrollMode = 'comfortable',
-    holdMin = 12,
-    holdMax = 28,
+    holdMin = 14,
+    holdMax = 30,
     customPoint = null,
     focusOnPress = false,
-    skipApproachMove = true,
+    skipApproachMove = false,
     skipPostClickSleep = false
   } = options;
 
@@ -591,11 +594,21 @@ async function humanClick(el, options = {}) {
     });
 
     if (cdpOk && !domClickObserved && el.isConnected) {
-      if (skipPostClickSleep) {
-        await Promise.resolve();
-      } else {
-        await sleep(18);
-      }
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (!done) { done = true; resolve(); }
+        };
+        const onLate = () => {
+          domClickObserved = true;
+          finish();
+        };
+        el.addEventListener('click', onLate, { capture: true, once: true });
+        setTimeout(() => {
+          try { el.removeEventListener('click', onLate, { capture: true }); } catch (_) {}
+          finish();
+        }, skipPostClickSleep ? 16 : 24);
+      });
     }
     try {
       el.removeEventListener('click', onObservedClick, { capture: true });
@@ -668,33 +681,33 @@ async function humanClick(el, options = {}) {
 }
 
 async function realClick(el) {
-  return humanClick(el, { scrollMode: 'comfortable', holdMin: 8, holdMax: 18, skipApproachMove: true });
+  return humanClick(el, { scrollMode: 'comfortable', holdMin: 16, holdMax: 32, skipApproachMove: false });
 }
 
 async function clickWithoutScrollJump(el) {
-  return humanClick(el, { scrollMode: 'ifNeeded', holdMin: 4, holdMax: 10, skipApproachMove: true });
+  return humanClick(el, { scrollMode: 'ifNeeded', holdMin: 12, holdMax: 24, skipApproachMove: false });
 }
 
 async function dispatchZeroScrollClick(el) {
-  return humanClick(el, { scrollMode: 'none', holdMin: 0, holdMax: 0, skipApproachMove: true });
+  return humanClick(el, { scrollMode: 'none', holdMin: 12, holdMax: 26, skipApproachMove: false });
 }
 
 async function fastFillClick(el) {
-  return humanClick(el, { scrollMode: 'ifNeeded', holdMin: 0, holdMax: 0, skipApproachMove: true });
+  return humanClick(el, { scrollMode: 'ifNeeded', holdMin: 12, holdMax: 26, skipApproachMove: false });
 }
 
 async function instantTrustedSubmitClick(el) {
   return humanClick(el, {
     scrollMode: 'ifNeeded',
-    holdMin: 0,
-    holdMax: 0,
-    skipApproachMove: true,
+    holdMin: 14,
+    holdMax: 28,
+    skipApproachMove: false,
     skipPostClickSleep: true
   });
 }
 
 async function fastFillFocusClick(el) {
-  return humanClick(el, { scrollMode: 'ifNeeded', holdMin: 0, holdMax: 0, focusOnPress: true, skipApproachMove: true });
+  return humanClick(el, { scrollMode: 'ifNeeded', holdMin: 12, holdMax: 26, focusOnPress: true, skipApproachMove: false });
 }
 
 async function fastWaitForMatch(fn, timeoutMs = 1500, intervalMs = 6, observeRoot = null) {
@@ -1204,7 +1217,7 @@ function getDeviceTimeInfo() {
 }
 
 function rollKeepAliveIntervalMs(secsToOpen) {
-  return secsToOpen > 90 ? randInt(16500, 24500) : randInt(4650, 6150);
+  return secsToOpen > 90 ? randInt(16500, 24500) : randInt(9400, 10800);
 }
 
 function rollPostOpenClassIntervalMs() {
@@ -1363,11 +1376,15 @@ async function openIrctcLoginModalIfClosed() {
 
   lastLoginModalOpenAttemptAt = Date.now();
   updateBadge('Opening IRCTC Login...', '#1a73e8');
-  dispatchDirectDomOptionClick(loginBtn);
-  let controls = await fastWaitForMatch(findIrctcLoginModalControls, 140, 8);
-  if (!controls && isVisible(loginBtn)) {
+  if (isBackgroundProbeDomMode()) {
+    dispatchDirectDomOptionClick(loginBtn);
+  } else {
     await fastFillClick(loginBtn);
-    controls = await fastWaitForMatch(findIrctcLoginModalControls, 850, 12);
+  }
+  let controls = await fastWaitForMatch(findIrctcLoginModalControls, 650, 10);
+  if (!controls && isVisible(loginBtn)) {
+    dispatchDirectDomOptionClick(loginBtn);
+    controls = await fastWaitForMatch(findIrctcLoginModalControls, 400, 12);
   }
   return Boolean(controls);
 }
@@ -2205,12 +2222,19 @@ async function fillStationAutocomplete(containerSelector, fallbackIndex, station
     const innerSpan = Array.from(matchInfo.item.querySelectorAll('span, div, strong')).find(
       (c) => isVisible(c) && extractIrctcStationCode(c.textContent || c.innerText || '') === code
     );
-    dispatchDirectDomOptionClick(matchInfo.item);
-    if (!isStationAlreadySelected(input, code) && innerSpan) {
-      dispatchDirectDomOptionClick(innerSpan);
+    if (isBackgroundProbeDomMode()) {
+      dispatchDirectDomOptionClick(matchInfo.item);
+      if (!isStationAlreadySelected(input, code) && innerSpan) {
+        dispatchDirectDomOptionClick(innerSpan);
+      }
+    } else {
+      await dispatchZeroScrollClick(matchInfo.item);
+      if (!isStationAlreadySelected(input, code) && innerSpan && isVisible(innerSpan)) {
+        await dispatchZeroScrollClick(innerSpan);
+      }
     }
 
-    await fastWaitForMatch(() => (isStationAlreadySelected(input, code) ? true : null), 120, 4);
+    await fastWaitForMatch(() => (isStationAlreadySelected(input, code) ? true : null), 140, 4);
     if (isStationAlreadySelected(input, code)) {
       blurElementForBackgroundDom(input);
       return true;
@@ -2352,14 +2376,17 @@ async function openCalendarPopup(dateInput) {
     blurElementForBackgroundDom(document.activeElement);
   }
 
-  focusElementForBackgroundDom(dateInput);
-  dispatchDirectDomOptionClick(dateInput);
-  popup = await fastWaitForMatch(findCalendarPopup, 900, 10);
-  if (popup) return popup;
-
-  if (!suppressCdpForProbe && !document.hidden) {
+  if (isBackgroundProbeDomMode()) {
+    focusElementForBackgroundDom(dateInput);
+    dispatchDirectDomOptionClick(dateInput);
+    popup = await fastWaitForMatch(findCalendarPopup, 900, 10);
+    if (popup) return popup;
+  } else {
     await fastFillFocusClick(dateInput);
     popup = await fastWaitForMatch(findCalendarPopup, 1200, 10);
+    if (popup) return popup;
+    dispatchDirectDomOptionClick(dateInput);
+    popup = await fastWaitForMatch(findCalendarPopup, 500, 10);
     if (popup) return popup;
   }
 
@@ -2471,10 +2498,10 @@ async function clickCalendarDay(popup, targetDay, useTrustedFallback = false) {
     chosenTd.querySelector('span:not(.p-ink)') ||
     chosenTd;
 
-  if (useTrustedFallback && !suppressCdpForProbe && !document.hidden) {
-    await fastFillClick(clickTarget);
-  } else {
+  if (isBackgroundProbeDomMode()) {
     dispatchDirectDomOptionClick(clickTarget);
+  } else {
+    await fastFillClick(clickTarget);
   }
   return true;
 }
@@ -2613,19 +2640,29 @@ async function selectQuota(quotaName) {
   };
 
   const trigger = quotaWrap.querySelector('.ui-dropdown, .p-dropdown, [role="button"]') || quotaWrap;
-  dispatchDirectDomOptionClick(trigger);
-  let option = await fastWaitForMatch(findQuotaOpt, 24, 3);
-  if (!option) {
+  let option = null;
+  if (isBackgroundProbeDomMode()) {
+    dispatchDirectDomOptionClick(trigger);
+    option = await fastWaitForMatch(findQuotaOpt, 900, 8);
+  } else {
     await fastFillClick(trigger);
     option = await fastWaitForMatch(findQuotaOpt, 1200, 4);
+    if (!option) {
+      dispatchDirectDomOptionClick(trigger);
+      option = await fastWaitForMatch(findQuotaOpt, 260, 4);
+    }
   }
 
   if (option) {
-    dispatchDirectDomOptionClick(option);
-    const doneFast = await fastWaitForMatch(() => (normalize(labelEl.textContent) === target ? true : null), 24, 3);
-    if (!doneFast && isVisible(option)) {
+    if (isBackgroundProbeDomMode()) {
+      dispatchDirectDomOptionClick(option);
+    } else {
       await dispatchZeroScrollClick(option);
-      await fastWaitForMatch(() => (normalize(labelEl.textContent) === target ? true : null), 70, 4);
+    }
+    const doneFast = await fastWaitForMatch(() => (normalize(labelEl.textContent) === target ? true : null), 80, 4);
+    if (!doneFast && isVisible(option)) {
+      dispatchDirectDomOptionClick(option);
+      await fastWaitForMatch(() => (normalize(labelEl.textContent) === target ? true : null), 80, 4);
     }
     return true;
   }
@@ -2747,7 +2784,7 @@ async function applyUpdatedSearchOnTrainList(plan, targetDate) {
     await chrome.storage.local.set({ needsReSearch: false });
     resetStageCounters();
     needsClassRefresh = true;
-    await humanClick(freshModifyBtn, { scrollMode: 'ifNeeded', holdMin: 12, holdMax: 24, skipApproachMove: true });
+    await humanClick(freshModifyBtn, { scrollMode: 'ifNeeded', holdMin: 16, holdMax: 32, skipApproachMove: false });
     updateBadge('Searching updated trains...', '#1a73e8');
 
     await sleep(randInt(120, 180));
@@ -2940,18 +2977,22 @@ async function clickClassTab(card, travelClass, avoidJump = false) {
     tabTile && card.contains(tabTile) && getSpacedText(tabTile).length < 44 ? tabTile : primaryTab;
   const beforeCls = clickTarget.className || '';
 
-  // Single instant 0ms click + MutationObserver-backed reaction check (wakes in <0.2ms!)
-  dispatchDirectDomOptionClick(clickTarget);
-  const reacted = await fastWaitForMatch(
-    () =>
-      hasCardInlineLoaderOrActiveTab(card, clickTarget, beforeCls) || snapshotCardDateBoxes(card) !== beforeSnap
-        ? true
-        : null,
-    36,
-    4
-  );
-  if (!reacted && isVisible(clickTarget)) {
+  // Live checkout: real hardware CDP click (isTrusted: true); background probe keeps DOM click
+  if (isBackgroundProbeDomMode()) {
+    dispatchDirectDomOptionClick(clickTarget);
+  } else {
     await instantTrustedSubmitClick(clickTarget);
+    const reacted = await fastWaitForMatch(
+      () =>
+        hasCardInlineLoaderOrActiveTab(card, clickTarget, beforeCls) || snapshotCardDateBoxes(card) !== beforeSnap
+          ? true
+          : null,
+      65,
+      4
+    );
+    if (!reacted && isVisible(clickTarget)) {
+      dispatchDirectDomOptionClick(clickTarget);
+    }
   }
   return true;
 }
@@ -3014,38 +3055,29 @@ async function trySelectBoxAndBookNow(card, matchedBox, targetDate, bookWaitMs =
     scrollIntoViewIfNeeded(matchedBox, 12);
   }
 
-  // 1. Instant 0ms synchronous DOM click on the small date box (plus inner <strong>/<div> or outer <td> if Angular bound there)
-  dispatchDirectDomOptionClick(matchedBox);
-  let bookBtn = findEnabledBookNowBtn(card);
+  // 1. Real hardware CDP click (isTrusted: true) on the target date box + scoped MutationObserver wakeup
+  await instantTrustedSubmitClick(matchedBox);
+  let bookBtn =
+    findEnabledBookNowBtn(card) ||
+    (await fastWaitForMatch(() => findEnabledBookNowBtn(card), Math.min(110, bookWaitMs), 4, card));
 
-  if (!bookBtn) {
-    await Promise.resolve();
-    bookBtn = findEnabledBookNowBtn(card);
-  }
-
-  if (!bookBtn) {
-    const innerLeaf = Array.from(matchedBox.querySelectorAll('strong, div, span, p')).find(
-      (c) => isVisible(c) && getSpacedText(c).length >= 4
-    );
-    if (innerLeaf) {
-      dispatchDirectDomOptionClick(innerLeaf);
-      await Promise.resolve();
-      bookBtn = findEnabledBookNowBtn(card);
-    }
-  }
-
-  // 2. Scoped MutationObserver on `card` (<0.2ms wakeup when Book Now enables); fallback to zero-pause CDP click on matchedBox
-  if (!bookBtn) {
-    bookBtn = await fastWaitForMatch(() => findEnabledBookNowBtn(card), Math.min(18, bookWaitMs), 4, card);
-  }
   if (!bookBtn && isVisible(matchedBox)) {
     const tdHost = matchedBox.closest('td.link, td');
-    await instantTrustedSubmitClick(matchedBox);
-    bookBtn = await fastWaitForMatch(() => findEnabledBookNowBtn(card), Math.min(120, Math.max(40, bookWaitMs - 18)), 4, card);
-    if (!bookBtn && tdHost && tdHost !== matchedBox && isVisible(tdHost)) {
+    if (tdHost && tdHost !== matchedBox && isVisible(tdHost)) {
       await instantTrustedSubmitClick(tdHost);
-      bookBtn = await fastWaitForMatch(() => findEnabledBookNowBtn(card), Math.max(40, bookWaitMs - 138), 4, card);
+      bookBtn = await fastWaitForMatch(
+        () => findEnabledBookNowBtn(card),
+        Math.min(120, Math.max(40, bookWaitMs - 110)),
+        4,
+        card
+      );
     }
+  }
+
+  // 2. Last-resort fallback only if CDP click did not enable Book Now
+  if (!bookBtn && isVisible(matchedBox)) {
+    dispatchDirectDomOptionClick(matchedBox);
+    bookBtn = await fastWaitForMatch(() => findEnabledBookNowBtn(card), Math.max(40, bookWaitMs - 230), 4, card);
   }
 
   log(`Selected date box: ${getSpacedText(matchedBox)}`, `Selected ${targetDate.variants[0].toUpperCase()}`);
@@ -3080,8 +3112,8 @@ async function handleTimedRushTrainList(plan, targetDate) {
     if (!lastModifySearchTime) {
       lastModifySearchTime = Date.now();
       nextKeepAliveDelayMs = rollKeepAliveIntervalMs(secsToOpen);
-    } else if (secsToOpen <= 90 && nextKeepAliveDelayMs > 6500) {
-      nextKeepAliveDelayMs = randInt(4650, 6150);
+    } else if (secsToOpen <= 90 && nextKeepAliveDelayMs > 11200) {
+      nextKeepAliveDelayMs = randInt(9400, 10800);
     }
 
     if (config.checkClassPreOpen && !rushCheckedClassAfterHit && secsToOpen > 3.0) {
@@ -3108,7 +3140,7 @@ async function handleTimedRushTrainList(plan, targetDate) {
           lastModifySearchTime = Date.now();
           nextKeepAliveDelayMs = rollKeepAliveIntervalMs(secsToOpen);
           rushCheckedClassAfterHit = false;
-          await humanClick(modifyBtn, { scrollMode: 'ifNeeded', holdMin: 10, holdMax: 20, skipApproachMove: true });
+          await humanClick(modifyBtn, { scrollMode: 'ifNeeded', holdMin: 16, holdMax: 32, skipApproachMove: false });
           updateBadge(`${config.label} Warmup (${clock.formatted})`, '#1a73e8');
         }
         return;
@@ -3131,12 +3163,12 @@ async function handleTimedRushTrainList(plan, targetDate) {
       lastModifySearchTime = Date.now();
       lastClassClickTime = 0;
       needsClassRefresh = true;
-      dispatchDirectDomOptionClick(modifyBtn);
+      await instantTrustedSubmitClick(modifyBtn);
       beep(1, 980);
       updateBadge(`OPENING HIT (${clock.formatted})!`, '#137333');
       const loaderStarted = await fastWaitForMatch(
         () => (isLoadingOverlayVisible() || isActionControlDisabledOrBusy(modifyBtn) ? true : null),
-        22,
+        55,
         3
       );
       if (!loaderStarted && isVisible(modifyBtn) && !isActionControlDisabledOrBusy(modifyBtn)) {
@@ -3327,35 +3359,31 @@ function canSafelyClickLabelForInput(label, input) {
 async function tickOtherPrefCheckbox(item) {
   if (isOtherPrefCheckboxChecked(item)) return true;
 
-  // 1. Sub-millisecond (0ms) synchronous DOM click path for Angular PrimeNG <p-checkbox> & native checkboxes
-  const syncTargets = [];
-  if (item.primeBox && isVisuallyRenderedBox(item.primeBox)) syncTargets.push(item.primeBox);
-  if (canSafelyClickLabelForInput(item.label, item.input)) syncTargets.push(item.label);
-  if (item.input && !syncTargets.includes(item.input)) syncTargets.push(item.input);
-  if (item.pChk && isVisuallyRenderedBox(item.pChk) && !syncTargets.includes(item.pChk)) syncTargets.push(item.pChk);
-  if (item.roleEl && isVisuallyRenderedBox(item.roleEl) && !syncTargets.includes(item.roleEl)) {
-    syncTargets.push(item.roleEl);
+  // 1. Real hardware CDP click (isTrusted: true) on visible PrimeNG box / label / input
+  const trustedTargets = [];
+  if (item.primeBox && isVisuallyRenderedBox(item.primeBox)) trustedTargets.push(item.primeBox);
+  if (canSafelyClickLabelForInput(item.label, item.input)) trustedTargets.push(item.label);
+  if (item.input && isVisuallyRenderedBox(item.input) && !trustedTargets.includes(item.input)) {
+    trustedTargets.push(item.input);
+  }
+  if (item.pChk && isVisuallyRenderedBox(item.pChk) && !trustedTargets.includes(item.pChk)) {
+    trustedTargets.push(item.pChk);
+  }
+  if (item.roleEl && isVisuallyRenderedBox(item.roleEl) && !trustedTargets.includes(item.roleEl)) {
+    trustedTargets.push(item.roleEl);
   }
 
-  for (const target of syncTargets) {
-    if (target === item.input && typeof item.input.click === 'function') {
-      item.input.click();
-    } else {
-      dispatchDirectDomOptionClick(target);
-    }
+  for (const target of trustedTargets) {
+    await fastFillClick(target);
     if (isOtherPrefCheckboxChecked(item)) return true;
-    // Flush microtask queue (~0.01ms) before trying next target so OnPush PrimeNG checkboxes never double-toggle
+    const ok = await fastWaitForMatch(() => (isOtherPrefCheckboxChecked(item) ? true : null), 40, 4);
+    if (ok) return true;
+  }
+
+  // 2. Emergency fallback only if CDP click did not toggle the checkbox
+  for (const target of trustedTargets) {
+    dispatchDirectDomOptionClick(target);
     await Promise.resolve();
-    if (isOtherPrefCheckboxChecked(item)) return true;
-  }
-
-  // 2. Trusted CDP click fallback only if synchronous DOM click was ignored
-  if (item.primeBox && isVisuallyRenderedBox(item.primeBox)) {
-    await fastFillClick(item.primeBox);
-    if (isOtherPrefCheckboxChecked(item)) return true;
-  }
-  if (canSafelyClickLabelForInput(item.label, item.input)) {
-    await fastFillClick(item.label);
     if (isOtherPrefCheckboxChecked(item)) return true;
   }
 
@@ -3421,10 +3449,9 @@ async function applyFoodPreferenceOnPsgn(plan) {
   }
 
   if (isOtherPrefCheckboxChecked(foodItem)) {
-    dispatchDirectDomOptionClick(foodItem.anchorEl);
-    await Promise.resolve();
+    await fastFillClick(foodItem.anchorEl);
     if (isOtherPrefCheckboxChecked(foodItem)) {
-      await fastFillClick(foodItem.anchorEl);
+      dispatchDirectDomOptionClick(foodItem.anchorEl);
     }
   }
   return true;
@@ -3547,10 +3574,9 @@ function findOtherPreferencesCheckboxes() {
 async function selectAllOtherPreferencesCheckboxes() {
   const sec = findOtherPreferencesSection();
   if (sec && sec.collapsedToggle && isVisible(sec.collapsedToggle)) {
-    dispatchDirectDomOptionClick(sec.collapsedToggle);
-    await Promise.resolve();
+    await fastFillClick(sec.collapsedToggle);
     if (sec.collapsedToggle.getAttribute('aria-expanded') === 'false') {
-      await fastFillClick(sec.collapsedToggle);
+      dispatchDirectDomOptionClick(sec.collapsedToggle);
     }
   }
 
@@ -3719,18 +3745,22 @@ async function selectReservationChoice(choiceText, quickCheckOnly = false) {
   };
 
   const trigger = dd.querySelector('.ui-dropdown, .p-dropdown, [role="button"]') || dd;
-  dispatchDirectDomOptionClick(trigger);
-  let option = await fastWaitForMatch(findResOpt, 24, 3);
+  await fastFillClick(trigger);
+  let option = await fastWaitForMatch(findResOpt, 320, 4);
   if (!option) {
-    await fastFillClick(trigger);
-    option = await fastWaitForMatch(findResOpt, 320, 4);
+    dispatchDirectDomOptionClick(trigger);
+    option = await fastWaitForMatch(findResOpt, 180, 4);
   }
 
   if (option) {
-    dispatchDirectDomOptionClick(option);
-    await Promise.resolve();
-    if (!matchesReservationChoiceText(getCleanText(labelEl), desired) && isVisible(option)) {
-      await dispatchZeroScrollClick(option);
+    await dispatchZeroScrollClick(option);
+    const ok = await fastWaitForMatch(
+      () => (matchesReservationChoiceText(getCleanText(labelEl), desired) ? true : null),
+      70,
+      4
+    );
+    if (!ok && isVisible(option)) {
+      dispatchDirectDomOptionClick(option);
     }
     return true;
   }
@@ -3852,23 +3882,18 @@ async function selectPaymentModeRadioOnPsgn(wantBhimUpi) {
       target.pRadio
     ].filter((el) => el && isVisible(el));
 
-    // 1. Sub-millisecond (0ms) synchronous DOM click path on PrimeNG <p-radiobutton>
-    for (const el of clickCandidates) {
-      if (el === target.radio && typeof target.radio.click === 'function') {
-        target.radio.click();
-      } else {
-        dispatchDirectDomOptionClick(el);
-      }
-      if (isTargetActive()) return true;
-      await Promise.resolve();
-      if (isTargetActive()) return true;
-    }
-
-    // 2. Trusted CDP click fallback only if synchronous DOM click didn't activate the radio
+    // 1. Real hardware CDP click (isTrusted: true) on PrimeNG <p-radiobutton>
     for (const el of clickCandidates) {
       await fastFillClick(el);
-      const ok = await fastWaitForMatch(() => (isTargetActive() ? true : null), 45, 3);
+      const ok = await fastWaitForMatch(() => (isTargetActive() ? true : null), 55, 4);
       if (ok) return true;
+    }
+
+    // 2. Fallback only if CDP click did not activate the radio
+    for (const el of clickCandidates) {
+      dispatchDirectDomOptionClick(el);
+      await Promise.resolve();
+      if (isTargetActive()) return true;
     }
 
     target.radio.click();
@@ -3903,11 +3928,15 @@ async function selectPaymentModeRadioOnPsgn(wantBhimUpi) {
       ) || leafEl;
     const box = singleRow.querySelector('.ui-radiobutton-box, .p-radiobutton-box, input[type="radio"]');
     const targetNode = box && isVisible(box) ? box : leafEl;
+    await fastFillClick(targetNode);
+    const okLeaf = await fastWaitForMatch(
+      () => (isExpectedPsgnPaymentModeActive(wantBhimUpi) ? true : null),
+      55,
+      4
+    );
+    if (okLeaf) return true;
     dispatchDirectDomOptionClick(targetNode);
     await Promise.resolve();
-    if (isExpectedPsgnPaymentModeActive(wantBhimUpi)) return true;
-    await fastFillClick(targetNode);
-    await sleep(6);
     if (isExpectedPsgnPaymentModeActive(wantBhimUpi)) return true;
   }
 
@@ -3939,11 +3968,11 @@ async function ensurePassengerRowsCount(targetCount) {
     if (currentCount >= targetCount) return true;
     const addBtn = findAddPassengerBtn();
     if (!addBtn) break;
-    dispatchDirectDomOptionClick(addBtn);
-    let grew = await fastWaitForMatch(() => getPassengerNameInputs().length > currentCount, 24, 2);
+    await fastFillClick(addBtn);
+    let grew = await fastWaitForMatch(() => getPassengerNameInputs().length > currentCount, 260, 4);
     if (!grew) {
-      await dispatchZeroScrollClick(addBtn);
-      grew = await fastWaitForMatch(() => getPassengerNameInputs().length > currentCount, 260, 4);
+      dispatchDirectDomOptionClick(addBtn);
+      grew = await fastWaitForMatch(() => getPassengerNameInputs().length > currentCount, 180, 4);
     }
     if (!grew) break;
   }
@@ -4240,20 +4269,20 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
     return false;
   }
 
-  // 1. Direct DOM event click on the exact verified <li> node (immune to viewport/infobar/DPI coordinate shifts!)
+  // 1. Real hardware CDP click (isTrusted: true) on the exact verified Master List <li>
   scrollOptionInsidePanelOnly(found.item);
-  dispatchDirectDomOptionClick(found.item);
+  await dispatchZeroScrollClick(found.item);
   if (
     await fastWaitForMatch(
       () => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null),
-      220,
-      3
+      240,
+      4
     )
   ) {
     return true;
   }
 
-  // 2. Click inner child span/div of the exact verified <li> if Angular bound listener to child template
+  // 2. Re-verify the live <li> and retry with child span/DOM click only if CDP didn't populate
   const liveMatch = findMasterListOption(nameInput, rawName);
   const targetItem = (liveMatch && liveMatch.item) || (isVisible(found.item) ? found.item : null);
   if (targetItem) {
@@ -4427,11 +4456,11 @@ async function fillSinglePassenger(rowIndex, passengerObj) {
   if (rowIndex > 0 && getPassengerNameInputs().length <= rowIndex) {
     const addBtn = findAddPassengerBtn();
     if (addBtn) {
-      dispatchDirectDomOptionClick(addBtn);
-      const grewFast = await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 24, 2);
+      await fastFillClick(addBtn);
+      const grewFast = await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 380, 4);
       if (!grewFast) {
-        await dispatchZeroScrollClick(addBtn);
-        await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 450, 4);
+        dispatchDirectDomOptionClick(addBtn);
+        await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 220, 4);
       }
     }
   }
@@ -4737,39 +4766,15 @@ async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 3
     bankTypeEl && isSingleLeftPaymentTabContainer(bankTypeEl, matcherFn) ? bankTypeEl : null;
   const rowTab = validBankType || findSingleLeftTabRow(innerTab, matcherFn);
 
-  // 1. Click innerTab first so the event bubbles UP through .bank-type and any outer *ngFor row
-  scrollIntoViewIfNeeded(innerTab, 16);
-  dispatchDirectDomOptionClick(innerTab);
-  invalidateStage6Cache();
-  if (!readyCheckFn) return true;
-  if (readyCheckFn()) return true;
-
-  await Promise.resolve();
-  invalidateStage6Cache();
-  if (readyCheckFn()) return true;
-
-  if (rowTab && rowTab !== innerTab && isVisible(rowTab)) {
-    dispatchDirectDomOptionClick(rowTab);
-    invalidateStage6Cache();
-    const fastRowOk = await fastWaitForMatch(
-      () => {
-        invalidateStage6Cache();
-        return readyCheckFn() ? true : null;
-      },
-      Math.min(28, maxWaitMs),
-      3
-    );
-    if (fastRowOk) return true;
-  }
-
-  // 2. Sequential hardware CDP_CLICK directly on innerTab (center of visible text, never outer padding)
+  // 1. Real hardware CDP_CLICK (isTrusted: true) directly on innerTab (center of visible text)
   await humanClick(innerTab, {
     scrollMode: 'ifNeeded',
-    holdMin: 6,
-    holdMax: 14,
-    skipApproachMove: true
+    holdMin: 14,
+    holdMax: 28,
+    skipApproachMove: false
   });
   invalidateStage6Cache();
+  if (!readyCheckFn) return true;
   let ok = await fastWaitForMatch(
     () => {
       invalidateStage6Cache();
@@ -4782,9 +4787,9 @@ async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 3
   if (!ok && rowTab && rowTab !== innerTab && isVisible(rowTab)) {
     await humanClick(rowTab, {
       scrollMode: 'ifNeeded',
-      holdMin: 8,
-      holdMax: 16,
-      skipApproachMove: true
+      holdMin: 14,
+      holdMax: 28,
+      skipApproachMove: false
     });
     invalidateStage6Cache();
     ok = await fastWaitForMatch(
@@ -4792,7 +4797,24 @@ async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 3
         invalidateStage6Cache();
         return readyCheckFn() ? true : null;
       },
-      160,
+      180,
+      4
+    );
+  }
+
+  // 2. Last-resort DOM fallback only if hardware clicks didn't switch the pane
+  if (!ok) {
+    dispatchDirectDomOptionClick(innerTab);
+    if (rowTab && rowTab !== innerTab && isVisible(rowTab)) {
+      dispatchDirectDomOptionClick(rowTab);
+    }
+    invalidateStage6Cache();
+    ok = await fastWaitForMatch(
+      () => {
+        invalidateStage6Cache();
+        return readyCheckFn() ? true : null;
+      },
+      60,
       4
     );
   }
@@ -5265,9 +5287,9 @@ async function clickGatewayCardCleanly(cardInfo, attempt) {
         : cardEl;
     clickedOk = await humanClick(firstTarget, {
       scrollMode: 'ifNeeded',
-      holdMin: 8,
-      holdMax: 16,
-      skipApproachMove: true
+      holdMin: 14,
+      holdMax: 28,
+      skipApproachMove: false
     });
     if (ownRadio && !ownRadio.checked) {
       ownRadio.click();
@@ -5283,9 +5305,9 @@ async function clickGatewayCardCleanly(cardInfo, attempt) {
         : cardEl;
     clickedOk = await humanClick(secondTarget, {
       scrollMode: 'ifNeeded',
-      holdMin: 8,
-      holdMax: 16,
-      skipApproachMove: true
+      holdMin: 14,
+      holdMax: 28,
+      skipApproachMove: false
     });
     invalidateStage6Cache();
     return clickedOk;
@@ -5297,10 +5319,10 @@ async function clickGatewayCardCleanly(cardInfo, attempt) {
   const target = hitEl && cardEl.contains(hitEl) && isSafeFromForeignLabel(hitEl, cardEl) ? hitEl : cardEl;
   clickedOk = await humanClick(target, {
     scrollMode: 'none',
-    holdMin: 10,
-    holdMax: 18,
+    holdMin: 14,
+    holdMax: 28,
     customPoint: { x: cx, y: cy },
-    skipApproachMove: true
+    skipApproachMove: false
   });
   invalidateStage6Cache();
   return clickedOk;
@@ -5343,18 +5365,7 @@ async function selectGatewayCardWithVerify(
     return didGatewayCardVisualStateChange(beforeSnap, afterSnap);
   };
 
-  // 1. Sub-millisecond synchronous DOM click
-  if (!forceClick) {
-    const domOk = await clickGatewayCardDomHierarchy(card, findFn, isSameTextFn, rejectTextFn, beforeSnap);
-    invalidateStage6Cache();
-    const liveAfterDom = findFn();
-    if (domOk || isSelectedOrMutated(liveAfterDom)) {
-      await fastWaitForMatch(findPayAndBookBtn, 48, 3);
-      return true;
-    }
-  }
-
-  // 2. Sequential hardware CDP_CLICKs (innerEl -> directParent -> cardEl)
+  // 1. Sequential hardware CDP_CLICKs (isTrusted: true — innerEl -> directParent -> cardEl)
   let landedHardwareClicks = 0;
   for (let attempt = 0; attempt < 3; attempt++) {
     invalidateStage6Cache();
@@ -5369,6 +5380,17 @@ async function selectGatewayCardWithVerify(
     }, 95, 4);
     if (confirmed) {
       await fastWaitForMatch(findPayAndBookBtn, 45, 3);
+      return true;
+    }
+  }
+
+  // 2. Last-resort DOM fallback only if hardware CDP clicks didn't register visual change
+  if (!forceClick) {
+    const domOk = await clickGatewayCardDomHierarchy(card, findFn, isSameTextFn, rejectTextFn, beforeSnap);
+    invalidateStage6Cache();
+    const liveAfterDom = findFn();
+    if (domOk || isSelectedOrMutated(liveAfterDom)) {
+      await fastWaitForMatch(findPayAndBookBtn, 48, 3);
       return true;
     }
   }
@@ -6305,7 +6327,7 @@ function resetStageCounters() {
   invalidateStage6Cache();
 
   lastModifySearchTime = 0;
-  nextKeepAliveDelayMs = randInt(4650, 6150);
+  nextKeepAliveDelayMs = randInt(9400, 10800);
   nextRushClassDelayMs = randInt(300, 460);
   rushOpenOffsetSec = 0.02 + Math.random() * 0.035;
   rushSawPreOpen = false;
@@ -6769,7 +6791,7 @@ async function runEngine() {
     if (url.includes('/psgninput')) {
       if (!psgnPageEnteredAt) {
         psgnPageEnteredAt = Date.now();
-        psgnMinDwellMs = 0;
+        psgnMinDwellMs = randInt(1900, 2150);
         psgnMissingAlertKey = '';
         psgnMasterRetryUsed = false;
       }
@@ -8560,7 +8582,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
               liveCtrls.captchaInp &&
               (liveCtrls.captchaInp.value || '').trim().length >= 3
             ) {
-              dispatchDirectDomOptionClick(liveCtrls.signInBtn);
+              fastFillClick(liveCtrls.signInBtn);
             }
           }, 45);
         }
