@@ -756,47 +756,299 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'OPEN_OR_FOCUS_IRCTC') {
+    openOrFocusIrctcTab(windowId).then((res) => sendResponse(res));
+    return true;
+  }
+
   if (msg.type === 'PROBE_IRCTC_SEATS') {
-    handleProbeIrctcSeats(msg).then((res) => sendResponse(res));
+    handleProbeIrctcSeats(msg, windowId).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (msg.type === 'SCOUT_IRCTC_TRAINS') {
+    handleScoutIrctcTrains(msg, windowId).then((res) => sendResponse(res));
     return true;
   }
 
   return false;
 });
 
+const IRCTC_SEARCH_URL = 'https://www.irctc.co.in/nget/train-search';
+let pendingProbeTabPromise = null;
 
-async function handleProbeIrctcSeats(msg) {
-  const store = await chrome.storage.local.get(['armed']);
-  if (store && store.armed) {
+async function reinjectBridgeIntoOpenDashboards() {
+  if (!chrome.scripting) return;
+  try {
+    const dashTabs = await chrome.tabs.query({
+      url: [
+        'http://localhost/*',
+        'http://127.0.0.1/*',
+        'https://vande-sisters-31-webapp.vercel.app/*'
+      ]
+    });
+    for (const t of dashTabs) {
+      if (t && typeof t.id === 'number') {
+        chrome.scripting.executeScript({ target: { tabId: t.id }, files: ['bridge.js'] }).catch(() => {});
+      }
+    }
+  } catch (_) {}
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  reinjectBridgeIntoOpenDashboards();
+});
+reinjectBridgeIntoOpenDashboards();
+
+function isCheckoutInProgressIrctcUrl(u) {
+  const s = String(u || '');
+  return s.includes('/psgninput') || s.includes('/reviewBooking') || s.includes('/bkgPaymentOptions');
+}
+
+function waitForTabComplete(tabId, timeoutMs = 18000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+
+    const finish = (tabObj) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+      } catch (_) {}
+      resolve(tabObj || null);
+    };
+
+    const onUpdated = (updatedId, changeInfo, tab) => {
+      if (updatedId !== tabId) return;
+      if (changeInfo.status === 'complete' || (tab && tab.status === 'complete')) {
+        finish(tab);
+      }
+    };
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    timer = setTimeout(async () => {
+      try {
+        const cur = await chrome.tabs.get(tabId);
+        finish(cur);
+      } catch (_) {
+        finish(null);
+      }
+    }, timeoutMs);
+
+    chrome.tabs
+      .get(tabId)
+      .then((cur) => {
+        if (cur && cur.status === 'complete') finish(cur);
+      })
+      .catch(() => {});
+  });
+}
+
+async function openOrFocusIrctcTab(preferredWindowId = null) {
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({ url: ['https://*.irctc.co.in/*'] });
+  } catch (_) {}
+
+  if (Array.isArray(tabs) && tabs.length > 0) {
+    tabs.sort((a, b) => {
+      const aSameWin = typeof preferredWindowId === 'number' && a.windowId === preferredWindowId ? 0 : 1;
+      const bSameWin = typeof preferredWindowId === 'number' && b.windowId === preferredWindowId ? 0 : 1;
+      if (aSameWin !== bSameWin) return aSameWin - bSameWin;
+      const score = (t) => {
+        const u = String(t.url || '');
+        if (u.includes('/train-list')) return 0;
+        if (u.includes('/train-search')) return 1;
+        if (u.includes('/nget/')) return 2;
+        return 3;
+      };
+      const sa = score(a);
+      const sb = score(b);
+      if (sa !== sb) return sa - sb;
+      return (b.lastAccessed || 0) - (a.lastAccessed || 0);
+    });
+
+    const target = tabs[0];
+    try {
+      if (typeof target.windowId === 'number') {
+        await chrome.windows.update(target.windowId, { focused: true }).catch(() => {});
+      }
+      const curUrl = String(target.url || '');
+      const needsNavToSearch = !curUrl.includes('/nget/') || /\/(?:ers|failed|summary|error)/i.test(curUrl);
+      await chrome.tabs.update(
+        target.id,
+        needsNavToSearch ? { active: true, url: IRCTC_SEARCH_URL } : { active: true }
+      );
+      return { ok: true, tabId: target.id, reused: true };
+    } catch (_) {}
+  }
+
+  try {
+    const createOpts =
+      typeof preferredWindowId === 'number'
+        ? { url: IRCTC_SEARCH_URL, active: true, windowId: preferredWindowId }
+        : { url: IRCTC_SEARCH_URL, active: true };
+    const created = await chrome.tabs
+      .create(createOpts)
+      .catch(() => chrome.tabs.create({ url: IRCTC_SEARCH_URL, active: true }));
+    if (created && typeof created.windowId === 'number') {
+      await chrome.windows.update(created.windowId, { focused: true }).catch(() => {});
+    }
+    return { ok: true, tabId: created ? created.id : null, reused: false };
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || 'Could not open IRCTC tab.' };
+  }
+}
+
+async function getOrCreateParkedIrctcProbeTab(preferredWindowId = null) {
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({
+      url: [
+        'https://*.irctc.co.in/nget/booking/train-list*',
+        'https://*.irctc.co.in/nget/train-search*',
+        'https://*.irctc.co.in/nget/*'
+      ]
+    });
+  } catch (_) {}
+
+  const usable = (Array.isArray(tabs) ? tabs : []).filter((t) => !isCheckoutInProgressIrctcUrl(t.url));
+  if (usable.length > 0) {
+    usable.sort((a, b) => {
+      const aSameWin = typeof preferredWindowId === 'number' && a.windowId === preferredWindowId ? 0 : 1;
+      const bSameWin = typeof preferredWindowId === 'number' && b.windowId === preferredWindowId ? 0 : 1;
+      if (aSameWin !== bSameWin) return aSameWin - bSameWin;
+      const aList = String(a.url || '').includes('/train-list') ? 0 : 1;
+      const bList = String(b.url || '').includes('/train-list') ? 0 : 1;
+      if (aList !== bList) return aList - bList;
+      return (b.lastAccessed || 0) - (a.lastAccessed || 0);
+    });
+    const chosen = usable[0];
+    if (chosen.discarded) {
+      try {
+        await chrome.tabs.reload(chosen.id);
+        await waitForTabComplete(chosen.id, 16000);
+      } catch (_) {}
+    }
+    return { tab: chosen, createdNew: false };
+  }
+
+  if (pendingProbeTabPromise) {
+    return pendingProbeTabPromise;
+  }
+
+  pendingProbeTabPromise = (async () => {
+    try {
+      const createOpts =
+        typeof preferredWindowId === 'number'
+          ? { url: IRCTC_SEARCH_URL, active: false, windowId: preferredWindowId }
+          : { url: IRCTC_SEARCH_URL, active: false };
+      const created = await chrome.tabs
+        .create(createOpts)
+        .catch(() => chrome.tabs.create({ url: IRCTC_SEARCH_URL, active: false }));
+      if (!created || typeof created.id !== 'number') {
+        return { tab: null, createdNew: false };
+      }
+      const readyTab = (await waitForTabComplete(created.id, 18000)) || created;
+      return { tab: readyTab, createdNew: true };
+    } catch (_) {
+      return { tab: null, createdNew: false };
+    } finally {
+      pendingProbeTabPromise = null;
+    }
+  })();
+
+  return pendingProbeTabPromise;
+}
+
+function dispatchProbeToIrctcTab(tabId, payload, timeoutMs = 34000) {
+  return new Promise((resolve) => {
+    let done = false;
+    let triedScriptInject = false;
+    const startedAt = Date.now();
+
+    // Keep MV3 service worker awake throughout multi-second background IRCTC probes
+    const swKeepAlive = setInterval(() => {
+      try {
+        chrome.storage.local.get(['armed'], () => {
+          void chrome.runtime.lastError;
+        });
+      } catch (_) {}
+    }, 8000);
+
+    const finish = (resObj) => {
+      if (done) return;
+      done = true;
+      clearInterval(swKeepAlive);
+      clearTimeout(timer);
+      resolve(resObj);
+    };
+
+    const timer = setTimeout(() => {
+      detachTab(tabId);
+      finish({
+        ok: false,
+        skippedReason: 'TIMEOUT',
+        error: 'IRCTC took too long to respond (IRCTC may be under heavy load).'
+      });
+    }, timeoutMs);
+
+    const attemptSend = () => {
+      if (done) return;
+      try {
+        chrome.tabs.sendMessage(tabId, payload, async (resp) => {
+          if (done) return;
+          if (chrome.runtime.lastError) {
+            const errMsg = String(chrome.runtime.lastError.message || '');
+            const isReceiverBooting =
+              /receiving end does not exist|could not establish connection|message port closed/i.test(errMsg);
+            if (isReceiverBooting && !triedScriptInject && chrome.scripting && Date.now() - startedAt > 1600) {
+              triedScriptInject = true;
+              try {
+                await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+              } catch (_) {}
+              setTimeout(attemptSend, 300);
+              return;
+            }
+            if (isReceiverBooting && Date.now() - startedAt < 8500) {
+              setTimeout(attemptSend, 350);
+              return;
+            }
+            finish({ ok: false, skippedReason: 'UNREACHABLE', error: errMsg || 'IRCTC tab unreachable.' });
+            return;
+          }
+          finish(resp || { ok: false, error: 'Empty response from IRCTC tab.' });
+        });
+      } catch (e) {
+        finish({ ok: false, error: (e && e.message) || 'Failed to message IRCTC tab.' });
+      }
+    };
+
+    attemptSend();
+  });
+}
+
+async function handleProbeIrctcSeats(msg, preferredWindowId = null) {
+  const store = await chrome.storage.local.get(['armed', 'warmupActive']);
+  if (store && (store.armed || store.warmupActive)) {
     return {
       ok: false,
       skippedReason: 'ARMED',
-      error: 'Agent is ARMED — stop the agent before probing live IRCTC seats.'
+      error: 'Agent is currently ARMED or warming up — click Stop first before probing live IRCTC seats.'
     };
   }
 
-  let tabs = [];
-  try {
-    tabs = await chrome.tabs.query({ url: ['https://*.irctc.co.in/nget/booking/train-list*', 'https://*.irctc.co.in/nget/train-search*'] });
-  } catch (_) {}
-
-  if (!Array.isArray(tabs) || tabs.length === 0) {
+  const { tab: targetTab } = await getOrCreateParkedIrctcProbeTab(preferredWindowId);
+  if (!targetTab || typeof targetTab.id !== 'number') {
     return {
       ok: false,
       skippedReason: 'NO_TAB',
-      error: 'No open IRCTC train-list or train-search tab found.'
+      error: 'Could not open background IRCTC tab for live seat check.'
     };
   }
 
-  // Prefer a tab already on /train-list
-  tabs.sort((a, b) => {
-    const aList = String(a.url || '').includes('/train-list') ? 0 : 1;
-    const bList = String(b.url || '').includes('/train-list') ? 0 : 1;
-    if (aList !== bList) return aList - bList;
-    return (b.lastAccessed || 0) - (a.lastAccessed || 0);
-  });
-
-  const targetTab = tabs[0];
   const probeMsg = {
     type: 'VANDE_CHECK_SEATS',
     trainNumber: String(msg.trainNumber || '').trim(),
@@ -807,46 +1059,70 @@ async function handleProbeIrctcSeats(msg) {
     classesToProbe: Array.isArray(msg.classesToProbe) ? msg.classesToProbe : ['3A', '3E', '2A', 'SL']
   };
 
-  return new Promise((resolve) => {
-    let done = false;
-    const timer = setTimeout(() => {
-      if (!done) {
-        done = true;
-        detachTab(targetTab.id);
-        resolve({ ok: false, skippedReason: 'TIMEOUT', error: 'IRCTC tab took too long to respond (check if IRCTC is still loading or showing a popup).' });
-      }
-    }, 24000);
+  return dispatchProbeToIrctcTab(targetTab.id, probeMsg, 34000);
+}
 
-    try {
-      chrome.tabs.sendMessage(targetTab.id, probeMsg, (resp) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        if (chrome.runtime.lastError) {
-          resolve({ ok: false, skippedReason: 'UNREACHABLE', error: chrome.runtime.lastError.message });
-        } else {
-          resolve(resp || { ok: false, error: 'Empty response from IRCTC tab.' });
-        }
-      });
-    } catch (e) {
-      if (!done) {
-        done = true;
-        clearTimeout(timer);
-        resolve({ ok: false, error: (e && e.message) || 'Failed to message IRCTC tab.' });
-      }
-    }
-  });
+async function handleScoutIrctcTrains(msg, preferredWindowId = null) {
+  const store = await chrome.storage.local.get(['armed', 'warmupActive']);
+  if (store && (store.armed || store.warmupActive)) {
+    return {
+      ok: false,
+      skippedReason: 'ARMED',
+      error: 'Agent is currently ARMED or warming up — click Stop first before scouting trains.'
+    };
+  }
+
+  const { tab: targetTab } = await getOrCreateParkedIrctcProbeTab(preferredWindowId);
+  if (!targetTab || typeof targetTab.id !== 'number') {
+    return {
+      ok: false,
+      skippedReason: 'NO_TAB',
+      error: 'Could not open background IRCTC tab to scout trains.'
+    };
+  }
+
+  const scoutMsg = {
+    type: 'VANDE_SCOUT_TRAINS',
+    fromStation: String(msg.fromStation || '').trim().toUpperCase(),
+    toStation: String(msg.toStation || '').trim().toUpperCase(),
+    travelDate: String(msg.travelDate || '').trim(),
+    quota: String(msg.quota || 'GENERAL').trim().toUpperCase()
+  };
+
+  return dispatchProbeToIrctcTab(targetTab.id, scoutMsg, 32000);
 }
 
 chrome.storage.onChanged.addListener((changes) => {
-  if (!changes.armed) return;
-  if (changes.armed.newValue) {
-    userCanceledTabs.clear();
-    lastGatewayPrewarmTag = '';
-    setToolbarBadgeForTab(null, 'ARM', 'ARMED - Ready', '#137333');
-    chrome.storage.local.set({ paymentStarted: false, agentAlert: null });
-  } else {
-    detachAllTabs();
-    setToolbarBadgeForTab(null, 'OFF', 'STOPPED', '#5f6368');
+  if (changes.armed) {
+    if (changes.armed.newValue) {
+      userCanceledTabs.clear();
+      lastGatewayPrewarmTag = '';
+      setToolbarBadgeForTab(null, 'ARM', 'ARMED - Ready', '#137333');
+      chrome.storage.local.set({ paymentStarted: false, agentAlert: null });
+      return;
+    }
+    chrome.storage.local.get(['warmupActive'], (d) => {
+      if (d && d.warmupActive) {
+        setToolbarBadgeForTab(null, 'WARM', 'Warming Up & Auto-Login', '#1a73e8');
+      } else {
+        detachAllTabs();
+        setToolbarBadgeForTab(null, 'OFF', 'STOPPED', '#5f6368');
+      }
+    });
+    return;
+  }
+
+  if (changes.warmupActive) {
+    if (changes.warmupActive.newValue) {
+      userCanceledTabs.clear();
+      setToolbarBadgeForTab(null, 'WARM', 'Warming Up & Auto-Login', '#1a73e8');
+    } else {
+      chrome.storage.local.get(['armed'], (d) => {
+        if (!d || !d.armed) {
+          detachAllTabs();
+          setToolbarBadgeForTab(null, 'OFF', 'STOPPED', '#5f6368');
+        }
+      });
+    }
   }
 });

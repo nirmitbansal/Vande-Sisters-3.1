@@ -11,7 +11,7 @@
   const LATEST_META_STORAGE = 'vande_latest_ext_meta_v4';
   const TARGET_RELEASE_VERSION = '';
   let latestReleaseNotes =
-    'Latest Vande Sisters extension: sub-millisecond Review & 5-tier QR Payment engine, Tatkal high-load resilience, live IRCTC seat probe, and Vision Self-Healing.';
+    'Latest Vande Sisters extension (v3.3.16): Auto live IRCTC seat & fare check on train+class selection (ConfirmTkt removed), hidden-tab PrimeNG FocusEvent probe fix, multilingual AI understanding, and 5-tier QR Payment cascade.';
   const RELEASE_NOTES_V330 = latestReleaseNotes;
 
   const TICKER_LABEL = 'IRCTC RULE';

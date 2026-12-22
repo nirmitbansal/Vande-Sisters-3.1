@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Vande Sisters 3.1",
-  "version": "3.3.14",
+  "version": "3.3.16",
   "permissions": [
     "storage",
     "debugger",
-    "tabs"
+    "tabs",
+    "scripting"
   ],
   "host_permissions": [
     "https://timeapi.io/*",

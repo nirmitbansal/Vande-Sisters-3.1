@@ -579,7 +579,7 @@ const TOOL_SAVE_NICKNAME = {
 const TOOL_PROBE_IRCTC_SEATS = {
   name: 'probe_irctc_live_seats',
   description:
-    'Check live seat/waitlist availability on an already-open, disarmed IRCTC train-list tab for a specific 5-digit train. Returns a clean fallback if no tab is open or the agent is ARMED.',
+    'Check live seat/waitlist availability and fare on IRCTC for a specific 5-digit train (auto-opens a parked background IRCTC tab if none is open, provided the agent is STOPPED).',
   parameters: {
     type: 'OBJECT',
     properties: {
@@ -594,8 +594,24 @@ const TOOL_PROBE_IRCTC_SEATS = {
   }
 };
 
+const INDIC_DIGIT_TR = {
+  '०': '0', '१': '1', '२': '2', '३': '3', '४': '4', '५': '5', '६': '6', '७': '7', '८': '8', '९': '9',
+  '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4', '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9',
+  '૦': '0', '૧': '1', '૨': '2', '૩': '3', '૪': '4', '૫': '5', '૬': '6', '૭': '7', '૮': '8', '૯': '9',
+  '੦': '0', '੧': '1', '੨': '2', '੩': '3', '੪': '4', '੫': '5', '੬': '6', '੭': '7', '੮': '8', '੯': '9',
+  '௦': '0', '௧': '1', '௨': '2', '௩': '3', '௪': '4', '௫': '5', '௬': '6', '௭': '7', '௮': '8', '௯': '9',
+  '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4', '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9'
+};
+
+function normalizeMultilingualDigits(str) {
+  return String(str || '').replace(/[०-९০-৯૦-૯੦-੯௦-௯٠-٩]/g, (d) => INDIC_DIGIT_TR[d] || d);
+}
+
+const MULTILINGUAL_LIVE_SEAT_RE =
+  /(?:\b(?:live\s*seat|seat\s*avail|seats?\s+(?:for|in|on|of)|availab(?:le|ility)|berth\s*status|berths?\s+(?:for|in|on)|probe\s*seat|check\s*(?:live\s*)?seats?|wl\s*status|waitlist\s*status|khali\s*hai|kitni\s*seat|ticket\s*milega)\b|सीट|बर्थ|खाली|जगह|जागा|சீட்|সিট|సీటు|સીટ|ਸੀਟ|സീറ്റ്|ಸೀಟು|سیٹ)/i;
+
 function selectToolsForTurn(promptText, hasImage, isVoice) {
-  const txt = String(promptText || '').trim();
+  const txt = normalizeMultilingualDigits(promptText).trim();
   const decls = [];
 
   if (isVoice) {
@@ -612,10 +628,7 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
   const asksSaveNickname =
     /\b(nick\s*name|alias|shortcut|save\s+.+\s+as|remember\s+.+\s+as|map\s+.+\s+to)\b/i.test(txt);
 
-  const asksLiveSeats =
-    /\b(live\s*seat|seat\s*avail|seats?\s+(?:for|in|on|of)|availab(?:le|ility)|berth\s*status|berths?\s+(?:for|in|on)|probe\s*seat|check\s*(?:live\s*)?seats?|wl\s*status|waitlist\s*status)\b/i.test(
-      txt
-    );
+  const asksLiveSeats = MULTILINGUAL_LIVE_SEAT_RE.test(txt);
   const fuzzyNamedForSeats = !hasTrainNo && asksLiveSeats ? matchFuzzyTrainInPrompt(txt) : null;
 
   if (hasTrainNo || fuzzyNamedForRoute || fuzzyNamedForSeats || hasImage) {
@@ -2201,8 +2214,9 @@ function extractLocalPassengers(rawText, matchedStationCodes, hasKnownRoute, ext
   return { passengers: found, aliasPassengers: aliasFound };
 }
 
+
 function parseLocalRailwayIntent(promptText, clock = getIstClockContext()) {
-  const raw = String(promptText || '').trim();
+  const raw = normalizeMultilingualDigits(promptText).trim();
   const lower = raw.toLowerCase();
   if (!raw) {
     return {
@@ -2498,17 +2512,149 @@ function buildLocalFallbackParsedPayload(localIntent, clock) {
   };
 }
 
-function buildFreeSeatAvailabilityUrl(trainNumber, fromCode, toCode, travelDateStr) {
-  const iso = anyDateToIso(travelDateStr || '');
-  const src = String(fromCode || '').trim().toUpperCase();
-  const dst = String(toCode || '').trim().toUpperCase();
-  const trNo = String(trainNumber || '').trim();
+const liveSeatCacheBySig = new Map();
+let liveSeatProbeChain = Promise.resolve();
 
-  if (src && dst && iso) {
-    const [yyyy, mm, dd] = iso.split('-');
-    return `https://www.confirmtkt.com/rbooking/trains/from/${encodeURIComponent(src)}/to/${encodeURIComponent(dst)}/${dd}-${mm}-${yyyy}`;
+function buildOrderedClassesForLiveProbe(preferredCls, trainMeta = null, activeQuota = 'GENERAL') {
+  const cleanPref = String(preferredCls || '').trim().toUpperCase();
+  const { classes } = getSelectableClassesForTrain(trainMeta, activeQuota);
+  const ordered = [];
+  if (cleanPref && VALID_CLASSES.has(cleanPref)) ordered.push(cleanPref);
+  for (const c of classes) {
+    if (!ordered.includes(c)) ordered.push(c);
+    if (ordered.length >= 4) break;
   }
-  return `https://www.confirmtkt.com/train-seat-availability/${encodeURIComponent(trNo)}`;
+  return ordered.length > 0 ? ordered : ['3A', '2A', 'SL', '3E'];
+}
+
+function requestSerializedIrctcSeatProbe(args) {
+  const sig = `${args.trainNumber || ''}|${args.fromStation || ''}|${args.toStation || ''}|${args.travelDate || ''}|${args.quota || 'GENERAL'}|${(args.classesToProbe || []).join(',')}`;
+  const cached = liveSeatCacheBySig.get(sig);
+  if (cached && Date.now() - cached.at < 45000) {
+    return Promise.resolve(cached.outcome);
+  }
+
+  const nextTask = liveSeatProbeChain
+    .catch(() => {})
+    .then(async () => {
+      const freshCached = liveSeatCacheBySig.get(sig);
+      if (freshCached && Date.now() - freshCached.at < 45000) {
+        return freshCached.outcome;
+      }
+      const outcome = await runToolProbeIrctcSeats(args);
+      if (outcome && outcome.result && outcome.result.ok) {
+        liveSeatCacheBySig.set(sig, { at: Date.now(), outcome });
+      }
+      return outcome;
+    });
+
+  liveSeatProbeChain = nextTask.catch(() => {});
+  return nextTask;
+}
+
+function renderInlineCardLiveSeats(statusHost, probeResult, trainMeta, onSelectClassChip) {
+  if (!statusHost) return;
+  statusHost.replaceChildren();
+  statusHost.classList.remove('hidden');
+
+  if (!probeResult || !probeResult.ok || !Array.isArray(probeResult.results) || probeResult.results.length === 0) {
+    const errEl = document.createElement('div');
+    errEl.className = 'train-class-note';
+    errEl.style.color = '#fca5a5';
+    errEl.textContent = `⚠️ ${(probeResult && probeResult.error) || 'Live IRCTC seat status unavailable right now.'}`;
+    statusHost.appendChild(errEl);
+    return;
+  }
+
+  if (typeof window.VandeRenderFormLiveSeats === 'function') {
+    window.VandeRenderFormLiveSeats(probeResult.trainNumber, probeResult.results);
+  }
+
+  const head = document.createElement('div');
+  head.className = 'train-class-picker-head';
+  head.textContent = `💺 Live IRCTC Status · ${probeResult.fromStation} → ${probeResult.toStation} (${probeResult.travelDate} · ${probeResult.quota || 'GENERAL'})`;
+  statusHost.appendChild(head);
+
+  const row = document.createElement('div');
+  row.className = 'train-class-chips';
+  for (const item of probeResult.results) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    const up = String(item.status || '').toUpperCase();
+    const isAvl = /AVAILABLE|CURR_AVBL|AVBL|AVL/.test(up) && !/NOT\s*AVAILABLE/.test(up);
+    const isRac = /\bRAC\b/.test(up);
+    chip.className = `train-class-chip ${sessionRequestedClass === item.travelClass ? 'active' : ''}`.trim();
+    if (isAvl) chip.style.borderColor = 'rgba(74, 222, 128, 0.75)';
+    else if (isRac) chip.style.borderColor = 'rgba(251, 191, 36, 0.75)';
+    chip.textContent = `${item.travelClass}: ${item.status}${item.fare ? ` · ${item.fare}` : ''}`;
+    chip.addEventListener('click', () => {
+      if (typeof onSelectClassChip === 'function') onSelectClassChip(item.travelClass, item);
+    });
+    row.appendChild(chip);
+  }
+  statusHost.appendChild(row);
+}
+
+async function autoAnnounceLiveSeatsForSelection({
+  trainMeta,
+  fromStation,
+  toStation,
+  travelDate,
+  quota,
+  selectedClass,
+  cardStatusHost = null,
+  announceInChat = true
+}) {
+  if (!trainMeta || !trainMeta.trainNumber) return null;
+  if (typeof currentArmed !== 'undefined' && currentArmed) return null;
+
+  const clock = getIstClockContext();
+  const effectiveDate = travelDate || isoToDdMmYyyy(clock.tomorrowIso);
+  const effectiveQuota = String(quota || readFormAsPlan().quota || 'GENERAL').toUpperCase();
+  const classesToProbe = buildOrderedClassesForLiveProbe(selectedClass, trainMeta, effectiveQuota);
+
+  if (cardStatusHost) {
+    cardStatusHost.classList.remove('hidden');
+    cardStatusHost.innerHTML = `<div class="train-class-note">🔎 Checking live IRCTC seats &amp; fare for #${trainMeta.trainNumber} (${selectedClass || classesToProbe[0]})...</div>`;
+  }
+
+  const outcome = await requestSerializedIrctcSeatProbe({
+    trainNumber: trainMeta.trainNumber,
+    fromStation,
+    toStation,
+    travelDate: effectiveDate,
+    quota: effectiveQuota,
+    classesToProbe
+  });
+  const res = (outcome && outcome.result) || { ok: false, error: 'Probe failed.' };
+
+  if (cardStatusHost) {
+    renderInlineCardLiveSeats(cardStatusHost, res, trainMeta, (pickedCls) => {
+      lockExplicitTravelClass(pickedCls, { silentToast: false, trainLabel: `#${trainMeta.trainNumber}` });
+    });
+  } else if (res.ok && typeof window.VandeRenderFormLiveSeats === 'function') {
+    window.VandeRenderFormLiveSeats(res.trainNumber, res.results);
+  }
+
+  if (announceInChat) {
+    if (res.ok && Array.isArray(res.results) && res.results.length > 0) {
+      const primaryHit =
+        res.results.find((r) => r.travelClass === selectedClass) || res.results[0];
+      const others = res.results
+        .filter((r) => r !== primaryHit)
+        .map((r) => `**${r.travelClass}**: \`${r.status}\`${r.fare ? ` (${r.fare})` : ''}`)
+        .join(' · ');
+      const md = `💺 **Live IRCTC Seat Status — #${res.trainNumber}${trainMeta.trainName ? ` ${trainMeta.trainName}` : ''}** (${res.fromStation} → ${res.toStation} on **${res.travelDate}**, ${effectiveQuota}):\n- Selected **${primaryHit.travelClass}**: **\`${primaryHit.status}\`**${primaryHit.fare ? ` · **${primaryHit.fare}**` : ''}${others ? `\n- Other classes: ${others}` : ''}`;
+      addChatBubble('bot', md, { toolTraces: outcome && outcome.trace ? [outcome.trace] : [] });
+    } else if (res.error) {
+      addChatBubble(
+        'bot',
+        `⚠️ Could not read live IRCTC seats for **#${trainMeta.trainNumber}**: ${res.error}`,
+        { toolTraces: outcome && outcome.trace ? [outcome.trace] : [] }
+      );
+    }
+  }
+  return res;
 }
 
 // --- Time, Day-Shift & Schedule Normalization Helpers ---
@@ -3693,7 +3839,7 @@ async function runToolProbeIrctcSeats(args) {
     const timer = setTimeout(() => {
       pendingSeatProbeResolvers.delete(requestId);
       resolve({ ok: false, skippedReason: 'TIMEOUT', error: 'IRCTC tab took too long to respond.' });
-    }, 25000);
+    }, 34000);
     pendingSeatProbeResolvers.set(requestId, (data) => {
       clearTimeout(timer);
       resolve(data);
@@ -3708,14 +3854,18 @@ async function runToolProbeIrctcSeats(args) {
     const reasonCode = (resp && resp.skippedReason) || 'UNAVAILABLE';
     const shortStatus =
       reasonCode === 'NO_TAB'
-        ? 'no IRCTC tab'
+        ? 'could not open IRCTC tab'
         : reasonCode === 'TIMEOUT'
-        ? 'IRCTC tab timed out'
+        ? 'IRCTC timed out'
         : reasonCode === 'ARMED'
         ? 'skipped: ARMED'
-        : reasonCode === 'UNREACHABLE'
-        ? 'reload IRCTC tab'
-        : 'probe unavailable';
+        : reasonCode === 'UNREACHABLE' || reasonCode === 'BRIDGE_ERROR'
+        ? 'refresh page / extension'
+        : reasonCode === 'SEARCH_FILL_FAILED'
+        ? 'station/date fill retry needed'
+        : reasonCode === 'TRAIN_NOT_ON_DATE'
+        ? 'not running on date'
+        : (resp && resp.error && resp.error.slice(0, 34)) || 'probe unavailable';
     return {
       trace: { label: `Live Seat Probe: ${trainNumber} (${fromStation}→${toStation} · ${shortStatus})`, warn: true },
       result: {
@@ -3734,6 +3884,9 @@ async function runToolProbeIrctcSeats(args) {
 
   if (trainMeta && Array.isArray(resp.availableClassesOnTrain) && resp.availableClassesOnTrain.length > 0) {
     trainMeta.classes = resp.availableClassesOnTrain;
+  }
+  if (Array.isArray(resp.results) && resp.results.length > 0 && typeof window.VandeRenderFormLiveSeats === 'function') {
+    window.VandeRenderFormLiveSeats(trainNumber, resp.results);
   }
 
   return {
@@ -4170,13 +4323,25 @@ function scoreAndPickBestTrain(trains, userText, isoDate, activeQuota, requested
   };
 }
 
-function userExplicitlyMentionedClassInText(rawPromptText, activeLocalIntent) {
+function userExplicitlyMentionedClassInText(rawPromptText, activeLocalIntent, parsedAiObj = null) {
   if (activeLocalIntent && activeLocalIntent.explicitClass) return true;
-  const txt = String(rawPromptText || '');
-  if (/\b(non[\s-]*ac|sleeper|sl|3a|3ac|3e|2a|2ac|1a|1ac|cc|ec|2s|chair\s*car|first\s*ac|second\s*ac|third\s*ac)\b/i.test(txt)) {
+  if (parsedAiObj && parsedAiObj.userStatedClass === true) return true;
+  const txt = normalizeMultilingualDigits(rawPromptText || '');
+  if (
+    /\b(non[\s-]*ac|sleeper|sleepr|sada|shayan|thanda|bina\s*ac|teen\s*ac|do\s*ac|ek\s*ac|sl|3a|3ac|3e|2a|2ac|1a|1ac|cc|ec|2s|chair\s*car|first\s*ac|second\s*ac|third\s*ac)\b/i.test(
+      txt
+    )
+  ) {
     return true;
   }
   if (/\bac\b/i.test(txt)) return true;
+  if (
+    /(?:स्लीपर|शयनयान|एसी|वातानुकूलित|चेयर\s*कार|सेकंड\s*सिटिंग|जनरल|थर्ड\s*एसी|सेकंड\s*एसी|फर्स्ट\s*एसी|স্লিপার|এসি|ஸ்லீப்பர்|ஏசி|స్లీపర్|ఏసీ|ಸ್ಲೀಪರ್|ಎಸಿ|സ്ലീപ്പർ|എസി|સ્લીપર|એસી|ਸਲੀਪਰ|ਏਸੀ|سلیپر|اے\s*سی)/i.test(
+      txt
+    )
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -4464,7 +4629,8 @@ function extractAdvisorFromParsed(parsed) {
   const tip = /^(?:WRONG_DIRECTION|NO_HALT_FROM|NO_HALT_TO|SAME_STATION|TERMINATES_AT_FROM|NO_TAB|ARMED|TIMEOUT)$/i.test(rawTip)
     ? ''
     : rawTip;
-  const verdict = typeof parsed.analystVerdict === 'string' ? parsed.analystVerdict.trim() : '';
+  const rawVerdict = typeof parsed.analystVerdict === 'string' ? parsed.analystVerdict.trim() : '';
+  const verdict = /^[A-Z0-9_]{10,}$/.test(rawVerdict) ? '' : rawVerdict;
   const topTrainNo =
     typeof parsed.recommendedTrainNumber === 'string' ? parsed.recommendedTrainNumber.trim() : '';
   const clarifyingQuestion =
@@ -4603,8 +4769,23 @@ function applyAdvisorUiState(advisorHost, clarifyHost, chipsHost, listWrap, advi
           clarifyHost.replaceChildren();
           const doneBox = document.createElement('div');
           doneBox.className = 'ai-clarify-box';
-          doneBox.textContent = `✓ Travel Class set to ${CLASS_DISPLAY_LABELS[pickedCls] || pickedCls} for Train #${curForm.trainNumber}.`;
+          doneBox.textContent = `✓ Travel Class set to ${CLASS_DISPLAY_LABELS[pickedCls] || pickedCls} for Train #${curForm.trainNumber} — checking live IRCTC seats...`;
           clarifyHost.appendChild(doneBox);
+          const updatedForm = readFormAsPlan();
+          const trMeta = knownTrainsByNumber.get(updatedForm.trainNumber) || {
+            trainNumber: updatedForm.trainNumber,
+            trainName: '',
+            classes: []
+          };
+          autoAnnounceLiveSeatsForSelection({
+            trainMeta: trMeta,
+            fromStation: updatedForm.fromStation,
+            toStation: updatedForm.toStation,
+            travelDate: updatedForm.travelDate,
+            quota: updatedForm.quota,
+            selectedClass: pickedCls,
+            announceInChat: true
+          });
           return;
         }
         if (aiSendBtn.disabled) return;
@@ -4751,7 +4932,7 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
       const seatsBtn = document.createElement('button');
       seatsBtn.type = 'button';
       seatsBtn.className = 'btn-light train-select-btn';
-      seatsBtn.textContent = 'Seats ↗';
+      seatsBtn.textContent = '🔎 Seats';
 
       const refreshCardMeta = () => {
         depDiv.textContent = activeVariant.depTime || '--:--';
@@ -4784,7 +4965,7 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
         if (activeVariant.duration) metaParts.push(activeVariant.duration);
         if (tr.classes && tr.classes.length > 0) metaParts.push(tr.classes.join(', '));
         metaDiv.textContent = metaParts.join(' · ');
-        seatsBtn.title = `Open free live seat availability on ConfirmTkt (${activeVariant.fromStation} → ${activeVariant.toStation})`;
+        seatsBtn.title = `Check live IRCTC seat availability & fare (${activeVariant.fromStation} → ${activeVariant.toStation})`;
       };
       refreshCardMeta();
 
@@ -4820,19 +5001,36 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
         infoCol.appendChild(stopsRow);
       }
 
-      seatsBtn.addEventListener('click', () => {
-        const current = readFormAsPlan();
-        const url = buildFreeSeatAvailabilityUrl(
-          tr.trainNumber,
-          activeVariant.fromStation,
-          activeVariant.toStation,
-          current.travelDate
-        );
-        window.open(url, '_blank', 'noopener,noreferrer');
-      });
-
       const classPickerHost = document.createElement('div');
       classPickerHost.className = 'train-class-picker hidden';
+
+      const liveSeatsHost = document.createElement('div');
+      liveSeatsHost.className = 'train-class-picker hidden';
+
+      seatsBtn.addEventListener('click', async () => {
+        const current = readFormAsPlan();
+        const probeDate =
+          (trainPayload.isoDate && isoToDdMmYyyy(trainPayload.isoDate)) ||
+          current.travelDate ||
+          isoToDdMmYyyy(renderClock.tomorrowIso);
+        seatsBtn.disabled = true;
+        seatsBtn.textContent = 'Checking...';
+        try {
+          await autoAnnounceLiveSeatsForSelection({
+            trainMeta: tr,
+            fromStation: activeVariant.fromStation,
+            toStation: activeVariant.toStation,
+            travelDate: probeDate,
+            quota: current.quota || 'GENERAL',
+            selectedClass: requestedClass || sessionRequestedClass || '',
+            cardStatusHost: liveSeatsHost,
+            announceInChat: false
+          });
+        } finally {
+          seatsBtn.disabled = false;
+          seatsBtn.textContent = '🔎 Seats';
+        }
+      });
 
       const loadTrainRouteOntoForm = (explicitCls = '') => {
         listWrap.querySelectorAll('.train-card').forEach((c) => {
@@ -4947,6 +5145,18 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
               showToast(
                 `Selected ${tr.trainNumber} (${activeVariant.fromStation} → ${activeVariant.toStation}, ${nextClass})${dayNote}${modeNote}`
               );
+              const curAfterPick = readFormAsPlan();
+              await autoAnnounceLiveSeatsForSelection({
+                trainMeta: tr,
+                fromStation: activeVariant.fromStation,
+                toStation: activeVariant.toStation,
+                travelDate:
+                  (trainPayload.isoDate && isoToDdMmYyyy(trainPayload.isoDate)) || curAfterPick.travelDate,
+                quota: curAfterPick.quota,
+                selectedClass: nextClass,
+                cardStatusHost: liveSeatsHost,
+                announceInChat: true
+              });
             }
           }
         });
@@ -5021,6 +5231,18 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
         showToast(
           `Selected ${tr.trainNumber} (${activeVariant.fromStation} → ${activeVariant.toStation}, ${nextClass})${dayNote}${modeNote}`
         );
+        const curAfterSelect = readFormAsPlan();
+        autoAnnounceLiveSeatsForSelection({
+          trainMeta: tr,
+          fromStation: activeVariant.fromStation,
+          toStation: activeVariant.toStation,
+          travelDate:
+            (trainPayload.isoDate && isoToDdMmYyyy(trainPayload.isoDate)) || curAfterSelect.travelDate,
+          quota: curAfterSelect.quota,
+          selectedClass: nextClass,
+          cardStatusHost: liveSeatsHost,
+          announceInChat: true
+        });
       });
 
       const actionsDiv = document.createElement('div');
@@ -5028,7 +5250,7 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
       actionsDiv.append(seatsBtn, watchBtn, selectBtn);
 
       topRow.append(timeCol, infoCol, actionsDiv);
-      card.append(topRow, classPickerHost);
+      card.append(topRow, classPickerHost, liveSeatsHost);
 
       if (
         !restoringChatBubble &&
@@ -5328,7 +5550,7 @@ function buildSystemInstruction(hasActiveTools = false) {
     ? `Tool Rules:
 - SPECIFIC TRAIN PRIORITY (CRITICAL): Whenever the user asks about a specific 5-digit train (e.g. "Check live seats for 12951", "seats in 12951", "details of 12951") WITHOUT explicitly stating origin/destination stations in the current message, treat THAT train as the user's new focus! Do NOT force an older trip's unrelated route (like ASR->MMCT or stale form stations) onto it and do NOT reject it as WRONG_DIRECTION. Call "inspect_train_schedule" with ONLY trainNumber (omit fromStation/toStation) or call "probe_irctc_live_seats" directly for that train, and answer specifically for THAT train using its real origin -> destination (e.g. MMCT -> NDLS for 12951). Put that train's trainNumber, fromStation, and toStation into planUpdates with isNewTrip: true so the form and card reflect the exact train the user requested.
 - ROUTE VERIFICATION: Pass fromStation/toStation into "inspect_train_schedule" ONLY when the user explicitly names stations in the same message (e.g. "Does 19666 go from Dhaulpur to Jaipur?") or picks a train from the current route's train list. If WRONG_DIRECTION or NO_HALT on an explicitly requested route, warn clearly and suggest direct trains.
-- LIVE SEAT PROBE: Whenever the user asks for live seats, seat availability, berth status, or waitlist status, ALWAYS call "probe_irctc_live_seats" for the requested train. If it returns ok:true, present the exact class-by-class status & fare cleanly. If it returns ok:false (e.g. NO_TAB or ARMED), still give the train's schedule & route for THAT exact train and mention in 1 concise line why live IRCTC berth counts couldn't be read (e.g. open an IRCTC train-list tab and keep agent STOPPED, or click Seats ↗ on the train card below).
+- LIVE SEAT PROBE: Whenever the user asks for live seats, seat availability, berth status, or waitlist status (in ANY language or script), OR selects/specifies both a 5-digit train AND a travel class, ALWAYS call "probe_irctc_live_seats" for that train. If it returns ok:true, present the exact class-by-class status & fare cleanly in the user's language. If it returns ok:false, still give the train's schedule & route for THAT exact train and mention in 1 concise line why live IRCTC berth counts couldn't be read (e.g. keep the agent STOPPED or click 🔎 Seats on the train card below). NEVER output placeholder uppercase strings like SCHEDULE_FETCHED_LIVE_SEATS_PENDING.
 - NEVER put raw internal error codes like "WRONG_DIRECTION" or "NO_HALT_FROM" inside "advisorTip".
 - Call "save_family_nickname" when asked to save/remember a family nickname or family memory profile.`
     : `Speed Note: Do NOT invent train numbers. Set "searchTrains": true whenever both origin and destination are known and no specific 5-digit trainNumber was selected, or "wantConnecting": true if 1-stop connecting trains are requested.`;
@@ -5344,7 +5566,7 @@ ${toolGuidance}
 Popular Named Train Reference (for fuzzy/voice/halt checks): Golden Temple Mail=12903(MMCT->ASR)/12904(ASR->MMCT), Paschim Exp=12925(MMCT->ASR)/12926(ASR->MMCT), Avantika Exp=12961(MMCT->INDB)/12962(INDB->MMCT), Mumbai Rajdhani=12951/12952, August Kranti=12953/12954, Punjab Mail=12137/12138, Sachkhand=12715/12716, Pushpak=12534/12533, Kushinagar=22538/22537, Kamayani=11071/11072, Gitanjali=12859/12860, Konkan Kanya=20111/20112, Deccan Queen=12123/12124, Kerala Exp=12625/12626, Tamil Nadu Exp=12621/12622, Karnataka Exp=12627/12628, Coromandel=12841/12842.
 
 Agent Rules:
-1. Understand English, Hindi, Hinglish, voice audio (put verbatim speech in "transcript", else ""), or ticket/timetable images. Keep "reply" concise, crisp, and agentic.
+1. UNIVERSAL MULTILINGUAL UNDERSTANDING: Understand ANY human language, script, regional Indian language (Hindi, Hinglish, Marathi, Gujarati, Punjabi, Bengali, Tamil, Telugu, Kannada, Malayalam, Odia, Urdu), foreign language, broken grammar, shorthand, slang, voice audio (put verbatim speech in "transcript", else ""), or ticket/timetable images. Reply naturally in the user's own language/script (or Hinglish/English matching how they wrote), while ALWAYS converting station codes (e.g. "JP", "MMCT", "CSMT", "NDLS"), dates ("DD/MM/YYYY"), class codes ("3A", "2A", "SL"), and passenger names (transliterated uppercase Latin letters for IRCTC Master List matching) into canonical IRCTC format inside JSON. Set "userStatedClass": true whenever the user expressed a class in any language or script.
 2. IRCTC Booking Window Intelligence (calculated from Train Origin Date = Boarding Date minus (Day - 1)):
    - 60-Day ARP opens at 08:00 AM IST, 60 days prior to train origin date. If Train Origin Date equals ${clock.arp60DayIst}, check Current Time (${clock.time12h}): before 08:00 AM IST it opens at 08:00 AM IST today (mode "ARP"); after 08:00 AM IST it ALREADY opened at 08:00 AM IST today and immediate booking is open now (mode "NORMAL").
    - Tatkal opens 1 day prior to train origin date: 10:00 AM IST for AC (2A, 3A, 3E, CC) and 11:00 AM IST for Non-AC (SL, 2S). Tatkal is NOT offered in 1A or EC, and max 4 passengers are allowed per Tatkal PNR.
@@ -5375,7 +5597,7 @@ Agent Rules:
    mode ("NORMAL"|"ARP"), quota ("GENERAL"|"TATKAL"|"PREMIUM TATKAL"|"LADIES"|"LOWER BERTH/SR.CITIZEN"), travelDate ("DD/MM/YYYY"), fromStation, toStation, trainNumber, travelClass ("SL"|"3E"|"3A"|"2A"|"1A"|"CC"|"EC"|"2S"|""), backupClass, paymentMethod ("QR_SCAN"|"CREDIT_CARD"|"NETBANKING"|"E_WALLET"), netbankingBank, foodPreference ("WANT_FOOD"|"NO_FOOD"), reservationChoice ("", "Book, only if all berths are allotted in same coach.", "Book, only if at least 1 lower berth is allotted.", "Book, only if 2 lower berths are allotted."), passengers ([{ "name": "UPPERCASE NAME", "age": "", "gender": "", "berth": "" }]).
 
 Return ONLY valid JSON:
-{"transcript":"","reply":"","advisorTip":"","recommendedTrainNumber":"","analystVerdict":"","clarifyingQuestion":"","suggestedReplies":[],"isNewTrip":false,"applyToForm":true,"searchTrains":false,"wantConnecting":false,"fromStationCodes":[],"toStationCodes":[],"suggestedHubs":[],"planUpdates":{}}`;
+{"transcript":"","reply":"","userStatedClass":false,"advisorTip":"","recommendedTrainNumber":"","analystVerdict":"","clarifyingQuestion":"","suggestedReplies":[],"isNewTrip":false,"applyToForm":true,"searchTrains":false,"wantConnecting":false,"fromStationCodes":[],"toStationCodes":[],"suggestedHubs":[],"planUpdates":{}}`;
 }
 
 function extractJsonObject(rawText) {
@@ -6416,7 +6638,7 @@ async function runGeminiAndHandleResponse(
     const hadClassBeforeTurn = Boolean(sessionRequestedClass && !treatAsNewTrip);
     if (
       !hadClassBeforeTurn &&
-      !userExplicitlyMentionedClassInText(effectiveUserText, activeLocalIntent) &&
+      !userExplicitlyMentionedClassInText(effectiveUserText, activeLocalIntent, parsed) &&
       !hasExplicitProfilePreferredClassForTurn(rawUpdates, activeLocalIntent)
     ) {
       delete rawUpdates.travelClass;
@@ -6576,6 +6798,31 @@ async function runGeminiAndHandleResponse(
           ? `Loaded Train #${focusedTrain.trainNumber} (${focusedTrain.fromStation} → ${focusedTrain.toStation})`
           : 'Processed request!'
       );
+      if (
+        !turnSearchCache.probedTrain &&
+        latestPlan &&
+        /^\d{5}$/.test(String(latestPlan.trainNumber || '')) &&
+        Boolean(sessionRequestedClass) &&
+        latestPlan.fromStation &&
+        latestPlan.toStation &&
+        latestPlan.travelDate &&
+        !(typeof currentArmed !== 'undefined' && currentArmed)
+      ) {
+        const trMeta = focusedTrain || knownTrainsByNumber.get(latestPlan.trainNumber) || {
+          trainNumber: latestPlan.trainNumber,
+          trainName: '',
+          classes: []
+        };
+        autoAnnounceLiveSeatsForSelection({
+          trainMeta: trMeta,
+          fromStation: latestPlan.fromStation,
+          toStation: latestPlan.toStation,
+          travelDate: latestPlan.travelDate,
+          quota: latestPlan.quota,
+          selectedClass: sessionRequestedClass,
+          announceInChat: true
+        });
+      }
       return;
     }
 
@@ -6653,7 +6900,7 @@ async function runGeminiAndHandleResponse(
 
       addChatBubble(
         'bot',
-        parsed.reply || 'Details filled! Click Seats ↗, 🔔 Watch, or Select to load a train:',
+        parsed.reply || 'Details filled! Click 🔎 Seats, 🔔 Watch, or Select to load a train:',
         {
           trains: rr.trains,
           requestedClass: sessionRequestedClass,
@@ -6666,7 +6913,7 @@ async function runGeminiAndHandleResponse(
         }
       );
       showToast(
-        `Found ${rr.trains.length} train(s) across [${rr.checkedToCodes.join(', ')}] — click Seats ↗, 🔔, or Select!`
+        `Found ${rr.trains.length} train(s) across [${rr.checkedToCodes.join(', ')}] — click 🔎 Seats, 🔔, or Select!`
       );
     } catch (rrErr) {
       addChatBubble('err', `Details filled on the right, but RailRadar train search failed: ${rrErr.message}`);
@@ -7778,8 +8025,9 @@ addChatBubble('bot', WELCOME_MSG, null, { persist: false });
       );
 
     const isPureInfoQuestion =
-      (raw.includes('?') || /\b(what\s+is|how\s+does|when\s+does|compare|which\s+is\s+better|difference\s+between)\b/i.test(raw)) &&
-      !/\b(book|set|fill|update|change|switch|select|add|for\s+[a-z]{2,})\b/i.test(raw) &&
+      /\b(what\s+is\s+arp|how\s+does\s+tatkal|difference\s+between)\b/i.test(raw) &&
+      localIntent.fromCodes.length === 0 &&
+      localIntent.toCodes.length === 0 &&
       localIntent.passengers.length === 0;
 
     const hasConcreteTripOrEditSignal =
@@ -7856,8 +8104,9 @@ Current Right-Hand IRCTC Form: ${JSON.stringify(currentPlan)}
 ${railheadNotes.length > 0 ? `Relevant Railhead Notes:\n- ${railheadNotes.join('\n- ')}` : ''}
 ${preAnalysisHints.length > 0 ? `Local Fuzzy & Validation Signals:\n- ${preAnalysisHints.join('\n- ')}` : ''}
 
-CONVERSATIONAL & SPELLING INTELLIGENCE RULES:
+CONVERSATIONAL, MULTILINGUAL & SPELLING INTELLIGENCE RULES:
 1. FIRST, write a natural, warm, direct Markdown response to the user:
+   - ANY LANGUAGE, SCRIPT OR BROKEN GRAMMAR: Understand ANY language or script — Hindi, Hinglish, Marathi, Gujarati, Punjabi, Bengali, Tamil, Telugu, Kannada, Malayalam, Odia, Urdu, any foreign language, broken English, fragments, shorthand (e.g., "jp to mmct kal 3a", "जयपुर से मुंबई कल 3एसी", "மும்பை டெல்லி நாளை"), or slang. Reply naturally matching the user's language/script (or Hinglish/English as written), while ALWAYS outputting canonical uppercase Latin IRCTC station codes ("JP", "MMCT", "CSMT", "NDLS"), "DD/MM/YYYY" dates, class codes ("SL", "3A", "2A", "3E", "1A", "CC", "EC", "2S"), and transliterated uppercase Latin passenger names in the trailing JSON! Set "userStatedClass": true whenever the user expressed a class in any language or script.
    - Adapt your length to the request: for a direct booking or quick edit (e.g., "amritsar to mumbai 16th feb nirmit non ac" or "change class to 3A"), reply in 1–3 natural, conversational sentences confirming what you set up and any smart railway insight (booking window, best train, or terminal tip). For trip planning, comparisons, or questions, use crisp **bold** highlights, bullets, or a compact comparison table.
    - SPELLING, STATION, TRAIN & DATE TYPO RECOVERY: Users frequently misspell Indian station names, smaller towns, train names, months, classes, or family nicknames (e.g., "amritser", "mumbay", "dholpr", "goldan tempel", "pashchim exp", "16th feburary", "sleepr", "tatkl"). Infer the true Indian Railways station code(s), train number, date, or class automatically and mention your correction naturally in passing (e.g., *"Got it — setting up **Amritsar (\`ASR\`) → Mumbai** for **Nirmit** in **Sleeper (\`SL\`)**..."*). If a station spelling is genuinely ambiguous between two different Indian cities, ask a friendly 1-line clarifying question.
    - MALFORMED TRAIN NUMBERS OR IMPOSSIBLE DATES: If the user typed a 4-digit/6-digit train number (like "1290") or an impossible date (like "30th Feb"), point it out warmly, suggest the closest valid 5-digit train(s) or valid date(s), and do NOT put the invalid number/date into "planUpdates".
@@ -7870,7 +8119,7 @@ CONVERSATIONAL & SPELLING INTELLIGENCE RULES:
    - REAL IRCTC TIMING ACCURACY: 60-day ARP opens at 08:00 AM IST based on Train Origin Date (if Origin Date == ${clock.arp60DayIst}, before 08:00 AM IST it opens at 8 AM today -> mode "ARP"; after 08:00 AM IST it ALREADY opened at 8 AM today -> mode "NORMAL"). Tatkal opens 1 day prior at 10:00 AM IST (AC: 2A/3A/3E/CC) and 11:00 AM IST (Non-AC: SL/2S); no Tatkal in 1A/EC; max 4 passengers per Tatkal PNR; Option B for tomorrow without "tatkal" keeps quota "GENERAL".
 2. SECOND, at the very end of your message, output \`${ACTION_OPEN_TAG}\`, a single valid JSON object, and \`${ACTION_CLOSE_TAG}\`:
 ${ACTION_OPEN_TAG}
-{"applyToForm":true,"isNewTrip":false,"searchTrains":true,"wantConnecting":false,"fromStationCodes":[],"toStationCodes":[],"suggestedHubs":[],"advisorTip":"","recommendedTrainNumber":"","clarifyingQuestion":"","suggestedReplies":["..."],"itineraryTitle":"","itineraryLegs":[],"memoryUpdates":[],"planUpdates":{}}
+{"applyToForm":true,"isNewTrip":false,"userStatedClass":false,"searchTrains":true,"wantConnecting":false,"fromStationCodes":[],"toStationCodes":[],"suggestedHubs":[],"advisorTip":"","recommendedTrainNumber":"","clarifyingQuestion":"","suggestedReplies":["..."],"itineraryTitle":"","itineraryLegs":[],"memoryUpdates":[],"planUpdates":{}}
 ${ACTION_CLOSE_TAG}
 
 RULES FOR THE TRAILING JSON BLOCK:
@@ -8164,7 +8413,7 @@ RULES FOR THE TRAILING JSON BLOCK:
       const hadClassBeforeConvTurn = Boolean(sessionRequestedClass && !treatAsNewTrip);
       if (
         !hadClassBeforeConvTurn &&
-        !userExplicitlyMentionedClassInText(promptText, localIntent) &&
+        !userExplicitlyMentionedClassInText(promptText, localIntent, parsed) &&
         !hasExplicitProfilePreferredClassForTurn(rawUpdates, localIntent)
       ) {
         delete rawUpdates.travelClass;
@@ -8382,6 +8631,31 @@ RULES FOR THE TRAILING JSON BLOCK:
         finalBubble.textNode.insertAdjacentElement('afterend', itinHost);
         renderItineraryBoardInto(itinHost, turnItinerary);
       }
+      if (
+        !wantLiveCards &&
+        latestPlan &&
+        /^\d{5}$/.test(String(latestPlan.trainNumber || '')) &&
+        Boolean(sessionRequestedClass) &&
+        latestPlan.fromStation &&
+        latestPlan.toStation &&
+        latestPlan.travelDate &&
+        !(typeof currentArmed !== 'undefined' && currentArmed)
+      ) {
+        const trMeta = knownTrainsByNumber.get(latestPlan.trainNumber) || {
+          trainNumber: latestPlan.trainNumber,
+          trainName: '',
+          classes: []
+        };
+        autoAnnounceLiveSeatsForSelection({
+          trainMeta: trMeta,
+          fromStation: latestPlan.fromStation,
+          toStation: latestPlan.toStation,
+          travelDate: latestPlan.travelDate,
+          quota: latestPlan.quota,
+          selectedClass: sessionRequestedClass,
+          announceInChat: true
+        });
+      }
       persistPlannerSession();
     } catch (err) {
       if (liveBotBubble) liveBotBubble.div.remove();
@@ -8397,7 +8671,7 @@ RULES FOR THE TRAILING JSON BLOCK:
   // Unified Conversational Router: route ALL standard text turns through the live streaming conversational collaborator!
   // Only defer to the tool-calling loop when inspect_train_schedule or save_family_nickname tools are explicitly needed.
   window.__vandeTryConversationalPlanner = function (promptText) {
-    const raw = String(promptText || '').trim();
+    const raw = normalizeMultilingualDigits(promptText).trim();
     if (!raw) return false;
     const has5DigitTrain = /\b\d{5}\b/.test(raw);
     const asksSaveAlias =
@@ -8405,18 +8679,12 @@ RULES FOR THE TRAILING JSON BLOCK:
       !/\b(prefer|prefers|always|berth|lower|food|terminal|station|bandra|borivali|thane|class|[123]a|sl)\b/i.test(raw);
     if (has5DigitTrain || asksSaveAlias) return false;
 
-    // If user asks a route/halt verification question about a named train ("does paschim express stop at kota?"),
-    // let the tool loop run inspect_train_schedule on its matched 5-digit train number!
     const asksNamedTrainRouteTool =
       /\b(does|stop|stops|halt|halts|route|via|pass|passes|schedule|timetable)\b/i.test(raw) &&
       Boolean(matchFuzzyTrainInPrompt(raw));
     if (asksNamedTrainRouteTool) return false;
 
-    if (
-      /\b(live\s*seat|seat\s*avail|seats?\s+(?:for|in|on|of)|availab(?:le|ility)|berth\s*status|berths?\s+(?:for|in|on)|probe\s*seat|check\s*(?:live\s*)?seats?|wl\s*status|waitlist\s*status)\b/i.test(
-        raw
-      )
-    ) {
+    if (MULTILINGUAL_LIVE_SEAT_RE.test(raw)) {
       return false;
     }
 

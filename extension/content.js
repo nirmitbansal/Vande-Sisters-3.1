@@ -1,6 +1,51 @@
+(function initVandeSistersContentScript() {
+if (window.__vandeSistersContentActive) return;
+window.__vandeSistersContentActive = true;
+
 const DEBUG = false;
 
-let state = { armed: false, plan: null, paymentStarted: false, needsReSearch: false };
+function focusElementForBackgroundDom(el) {
+  if (!el) return;
+  try {
+    el.focus({ preventScroll: true });
+  } catch (_) {
+    try { el.focus(); } catch (__) {}
+  }
+  // Unfocused background tabs (active: false) do not fire DOM focus events natively; PrimeNG requires (focus) to set this.focused = true!
+  if (document.hidden || !document.hasFocus()) {
+    try {
+      el.dispatchEvent(new FocusEvent('focusin', { bubbles: true, cancelable: false, view: window }));
+      el.dispatchEvent(new FocusEvent('focus', { bubbles: false, cancelable: false, view: window }));
+    } catch (_) {
+      el.dispatchEvent(new Event('focus', { bubbles: false }));
+    }
+  }
+}
+
+function blurElementForBackgroundDom(el) {
+  if (!el) return;
+  try { el.blur(); } catch (_) {}
+  if (document.hidden || !document.hasFocus()) {
+    try {
+      el.dispatchEvent(new FocusEvent('blur', { bubbles: false, cancelable: false, view: window }));
+      el.dispatchEvent(new FocusEvent('focusout', { bubbles: true, cancelable: false, view: window }));
+    } catch (_) {
+      el.dispatchEvent(new Event('blur', { bubbles: false }));
+    }
+  }
+}
+
+let state = {
+  armed: false,
+  warmupActive: false,
+  plan: null,
+  paymentStarted: false,
+  needsReSearch: false,
+  irctcCredentials: null
+};
+let lastLoginModalOpenAttemptAt = 0;
+let loginCaptchaFocusedForAttempt = false;
+let loginCaptchaSawUserTyping = false;
 let isBusy = false;
 let watchActive = false;
 function getStageKeyFromUrl(u) {
@@ -1176,28 +1221,292 @@ function isLoggedIn() {
   );
   if (loginInput && isVisible(loginInput)) return false;
 
-  const header = document.querySelector('app-header, header, .h_container') || document.body;
-  const hasLoginBtn = Array.from(header.querySelectorAll('a, button')).some((el) => {
-    const t = normalize(el.textContent);
-    return (t === 'login' || t.includes('login / register')) && isVisible(el);
-  });
-  if (hasLoginBtn) return false;
+  const header = document.querySelector('app-header, header, .h_container');
+  if (!header) return false;
 
-  return Array.from(header.querySelectorAll('span, a, strong, div')).some((el) => {
+  const hasVisibleLoginBtn = Array.from(header.querySelectorAll('a, button, span')).some((el) => {
+    const t = normalize(el.textContent);
+    return (t === 'login' || t === 'login / register') && isVisible(el);
+  });
+  if (hasVisibleLoginBtn) return false;
+
+  const hasVisibleAccountMarker = Array.from(header.querySelectorAll('span, a, strong, div')).some((el) => {
     const t = normalize(el.textContent);
     return (t.startsWith('welcome ') || t === 'my account' || t === 'logout') && isVisible(el);
   });
+  if (hasVisibleAccountMarker) return true;
+
+  // Narrow split-screen viewport fallback (when IRCTC collapses top header links into its hamburger drawer)
+  const hasDomLoginLink = Array.from(header.querySelectorAll('a, button')).some((el) => {
+    const t = normalize(el.textContent);
+    return t === 'login' || t === 'login / register' || el.classList.contains('loginText');
+  });
+  if (hasDomLoginLink) return false;
+
+  return Array.from(header.querySelectorAll('span, a, strong')).some((el) => {
+    const t = normalize(el.textContent);
+    return t.length <= 64 && (t === 'logout' || t.startsWith('welcome '));
+  });
+}
+
+function hasSavedIrctcCredentials() {
+  const c = state.irctcCredentials;
+  return Boolean(
+    c &&
+      typeof c.username === 'string' &&
+      c.username.trim() &&
+      typeof c.password === 'string' &&
+      c.password.length > 0
+  );
+}
+
+function resetLoginAttemptTracking() {
+  loginCaptchaFocusedForAttempt = false;
+  loginCaptchaSawUserTyping = false;
+}
+
+function findIrctcLoginModalControls() {
+  const userInp = Array.from(
+    document.querySelectorAll(
+      'app-login input[formcontrolname="userid"], input[formcontrolname="userid"], app-login input[placeholder*="User Name" i], .login-bg input[placeholder*="User Name" i], p-dialog input[placeholder*="User Name" i]'
+    )
+  ).find(isVisible);
+  if (!userInp) return null;
+
+  const modalRoot =
+    userInp.closest('app-login, p-dialog, .ui-dialog, .p-dialog, .modal-content, form') || document;
+
+  const passInp =
+    Array.from(
+      modalRoot.querySelectorAll(
+        'input[formcontrolname="pwd"], input[type="password"], input[placeholder*="Password" i]'
+      )
+    ).find(isVisible) || null;
+
+  const captchaInp =
+    Array.from(
+      modalRoot.querySelectorAll(
+        'input[formcontrolname="captcha"], app-captcha input:not([type="hidden"]), #captcha, input[placeholder*="Captcha" i], input[name*="captcha" i]'
+      )
+    ).find(
+      (el) =>
+        isVisible(el) &&
+        el !== userInp &&
+        el !== passInp &&
+        !/^(checkbox|radio|hidden|password|submit|button)$/i.test(el.type || '')
+    ) || null;
+
+  const signInBtn =
+    Array.from(modalRoot.querySelectorAll('button[type="submit"], button.search_btn, button')).find((b) => {
+      if (!isVisible(b) || isActionControlDisabledOrBusy(b)) return false;
+      const t = getCleanText(b);
+      return t === 'sign in' || t === 'login';
+    }) || null;
+
+  return { modalRoot, userInp, passInp, captchaInp, signInBtn };
+}
+
+function findFatalIrctcCredentialRejectionText() {
+  const nodes = Array.from(
+    document.querySelectorAll(
+      'p-toastitem, .ui-toast-message, .p-toast-message, .loginError, app-login .alert-danger, app-login .error-msg, [role="alert"]'
+    )
+  ).filter(isVisible);
+
+  for (const el of nodes) {
+    const txt = getCleanText(el);
+    if (!txt || /captcha/i.test(txt)) continue;
+    if (
+      /\b(bad\s+credentials|invalid\s+user|invalid\s+login|incorrect\s+password|invalid\s+password|user\s+id\s+does\s+not\s+exist|user\s+disabled|account\s+(?:is\s+)?locked)\b/i.test(
+        txt
+      )
+    ) {
+      return txt;
+    }
+  }
+  return '';
+}
+
+async function openIrctcLoginModalIfClosed() {
+  if (findIrctcLoginModalControls()) return true;
+  const now = Date.now();
+  if (now - lastLoginModalOpenAttemptAt < 1700) return false;
+
+  const header = document.querySelector('app-header, header, .h_container');
+  if (!header) return false;
+
+  dismissHarmlessProbeDialogsSync();
+
+  const findVisibleLoginTrigger = () =>
+    Array.from(document.querySelectorAll('app-header a, app-header button, header a, header button, .h_container a, .sidenav a, a.loginText')).find(
+      (el) => {
+        if (!isVisible(el)) return false;
+        const t = normalize(el.textContent);
+        return t === 'login' || t === 'login / register';
+      }
+    ) || null;
+
+  let loginBtn = findVisibleLoginTrigger();
+  if (!loginBtn) {
+    // On narrow split-screen windows, click IRCTC's hamburger menu toggle first to reveal LOGIN
+    const menuBtn = Array.from(
+      header.querySelectorAll('.h_menu_drop_button, a[aria-label*="Menu" i], button[aria-label*="Menu" i], .fa-bars, .pi-bars')
+    ).find(isVisible);
+    if (menuBtn) {
+      const targetMenu = menuBtn.closest('a, button, [role="button"]') || menuBtn;
+      dispatchDirectDomOptionClick(targetMenu);
+      loginBtn = await fastWaitForMatch(findVisibleLoginTrigger, 380, 12);
+    }
+  }
+
+  if (!loginBtn) return false;
+
+  lastLoginModalOpenAttemptAt = Date.now();
+  updateBadge('Opening IRCTC Login...', '#1a73e8');
+  dispatchDirectDomOptionClick(loginBtn);
+  let controls = await fastWaitForMatch(findIrctcLoginModalControls, 140, 8);
+  if (!controls && isVisible(loginBtn)) {
+    await fastFillClick(loginBtn);
+    controls = await fastWaitForMatch(findIrctcLoginModalControls, 850, 12);
+  }
+  return Boolean(controls);
+}
+
+async function handleAutoLoginIfNeeded(options = {}) {
+  const { openModalEvenWithoutCreds = false } = options;
+  if (isLoggedIn()) {
+    resetLoginAttemptTracking();
+    return false;
+  }
+
+  // Stop immediately on bad saved password so we never lock out the user's IRCTC account
+  const fatalCredErr = findFatalIrctcCredentialRejectionText();
+  if (fatalCredErr && hasSavedIrctcCredentials()) {
+    state.armed = false;
+    state.warmupActive = false;
+    state.paymentStarted = false;
+    resetLoginAttemptTracking();
+    stopWatching();
+    detachTrustedInput();
+    const badgeText = 'IRCTC rejected saved login — check Auto-Login on dashboard';
+    await chrome.storage.local.set({
+      armed: false,
+      warmupActive: false,
+      paymentStarted: false,
+      agentAlert: {
+        type: 'login_error',
+        statusLabel: 'LOGIN REJECTED',
+        badgeText,
+        message: `IRCTC rejected the saved User ID or Password ("${fatalCredErr.slice(0, 90)}"). Open "IRCTC Auto-Login" on your dashboard, update your credentials, and try again.`,
+        createdAt: Date.now()
+      }
+    });
+    beep(3, 520);
+    updateBadge(badgeText, '#d93025');
+    return true;
+  }
+
+  const hasCreds = hasSavedIrctcCredentials();
+  if (!hasCreds && !openModalEvenWithoutCreds) {
+    updateBadge('Waiting for manual login...', '#e37400');
+    return true;
+  }
+
+  let controls = findIrctcLoginModalControls();
+  if (!controls) {
+    await openIrctcLoginModalIfClosed();
+    controls = findIrctcLoginModalControls();
+    if (!controls) {
+      updateBadge(hasCreds ? 'Opening IRCTC Login...' : 'Waiting for manual login...', '#1a73e8');
+      return true;
+    }
+  }
+
+  if (!hasCreds) {
+    if (!loginCaptchaFocusedForAttempt && controls.userInp) {
+      loginCaptchaFocusedForAttempt = true;
+      try { controls.userInp.focus({ preventScroll: true }); } catch (_) { controls.userInp.focus(); }
+      beep(1, 840);
+    }
+    updateBadge('Enter IRCTC Login & Captcha', '#e37400');
+    return true;
+  }
+
+  const wantUser = state.irctcCredentials.username.trim();
+  const wantPass = state.irctcCredentials.password;
+
+  let didFillCreds = false;
+  if (controls.userInp && (controls.userInp.value || '').trim() !== wantUser) {
+    await fillInputInstant(controls.userInp, wantUser);
+    didFillCreds = true;
+  }
+  if (controls.passInp && (controls.passInp.value || '') !== wantPass) {
+    await fillInputInstant(controls.passInp, wantPass);
+    didFillCreds = true;
+  }
+
+  let captchaInp = controls.captchaInp;
+  if (!captchaInp) {
+    const refreshed = await fastWaitForMatch(() => {
+      const c = findIrctcLoginModalControls();
+      return c && c.captchaInp ? c : null;
+    }, 750, 12);
+    if (refreshed) captchaInp = refreshed.captchaInp;
+  }
+
+  if (captchaInp) {
+    const curCaptchaVal = (captchaInp.value || '').trim();
+    if (curCaptchaVal.length > 0) {
+      // User is actively typing the Login Captcha — NEVER touch focus!
+      loginCaptchaSawUserTyping = true;
+      loginCaptchaFocusedForAttempt = true;
+      updateBadge('Press Enter after typing Captcha', '#e37400');
+      return true;
+    }
+
+    // Mistyped captcha recovery: captcha was typed, submitted, and IRCTC refreshed/cleared it back to empty
+    if (loginCaptchaSawUserTyping && curCaptchaVal.length === 0) {
+      loginCaptchaSawUserTyping = false;
+      scrollIntoViewIfNeeded(captchaInp, 20);
+      try { captchaInp.focus({ preventScroll: true }); } catch (_) { captchaInp.focus(); }
+      beep(1, 740);
+      updateBadge('Retry Login Captcha & Press Enter', '#e37400');
+      return true;
+    }
+
+    if (!loginCaptchaFocusedForAttempt || didFillCreds || document.activeElement !== captchaInp) {
+      const firstFocus = !loginCaptchaFocusedForAttempt;
+      loginCaptchaFocusedForAttempt = true;
+      scrollIntoViewIfNeeded(captchaInp, 20);
+      try { captchaInp.focus({ preventScroll: true }); } catch (_) { captchaInp.focus(); }
+      if (firstFocus) {
+        beep(2, 880);
+      }
+    }
+    updateBadge('Enter Login Captcha & Press Enter', '#e37400');
+    return true;
+  }
+
+  updateBadge('Login Filled — Complete Captcha / OTP', '#e37400');
+  return true;
 }
 
 async function disarmAgent(reason, badgeColor = '#5f6368') {
   state.armed = false;
+  state.warmupActive = false;
   state.paymentStarted = false;
   state.needsReSearch = false;
+  resetLoginAttemptTracking();
   lastDisarmBadge = { text: reason, color: badgeColor, at: Date.now() };
   stopWatching();
   detachTrustedInput();
   log(reason, reason, badgeColor);
-  await chrome.storage.local.set({ armed: false, paymentStarted: false, needsReSearch: false });
+  await chrome.storage.local.set({
+    armed: false,
+    warmupActive: false,
+    paymentStarted: false,
+    needsReSearch: false
+  });
   updateBadge(reason, badgeColor);
 }
 
@@ -1822,7 +2131,6 @@ async function fillStationAutocomplete(containerSelector, fallbackIndex, station
   ].join(', ');
 
   const getScopedStationItems = () => {
-    // 1. Prefer options inside THIS input's own <p-autocomplete> host so #destination never reads #origin's panel
     if (hostAuto) {
       const ownItems = Array.from(hostAuto.querySelectorAll(itemSelectors)).filter(
         (el) => isVisible(el) && el.querySelectorAll('li').length === 0
@@ -1833,34 +2141,31 @@ async function fillStationAutocomplete(containerSelector, fallbackIndex, station
       }
     }
 
-    // 2. Fallback if panel is appended to document.body: filter strictly to items positioned directly under THIS input
     const inputRect = input.getBoundingClientRect();
     const bodyItems = Array.from(document.querySelectorAll(itemSelectors)).filter((el) => {
       if (!isVisible(el) || el.querySelectorAll('li').length > 0) return false;
       if (el.closest('#journeyQuota, p-dropdown, .p-dropdown-panel, .ui-dropdown-panel')) return false;
       const otherAuto = el.closest('p-autocomplete');
       if (otherAuto && hostAuto && otherAuto !== hostAuto) return false;
+      if (suppressCdpForProbe || document.hidden) return true;
       const r = el.getBoundingClientRect();
-      return r.top >= inputRect.bottom - 10 && r.top <= inputRect.bottom + 340 && Math.abs(r.left - inputRect.left) < 180;
+      return r.top >= inputRect.bottom - 260 && r.top <= inputRect.bottom + 360 && Math.abs(r.left - inputRect.left) < 220;
     });
     bodyItems.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
     return bodyItems;
   };
 
   const findExactStationOption = () => {
-    // Only match once the full target code is present in the input (never match while partial or stale)
     const curVal = (input.value || '').trim().toUpperCase();
     if (curVal !== code && extractIrctcStationCode(curVal) !== code) return null;
 
     const panelItems = getScopedStationItems();
     if (panelItems.length === 0) return null;
 
-    // Guard against IRCTC's unfiltered on-focus "Popular Stations" popup (which contains NDLS, HWH, MAS, SBC, MMCT together
-    // before PrimeNG's 300ms filter replaces the list). In any filtered search for `code`, items share `code[0]`.
     if (panelItems.length >= 6) {
       const firstChar = code[0];
       const unrelatedCount = panelItems.filter(
-        (el) => !(el.innerText || el.textContent || '').toUpperCase().includes(firstChar)
+        (el) => !(el.textContent || el.innerText || '').toUpperCase().includes(firstChar)
       ).length;
       if (unrelatedCount >= 3) {
         return null;
@@ -1868,69 +2173,86 @@ async function fillStationAutocomplete(containerSelector, fallbackIndex, station
     }
 
     const exactMatches = panelItems.filter(
-      (el) => extractIrctcStationCode(el.innerText || el.textContent || '') === code
+      (el) => extractIrctcStationCode(el.textContent || el.innerText || '') === code
     );
     if (exactMatches.length === 0) return null;
     const chosen = exactMatches[0];
     return { item: chosen, index: panelItems.indexOf(chosen) };
   };
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    // Focus synchronously (0ms) instead of clicking empty input (prevents opening Popular Stations popup & saves ~30ms)
+  const maxAttempts = suppressCdpForProbe || document.hidden ? 4 : 2;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     scrollIntoViewIfNeeded(input, 16);
-    if (document.activeElement !== input) {
-      try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
-    }
+    focusElementForBackgroundDom(input);
     if (attempt > 0) {
-      await fastFillFocusClick(input);
+      if (suppressCdpForProbe || document.hidden) {
+        dispatchDirectDomOptionClick(input);
+        await sleep(380);
+        focusElementForBackgroundDom(input);
+      } else {
+        await fastFillFocusClick(input);
+      }
     }
 
     await typeTextForAutocomplete(input, code, false);
+    focusElementForBackgroundDom(input);
     nudgeAutocompleteEvents(input, code);
 
-    const matchInfo = await fastWaitForMatch(findExactStationOption, 2200, 4);
+    const matchInfo = await fastWaitForMatch(findExactStationOption, 2400, 10);
     if (!matchInfo || !matchInfo.item) continue;
 
-    // 1. Synchronous 0ms coordinate-independent DOM click on the exact verified `- CODE` <li> (zero race, zero row-shift!)
     scrollOptionInsidePanelOnly(matchInfo.item);
     const innerSpan = Array.from(matchInfo.item.querySelectorAll('span, div, strong')).find(
-      (c) => isVisible(c) && extractIrctcStationCode(c.innerText || c.textContent || '') === code
+      (c) => isVisible(c) && extractIrctcStationCode(c.textContent || c.innerText || '') === code
     );
     dispatchDirectDomOptionClick(matchInfo.item);
     if (!isStationAlreadySelected(input, code) && innerSpan) {
       dispatchDirectDomOptionClick(innerSpan);
     }
 
-    await fastWaitForMatch(() => (isStationAlreadySelected(input, code) ? true : null), 90, 3);
-    if (isStationAlreadySelected(input, code)) return true;
+    await fastWaitForMatch(() => (isStationAlreadySelected(input, code) ? true : null), 120, 4);
+    if (isStationAlreadySelected(input, code)) {
+      blurElementForBackgroundDom(input);
+      return true;
+    }
 
-    // If a wrong station somehow populated, wipe immediately before retrying
     if ((input.value || '').includes('-') && !isStationAlreadySelected(input, code)) {
       setNativeValueOnly(input, '');
       input.dispatchEvent(new Event('input', { bubbles: true }));
       continue;
     }
 
-    // 2. Re-query live exact `- CODE` <li> before any coordinate click fallback
     const retryInfo = findExactStationOption();
     if (retryInfo && retryInfo.item && isVisible(retryInfo.item)) {
       scrollOptionInsidePanelOnly(retryInfo.item);
-      await dispatchZeroScrollClick(retryInfo.item);
-      await fastWaitForMatch(() => (isStationAlreadySelected(input, code) ? true : null), 110, 4);
-      if (isStationAlreadySelected(input, code)) return true;
+      if (suppressCdpForProbe || document.hidden) {
+        dispatchDirectDomOptionClick(retryInfo.item);
+      } else {
+        await dispatchZeroScrollClick(retryInfo.item);
+      }
+      await fastWaitForMatch(() => (isStationAlreadySelected(input, code) ? true : null), 130, 4);
+      if (isStationAlreadySelected(input, code)) {
+        blurElementForBackgroundDom(input);
+        return true;
+      }
     }
 
     const topCheck = findExactStationOption();
     if (topCheck && topCheck.index === 0) {
       await sendTrustedKey(input, 'ArrowDown', 'ArrowDown', 40, true);
-      await sleep(6);
+      await sleep(8);
       await sendTrustedKey(input, 'Enter', 'Enter', 13, true);
-      await fastWaitForMatch(() => (isStationAlreadySelected(input, code) ? true : null), 120, 4);
-      if (isStationAlreadySelected(input, code)) return true;
+      await fastWaitForMatch(() => (isStationAlreadySelected(input, code) ? true : null), 140, 4);
+      if (isStationAlreadySelected(input, code)) {
+        blurElementForBackgroundDom(input);
+        return true;
+      }
     }
   }
 
-  return isStationAlreadySelected(input, code);
+  const okFinal = isStationAlreadySelected(input, code);
+  if (okFinal) blurElementForBackgroundDom(input);
+  return okFinal;
 }
 
 function findDateInput() {
@@ -2026,18 +2348,20 @@ async function openCalendarPopup(dateInput) {
   let popup = findCalendarPopup();
   if (popup) return popup;
 
-  if (document.activeElement && document.activeElement !== dateInput && document.activeElement.blur) {
-    document.activeElement.blur();
+  if (document.activeElement && document.activeElement !== dateInput) {
+    blurElementForBackgroundDom(document.activeElement);
   }
 
-  await fastFillFocusClick(dateInput);
-
-  popup = await fastWaitForMatch(findCalendarPopup, 1600, 10);
-  if (popup) return popup;
-
+  focusElementForBackgroundDom(dateInput);
   dispatchDirectDomOptionClick(dateInput);
-  popup = await fastWaitForMatch(findCalendarPopup, 700, 10);
+  popup = await fastWaitForMatch(findCalendarPopup, 900, 10);
   if (popup) return popup;
+
+  if (!suppressCdpForProbe && !document.hidden) {
+    await fastFillFocusClick(dateInput);
+    popup = await fastWaitForMatch(findCalendarPopup, 1200, 10);
+    if (popup) return popup;
+  }
 
   const fallbackTarget =
     document.querySelector('#jDate .ui-datepicker-trigger, #jDate .p-datepicker-trigger') ||
@@ -2045,8 +2369,8 @@ async function openCalendarPopup(dateInput) {
     dateInput.parentElement;
 
   if (fallbackTarget && isVisible(fallbackTarget)) {
-    await fastFillClick(fallbackTarget);
-    popup = await fastWaitForMatch(findCalendarPopup, 1400, 10);
+    dispatchDirectDomOptionClick(fallbackTarget);
+    popup = await fastWaitForMatch(findCalendarPopup, 900, 10);
   }
 
   return popup;
@@ -2147,7 +2471,7 @@ async function clickCalendarDay(popup, targetDay, useTrustedFallback = false) {
     chosenTd.querySelector('span:not(.p-ink)') ||
     chosenTd;
 
-  if (useTrustedFallback) {
+  if (useTrustedFallback && !suppressCdpForProbe && !document.hidden) {
     await fastFillClick(clickTarget);
   } else {
     dispatchDirectDomOptionClick(clickTarget);
@@ -2158,16 +2482,12 @@ async function clickCalendarDay(popup, targetDay, useTrustedFallback = false) {
 async function tryDirectTypeTravelDate(dateInput, target) {
   if (!dateInput || !target) return false;
   try {
-    await fastFillFocusClick(dateInput);
-    if (dateInput.select) {
-      try { dateInput.select(); } catch (_) {}
-    }
-    await fillInputInstant(dateInput, target.formatted);
+    focusElementForBackgroundDom(dateInput);
+    await typeTextForAutocomplete(dateInput, target.formatted, false);
     await sendTrustedKey(dateInput, 'Enter', 'Enter', 13, true);
-    await sleep(30);
-    if (findCalendarPopup()) {
-      await sendTrustedKey(dateInput, 'Escape', 'Escape', 27, true);
-    }
+    dateInput.dispatchEvent(new Event('change', { bubbles: true }));
+    blurElementForBackgroundDom(dateInput);
+    await sleep(25);
     return isSameInputDate(dateInput.value, target);
   } catch (_) {
     return false;
@@ -2206,7 +2526,11 @@ async function fillTravelDate(ddmmyyyy) {
     if (!navBtn) return tryDirectTypeTravelDate(dateInput, target);
 
     const prevTotal = info.total;
-    await dispatchZeroScrollClick(navBtn);
+    if (suppressCdpForProbe || document.hidden) {
+      dispatchDirectDomOptionClick(navBtn);
+    } else {
+      await dispatchZeroScrollClick(navBtn);
+    }
 
     let advanced = await fastWaitForMatch(() => {
       const p = findCalendarPopup();
@@ -2216,7 +2540,7 @@ async function fillTravelDate(ddmmyyyy) {
 
     if (!advanced) {
       const innerIcon = navBtn.querySelector('span, i, svg');
-      if (innerIcon && isVisible(innerIcon)) await dispatchZeroScrollClick(innerIcon);
+      if (innerIcon && isVisible(innerIcon)) dispatchDirectDomOptionClick(innerIcon);
       else navBtn.click();
 
       advanced = await fastWaitForMatch(() => {
@@ -5993,8 +6317,20 @@ function resetStageCounters() {
   sawHighLoadRecently = false;
 }
 
+async function completeWarmupSession(badgeMsg) {
+  state.warmupActive = false;
+  state.needsReSearch = false;
+  resetLoginAttemptTracking();
+  stopWatching();
+  detachTrustedInput();
+  await chrome.storage.local.set({ warmupActive: false, needsReSearch: false });
+  beep(1, 1040);
+  updateBadge(badgeMsg, '#137333');
+}
+
 async function runEngine() {
-  if (!state.armed || !state.plan || isBusy) return;
+  if ((!state.armed && !state.warmupActive) || isBusy) return;
+  if (state.armed && !state.plan) return;
 
   const url = window.location.href;
   const host = window.location.hostname;
@@ -6129,8 +6465,40 @@ async function runEngine() {
 
     const plan = state.plan;
 
+    // PRE-RUSH WARM UP & AUTO-LOGIN MODE (Logs in + optionally pre-loads /train-list, without clicking Book Now)
+    if (state.warmupActive && !state.armed) {
+      if (!isLoggedIn()) {
+        await handleAutoLoginIfNeeded({ openModalEvenWithoutCreds: true });
+        return;
+      }
+
+      const hasWarmupRoute = Boolean(
+        plan && plan.fromStation && plan.toStation && plan.travelDate && parseTargetDate(plan.travelDate)
+      );
+      if (!hasWarmupRoute) {
+        await completeWarmupSession('Logged In to IRCTC — Ready to Arm!');
+        return;
+      }
+
+      if (url.includes('/train-list')) {
+        const targetDateWarm = parseTargetDate(plan.travelDate);
+        if (state.needsReSearch || hasTrainListSearchMismatch(plan, targetDateWarm)) {
+          const updatedWarm = await applyUpdatedSearchOnTrainList(plan, targetDateWarm);
+          if (updatedWarm) return;
+        }
+        await completeWarmupSession('Warmed Up on Train List — Ready to Arm!');
+        return;
+      }
+      // On /train-search while logged in with a valid route -> fall through to Stage 1 search to reach /train-list!
+    }
+
     // STAGE 1: Post-Login Search Page (/nget/train-search)
     if (url.includes('/train-search')) {
+      if (!isLoggedIn()) {
+        await handleAutoLoginIfNeeded({ openModalEvenWithoutCreds: state.warmupActive });
+        return;
+      }
+
       if (state.needsReSearch) {
         state.needsReSearch = false;
         chrome.storage.local.set({ needsReSearch: false });
@@ -6157,11 +6525,6 @@ async function runEngine() {
         } else {
           return;
         }
-      }
-
-      if (!isLoggedIn()) {
-        updateBadge('Waiting for manual login...', '#e37400');
-        return;
       }
 
       completedSteps.add('search-submitted');
@@ -6217,6 +6580,11 @@ async function runEngine() {
 
     // STAGE 2 & 3: Train List Page (/nget/booking/train-list)
     if (url.includes('/train-list')) {
+      if (!isLoggedIn()) {
+        await handleAutoLoginIfNeeded({ openModalEvenWithoutCreds: false });
+        return;
+      }
+
       if (completedSteps.has('train-booked')) {
         const now = Date.now();
         const bookDisabled = hasDisabledVisibleButtonByText('Book Now');
@@ -7284,7 +7652,7 @@ async function runEngine() {
     }
   } finally {
     isBusy = false;
-    if (watchActive && state.armed && (pendingImmediateKick || getStageKeyFromUrl(window.location.href) !== lastStageKey)) {
+    if (watchActive && isEngineActive() && (pendingImmediateKick || getStageKeyFromUrl(window.location.href) !== lastStageKey)) {
       pendingImmediateKick = false;
       triggerInstantMicroKick();
     }
@@ -7310,8 +7678,12 @@ function isFastCheckoutStageUrl(u) {
   );
 }
 
+function isEngineActive() {
+  return Boolean(state.armed || state.warmupActive);
+}
+
 function triggerInstantMicroKick() {
-  if (!watchActive || !state.armed) return;
+  if (!watchActive || !isEngineActive()) return;
   if (isBusy) {
     pendingImmediateKick = true;
     return;
@@ -7322,16 +7694,16 @@ function triggerInstantMicroKick() {
     lastMicroKickAt = nowPerf;
     queueMicrotask(async () => {
       microKickQueued = false;
-      if (!watchActive || !state.armed || isBusy) return;
+      if (!watchActive || !isEngineActive() || isBusy) return;
       await runEngine();
-      if (watchActive && state.armed) scheduleNextTick();
+      if (watchActive && isEngineActive()) scheduleNextTick();
     });
     return;
   }
   if (!domKickTimer) {
     domKickTimer = setTimeout(() => {
       domKickTimer = null;
-      if (watchActive && state.armed && !isBusy) {
+      if (watchActive && isEngineActive() && !isBusy) {
         triggerInstantMicroKick();
       }
     }, 2);
@@ -7339,7 +7711,7 @@ function triggerInstantMicroKick() {
 }
 
 function scheduleNextTick(immediateMs = null) {
-  if (!watchActive || !state.armed) return;
+  if (!watchActive || !isEngineActive()) return;
   if (pollTimer) clearTimeout(pollTimer);
   const u = window.location.href;
   const delay =
@@ -7354,7 +7726,7 @@ function scheduleNextTick(immediateMs = null) {
   pollTimer = setTimeout(async () => {
     pollTimer = null;
     await runEngine();
-    if (watchActive && state.armed) scheduleNextTick();
+    if (watchActive && isEngineActive()) scheduleNextTick();
   }, delay);
 }
 
@@ -7363,7 +7735,7 @@ function ensureSpaNavigationHooks() {
   if (navHooksInstalled) return;
   navHooksInstalled = true;
   const onRouteShift = () => {
-    if (!watchActive || !state.armed) return;
+    if (!watchActive || !isEngineActive()) return;
     if (isUltraInstantCheckoutUrl(window.location.href) || getStageKeyFromUrl(window.location.href) !== lastStageKey) {
       triggerInstantMicroKick();
     }
@@ -7381,7 +7753,7 @@ function ensureDomKickObserver() {
   ensureSpaNavigationHooks();
   if (domObserver || typeof MutationObserver === 'undefined' || !document.documentElement) return;
   domObserver = new MutationObserver(() => {
-    if (!watchActive || !state.armed) return;
+    if (!watchActive || !isEngineActive()) return;
     const u = window.location.href;
     const routeShifted = getStageKeyFromUrl(u) !== lastStageKey;
 
@@ -7404,7 +7776,7 @@ function ensureDomKickObserver() {
     const fastStage = isFastCheckoutStageUrl(u);
     domKickTimer = setTimeout(() => {
       domKickTimer = null;
-      if (watchActive && state.armed && !isBusy) {
+      if (watchActive && isEngineActive() && !isBusy) {
         scheduleNextTick(fastStage ? 0 : 4);
       }
     }, fastStage ? 2 : 8);
@@ -7444,27 +7816,55 @@ function stopWatching() {
   }
 }
 
-chrome.storage.local.get(['armed', 'bookingPlan', 'paymentStarted', 'needsReSearch', 'agentAlert'], (data) => {
-  state.armed = !!data.armed;
-  state.plan = data.bookingPlan || null;
-  state.paymentStarted = !!data.paymentStarted;
-  state.needsReSearch = !!data.needsReSearch;
-  if (state.armed) {
-    updateBadge(state.paymentStarted ? 'Waiting for Payment / Result' : 'ARMED', '#137333');
-    startWatching();
-  } else if (data.agentAlert && data.agentAlert.message) {
-    updateBadge(data.agentAlert.badgeText || 'Check details in popup & confirm', '#e37400');
+chrome.storage.local.get(
+  ['armed', 'warmupActive', 'bookingPlan', 'paymentStarted', 'needsReSearch', 'agentAlert', 'irctcCredentials'],
+  (data) => {
+    state.armed = !!data.armed;
+    state.warmupActive = !!data.warmupActive;
+    state.plan = data.bookingPlan || null;
+    state.paymentStarted = !!data.paymentStarted;
+    state.needsReSearch = !!data.needsReSearch;
+    state.irctcCredentials = data.irctcCredentials || null;
+    if (state.armed) {
+      updateBadge(state.paymentStarted ? 'Waiting for Payment / Result' : 'ARMED', '#137333');
+      startWatching();
+    } else if (state.warmupActive) {
+      updateBadge('Warming Up & Auto-Login...', '#1a73e8');
+      startWatching();
+    } else if (data.agentAlert && data.agentAlert.message) {
+      updateBadge(data.agentAlert.badgeText || 'Check details in popup & confirm', '#e37400');
+    }
   }
-});
+);
 
 chrome.storage.onChanged.addListener((changes) => {
   if (changes.bookingPlan) state.plan = changes.bookingPlan.newValue;
   if (changes.paymentStarted) state.paymentStarted = !!changes.paymentStarted.newValue;
   if (changes.needsReSearch) state.needsReSearch = !!changes.needsReSearch.newValue;
+  if (changes.irctcCredentials) {
+    state.irctcCredentials = changes.irctcCredentials.newValue || null;
+    resetLoginAttemptTracking();
+  }
+
+  if (changes.warmupActive) {
+    state.warmupActive = !!changes.warmupActive.newValue;
+    if (state.warmupActive && !state.armed) {
+      resetStageCounters();
+      resetLoginAttemptTracking();
+      updateBadge('Warming Up & Auto-Login...', '#1a73e8');
+      startWatching();
+    } else if (!state.warmupActive && !state.armed && !changes.armed) {
+      stopWatching();
+      detachTrustedInput();
+    }
+  }
+
   if (changes.armed) {
     state.armed = !!changes.armed.newValue;
     resetStageCounters();
+    resetLoginAttemptTracking();
     if (state.armed) {
+      state.warmupActive = false;
       lastDisarmBadge = null;
       state.paymentStarted = false;
       postPaymentSeenAt = 0;
@@ -7473,7 +7873,7 @@ chrome.storage.onChanged.addListener((changes) => {
       }
       updateBadge('ARMED - Ready', '#137333');
       startWatching();
-    } else {
+    } else if (!state.warmupActive) {
       stopWatching();
       detachTrustedInput();
       const recentReason =
@@ -7526,7 +7926,7 @@ function cleanBoxAvailabilityText(rawBoxText) {
 }
 
 function extractVisibleFareFromCard(card) {
-  const txt = card.innerText || '';
+  const txt = (card && (card.innerText || card.textContent)) || '';
   const m = txt.match(/₹\s*([\d,]+)/);
   return m ? `₹${m[1]}` : '';
 }
@@ -7537,9 +7937,9 @@ function scrapeVisibleTrainCards(targetDateStr) {
   const trains = [];
 
   for (const card of cards) {
-    const rawText = card.innerText || '';
+    const rawText = card.innerText || card.textContent || '';
     const headingEl = card.querySelector('.train-heading, strong') || card;
-    const headingTxt = (headingEl.innerText || rawText).replace(/\s+/g, ' ').trim();
+    const headingTxt = (headingEl.innerText || headingEl.textContent || rawText).replace(/\s+/g, ' ').trim();
 
     const numMatch =
       headingTxt.match(/([A-Za-z0-9\s\-./'&]{2,42}?)\s*\((\d{4,5})\)/) ||
@@ -7577,7 +7977,7 @@ function scrapeVisibleTrainCards(targetDateStr) {
     let currentStatus = '';
     if (targetDate) {
       const box = findMatchingDateBox(card, targetDate);
-      if (box) currentStatus = cleanBoxAvailabilityText(getCleanText(box));
+      if (box) currentStatus = cleanBoxAvailabilityText(getSpacedText(box) || getCleanText(box));
     }
 
     trains.push({
@@ -7605,23 +8005,44 @@ function dismissHarmlessProbeDialogsSync() {
     const txt = getCleanText(dialog);
     if (!txt) continue;
     if (txt.includes('sign in') || txt.includes('user name') || txt.includes('otp login')) continue;
-    const okBtn = Array.from(dialog.querySelectorAll('button, a[role="button"]')).find((b) => {
-      if (!isVisible(b) || isActionControlDisabledOrBusy(b)) return false;
-      return /^(ok|close|got it)$/i.test(getCleanText(b));
+    const okBtn = Array.from(dialog.querySelectorAll('button, a[role="button"], span.ui-button-text')).find((b) => {
+      const btn = b.closest('button, a[role="button"]') || b;
+      if (!isVisible(btn) || isActionControlDisabledOrBusy(btn)) return false;
+      return /^(ok|close|got it|i agree|proceed|later)$/i.test(getCleanText(btn));
     });
-    if (okBtn) dispatchDirectDomOptionClick(okBtn);
+    if (okBtn) {
+      dispatchDirectDomOptionClick(okBtn.closest('button, a[role="button"]') || okBtn);
+      continue;
+    }
+    const closeIcon = dialog.querySelector('.ui-dialog-titlebar-close, .p-dialog-header-close, button.close');
+    if (closeIcon && isVisible(closeIcon)) dispatchDirectDomOptionClick(closeIcon);
   }
 }
 
 async function ensureIrctcTrainListReady(payload) {
   const { fromStation, toStation, travelDate, quota } = payload || {};
-  const url = window.location.href;
-
   dismissHarmlessProbeDialogsSync();
 
-  if (url.includes('/train-search')) {
+  if (window.location.hostname.includes('irctc.co.in')) {
+    await fastWaitForMatch(
+      () => {
+        dismissHarmlessProbeDialogsSync();
+        if (isLoadingOverlayVisible()) return null;
+        if (getStationInput('#origin', 0)) return 'search';
+        if (document.querySelectorAll('app-train-avl-enq').length > 0) return 'list';
+        return null;
+      },
+      14000,
+      40
+    );
+  }
+
+  const url = window.location.href;
+  dismissHarmlessProbeDialogsSync();
+
+  if (url.includes('/train-search') || (!url.includes('/train-list') && Boolean(getStationInput('#origin', 0)))) {
     if (!fromStation || !toStation || !travelDate) {
-      return { ok: false, error: 'Fill From, To, and Date first so Vande Sisters can search IRCTC.' };
+      return { ok: false, skippedReason: 'MISSING_FIELDS', error: 'Fill From, To, and Date first so Vande Sisters can search IRCTC.' };
     }
     updateBadge('Scouting Trains on IRCTC...', '#1a73e8');
     const fromOk = await fillStationAutocomplete('#origin', 0, fromStation);
@@ -7630,7 +8051,17 @@ async function ensureIrctcTrainListReady(payload) {
     const dateOk = await fillTravelDate(travelDate);
 
     if (!fromOk || !toOk || !dateOk || !quotaOk) {
-      return { ok: false, error: 'Could not fill search fields on IRCTC — check station codes & date.' };
+      const failed = [
+        !fromOk ? `From (${fromStation})` : '',
+        !toOk ? `To (${toStation})` : '',
+        !dateOk ? `Date (${travelDate})` : '',
+        !quotaOk ? `Quota (${quota || 'GENERAL'})` : ''
+      ].filter(Boolean);
+      return {
+        ok: false,
+        skippedReason: 'SEARCH_FILL_FAILED',
+        error: `Could not fill ${failed.join(', ')} on IRCTC.`
+      };
     }
 
     const searchBtn =
@@ -7638,7 +8069,7 @@ async function ensureIrctcTrainListReady(payload) {
         (el) =>
           isVisible(el) &&
           !isActionControlDisabledOrBusy(el) &&
-          (getCleanText(el) === 'search trains' || getCleanText(el) === 'search')
+          (getCleanText(el) === 'search trains' || getCleanText(el) === 'search' || getCleanText(el) === 'find trains')
       ) || null;
     if (searchBtn) {
       dispatchDirectDomOptionClick(searchBtn);
@@ -7646,17 +8077,27 @@ async function ensureIrctcTrainListReady(payload) {
       const searched =
         (await clickByText(document, 'button', 'Search Trains')) ||
         (await clickByText(document, 'button[type="submit"]', 'Search'));
-      if (!searched) return { ok: false, error: 'Could not click Search Trains on IRCTC.' };
+      if (!searched) return { ok: false, skippedReason: 'SEARCH_BTN_MISSING', error: 'Could not click Search Trains on IRCTC.' };
     }
 
     const loaded = await fastWaitForMatch(
-      () => (!isLoadingOverlayVisible() && document.querySelectorAll('app-train-avl-enq').length > 0 ? true : null),
-      11000,
-      30
+      () => {
+        dismissHarmlessProbeDialogsSync();
+        if (isLoadingOverlayVisible()) return null;
+        if (document.querySelectorAll('app-train-avl-enq').length > 0) return 'cards';
+        const bodyLow = normalize((document.body && (document.body.innerText || document.body.textContent)) || '');
+        if (bodyLow.includes('no direct trains available')) return 'no_trains';
+        return null;
+      },
+      15000,
+      35
     );
     updateBadge('STOPPED', '#5f6368');
+    if (loaded === 'no_trains') {
+      return { ok: false, skippedReason: 'NO_TRAINS', error: `No direct trains on IRCTC for ${fromStation} -> ${toStation} on ${travelDate}.` };
+    }
     if (!loaded) {
-      return { ok: false, error: 'IRCTC train list did not finish loading in time.' };
+      return { ok: false, skippedReason: 'TIMEOUT', error: 'IRCTC train list did not finish loading in time.' };
     }
     return { ok: true };
   }
@@ -7695,15 +8136,20 @@ async function ensureIrctcTrainListReady(payload) {
             .map((c) => (c.textContent || '').slice(0, 40))
             .join('|');
           dispatchDirectDomOptionClick(freshBtn);
-          // Wait briefly for loader or train-list refresh, then wait for loader to finish
           await fastWaitForMatch(
-            () => (isLoadingOverlayVisible() || Array.from(document.querySelectorAll('app-train-avl-enq')).map((c) => (c.textContent || '').slice(0, 40)).join('|') !== prevCountSig ? true : null),
-            1500,
+            () =>
+              isLoadingOverlayVisible() ||
+              Array.from(document.querySelectorAll('app-train-avl-enq'))
+                .map((c) => (c.textContent || '').slice(0, 40))
+                .join('|') !== prevCountSig
+                ? true
+                : null,
+            1800,
             25
           );
           await fastWaitForMatch(
             () => (!isLoadingOverlayVisible() && document.querySelectorAll('app-train-avl-enq').length > 0 ? true : null),
-            9500,
+            12000,
             30
           );
         }
@@ -7713,7 +8159,7 @@ async function ensureIrctcTrainListReady(payload) {
     return { ok: true };
   }
 
-  return { ok: false, error: 'Open the IRCTC Train Search or Train List page in this tab first.' };
+  return { ok: false, skippedReason: 'WRONG_PAGE', error: 'Open the IRCTC Train Search or Train List page in this tab first.' };
 }
 
 async function handleScoutTrainsRequest(payload) {
@@ -7725,7 +8171,7 @@ async function handleScoutTrainsRequest(payload) {
 
     const trains = scrapeVisibleTrainCards(payload && payload.travelDate);
     if (trains.length === 0) {
-      return { ok: false, error: 'No trains found on IRCTC for that route/date.' };
+      return { ok: false, skippedReason: 'NO_TRAINS', error: 'No trains found on IRCTC for that route/date.' };
     }
     return { ok: true, trains };
   } finally {
@@ -7751,19 +8197,26 @@ async function handleCheckSeatsRequest(payload) {
 
     const card =
       findTargetTrainCard(trainNumber) ||
-      (await fastWaitForMatch(() => findTargetTrainCard(trainNumber), 2500, 30));
+      (await fastWaitForMatch(() => findTargetTrainCard(trainNumber), 3500, 30));
     if (!card) {
-      return { ok: false, error: `Train ${trainNumber} was not found on the IRCTC train list for ${payload.fromStation || ''} -> ${payload.toStation || ''}.` };
+      return {
+        ok: false,
+        skippedReason: 'TRAIN_NOT_ON_DATE',
+        error: `Train ${trainNumber} does not run or was not listed on IRCTC for ${payload.fromStation || ''} -> ${payload.toStation || ''} on ${travelDate}.`
+      };
     }
 
     scrollIntoViewIfNeeded(card, 32);
     await dismissVisibleErrorToasts();
 
     const cardClasses = extractClassesFromTrainCard(card);
-    const requested = Array.isArray(classesToProbe) && classesToProbe.length > 0 ? classesToProbe : ['3A', '2A', '1A', '3E', 'SL', 'CC'];
-    const probeList = requested.filter((c) => cardClasses.length === 0 || cardClasses.includes(c)).slice(0, 3);
+    const requested =
+      Array.isArray(classesToProbe) && classesToProbe.length > 0
+        ? classesToProbe.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean)
+        : ['3A', '2A', '1A', '3E', 'SL', 'CC'];
+    const probeList = requested.filter((c) => cardClasses.length === 0 || cardClasses.includes(c)).slice(0, 4);
     if (probeList.length === 0 && cardClasses.length > 0) {
-      probeList.push(...cardClasses.slice(0, 3));
+      probeList.push(...cardClasses.slice(0, 4));
     }
 
     const results = [];
@@ -7773,12 +8226,26 @@ async function handleCheckSeatsRequest(payload) {
       const clicked = await clickClassTab(card, cls, true);
       if (!clicked) continue;
 
-      // Wait for XHR loader or date-box change (zero-delay via MutationObserver in background tabs)
-      await fastWaitForMatch(
+      const sawChangeOrLoader = await fastWaitForMatch(
         () => (isLoadingOverlayVisible() || snapshotCardDateBoxes(card) !== beforeSnap ? true : null),
-        900,
+        1200,
         20
       );
+
+      if (!sawChangeOrLoader && beforeSnap) {
+        const needle = `(${cls.toLowerCase()})`;
+        const innerTab = Array.from(card.querySelectorAll('strong, span, div')).find(
+          (el) => isVisible(el) && getSpacedText(el).includes(needle) && getSpacedText(el).length < 36
+        );
+        if (innerTab) {
+          dispatchDirectDomOptionClick(innerTab);
+          await fastWaitForMatch(
+            () => (isLoadingOverlayVisible() || snapshotCardDateBoxes(card) !== beforeSnap ? true : null),
+            1200,
+            20
+          );
+        }
+      }
 
       const outcome = await fastWaitForMatch(() => {
         if (isLoadingOverlayVisible()) return null;
@@ -7786,13 +8253,13 @@ async function handleCheckSeatsRequest(payload) {
         if (arpErr) return { status: 'OUTSIDE ARP (60 DAYS)' };
         const box = findMatchingDateBox(card, targetDate);
         if (box) {
-          const cleaned = cleanBoxAvailabilityText(getCleanText(box));
+          const cleaned = cleanBoxAvailabilityText(getSpacedText(box) || getCleanText(box));
           return cleaned ? { status: cleaned } : null;
         }
         const inlineReason = getCardInlineUnavailableReason(card);
         if (inlineReason) return { status: inlineReason };
         return null;
-      }, 4500, 25);
+      }, 5500, 25);
 
       results.push({
         travelClass: cls,
@@ -7820,10 +8287,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false;
   }
 
-  if (state.armed || isBusy) {
+  if (state.armed || state.warmupActive || isBusy) {
     sendResponse({
       ok: false,
-      error: 'Agent is ARMED or busy. Click Stop first before scouting trains or checking seats.'
+      error: 'Agent is ARMED, warming up, or busy. Click Stop first before scouting trains or checking seats.'
     });
     return false;
   }
@@ -8075,6 +8542,30 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   document.addEventListener(
     'keydown',
     (e) => {
+      // Login Captcha Enter-to-Sign-In helper: if native Enter inside app-login captcha didn't submit within 45ms, click SIGN IN
+      if (e.key === 'Enter' && e.isTrusted && isEngineActive() && !isLoggedIn()) {
+        const loginCtrls = findIrctcLoginModalControls();
+        if (
+          loginCtrls &&
+          loginCtrls.captchaInp &&
+          e.target === loginCtrls.captchaInp &&
+          (loginCtrls.captchaInp.value || '').trim().length >= 3
+        ) {
+          setTimeout(() => {
+            if (isLoggedIn() || isLoadingOverlayVisible()) return;
+            const liveCtrls = findIrctcLoginModalControls();
+            if (
+              liveCtrls &&
+              liveCtrls.signInBtn &&
+              liveCtrls.captchaInp &&
+              (liveCtrls.captchaInp.value || '').trim().length >= 3
+            ) {
+              dispatchDirectDomOptionClick(liveCtrls.signInBtn);
+            }
+          }, 45);
+        }
+      }
+
       if (!state.armed) return;
       if ((e.key === 'Enter' || e.key === ' ') && isTrustedHumanManualEvent(e)) {
         abortSystem2OnHumanAction();
@@ -8085,4 +8576,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     },
     true
   );
+})();
+
 })();

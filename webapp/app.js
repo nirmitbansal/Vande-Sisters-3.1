@@ -85,7 +85,14 @@ let toastTimer = null;
 let savedTrips = [];
 let familyAliases = [];
 let currentArmed = false;
+let currentWarmup = false;
 let currentAlert = null;
+let irctcCredStatus = { hasCredentials: false, maskedUser: '', updatedAt: 0 };
+let irctcLoginDrawerEls = null;
+let liveSeatBarEls = null;
+let warmupActionBtn = null;
+const pendingFormProbeResolvers = new Map();
+const pendingFormScoutResolvers = new Map();
 
 if (window.location.protocol === 'file:') {
   fileProtocolWarn.classList.add('open');
@@ -1096,8 +1103,564 @@ function renderAliasesUI() {
   }
 }
 
-function renderAgentStatusUI(armed, alertObj) {
+function ensureIrctcPortalExtensionsStyles() {
+  if (document.getElementById('vandeIrctcLinkStyles')) return;
+  const st = document.createElement('style');
+  st.id = 'vandeIrctcLinkStyles';
+  st.textContent = `
+    .vande-login-vault-wrap {
+      margin: 10px 0 12px;
+      padding: 8px 11px;
+      border-radius: 11px;
+      background: rgba(8, 18, 40, 0.58);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+    }
+    .vande-login-vault-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .vande-login-toggle-btn {
+      height: 27px;
+      padding: 0 11px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      background: rgba(37, 99, 235, 0.22);
+      color: #dbeafe;
+      border: 1px solid rgba(96, 165, 250, 0.42);
+      cursor: pointer;
+    }
+    .vande-login-toggle-btn:hover {
+      background: rgba(249, 115, 22, 0.24);
+      color: #ffedd5;
+      border-color: rgba(251, 146, 60, 0.55);
+    }
+    .vande-login-status-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16);
+      color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+    }
+    .vande-login-status-pill.saved {
+      background: rgba(22, 163, 74, 0.22);
+      color: #bbf7d0;
+      border-color: rgba(74, 222, 128, 0.44);
+    }
+    .vande-login-drawer {
+      margin-top: 9px;
+      padding-top: 9px;
+      border-top: 1px solid rgba(148, 163, 184, 0.2);
+    }
+    .vande-login-drawer.hidden { display: none !important; }
+    .vande-login-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 620px) {
+      .vande-login-grid { grid-template-columns: 1fr; }
+    }
+    .vande-pass-row {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+    }
+    .vande-pass-row input { flex: 1; min-width: 0; }
+    .vande-login-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+    .vande-login-btns {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .vande-login-note {
+      font-size: 10.5px;
+      color: #94a3b8;
+      line-height: 1.35;
+      margin-top: 6px;
+    }
+    .vande-live-probe-wrap {
+      margin: 10px 0 10px;
+      padding: 9px 11px;
+      border-radius: 11px;
+      background: rgba(8, 18, 40, 0.52);
+      border: 1px solid rgba(96, 165, 250, 0.24);
+    }
+    .vande-live-probe-bar {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .vande-probe-btn {
+      height: 29px;
+      padding: 0 12px;
+      border-radius: 8px;
+      font-size: 11.5px;
+      font-weight: 700;
+      background: rgba(37, 99, 235, 0.26);
+      color: #e0f2fe;
+      border: 1px solid rgba(96, 165, 250, 0.45);
+      cursor: pointer;
+    }
+    .vande-probe-btn:hover:not(:disabled) {
+      background: rgba(37, 99, 235, 0.42);
+    }
+    .vande-probe-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .vande-probe-hint {
+      font-size: 10.5px;
+      color: #94a3b8;
+    }
+    .vande-probe-results {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .vande-probe-results.hidden { display: none !important; }
+    .vande-seat-chip {
+      padding: 4px 9px;
+      border-radius: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      background: rgba(15, 23, 42, 0.78);
+      color: #e2e8f0;
+      cursor: pointer;
+    }
+    .vande-seat-chip.avl {
+      border-color: rgba(74, 222, 128, 0.5);
+      background: rgba(20, 83, 45, 0.42);
+      color: #bbf7d0;
+    }
+    .vande-seat-chip.rac {
+      border-color: rgba(251, 191, 36, 0.5);
+      background: rgba(120, 53, 15, 0.42);
+      color: #fde68a;
+    }
+    .vande-seat-chip.unavl {
+      border-color: rgba(248, 113, 113, 0.45);
+      background: rgba(127, 29, 29, 0.38);
+      color: #fecaca;
+    }
+    .vande-warmup-btn {
+      background: rgba(234, 88, 12, 0.24) !important;
+      color: #ffedd5 !important;
+      border: 1px solid rgba(251, 146, 60, 0.5) !important;
+    }
+    .vande-warmup-btn:hover:not(:disabled) {
+      background: rgba(234, 88, 12, 0.4) !important;
+    }
+  `;
+  document.head.appendChild(st);
+}
+
+function renderIrctcCredStatusUI() {
+  if (!irctcLoginDrawerEls) return;
+  const { statusPill, clearBtn } = irctcLoginDrawerEls;
+  if (irctcCredStatus && irctcCredStatus.hasCredentials) {
+    statusPill.textContent = `Saved: ${irctcCredStatus.maskedUser} · Manual Captcha Focus`;
+    statusPill.className = 'vande-login-status-pill saved';
+    clearBtn.disabled = false;
+  } else {
+    statusPill.textContent = 'Not saved (Manual Login)';
+    statusPill.className = 'vande-login-status-pill';
+    clearBtn.disabled = true;
+  }
+}
+
+function ensureIrctcLoginDrawerUI() {
+  if (irctcLoginDrawerEls || !scheduleBanner || !scheduleBanner.parentElement) return irctcLoginDrawerEls;
+  ensureIrctcPortalExtensionsStyles();
+
+  const wrap = document.createElement('div');
+  wrap.className = 'vande-login-vault-wrap';
+  wrap.innerHTML = `
+    <div class="vande-login-vault-bar">
+      <button type="button" id="irctcVaultToggleBtn" class="vande-login-toggle-btn">🔐 IRCTC Auto-Login</button>
+      <span id="irctcVaultStatusPill" class="vande-login-status-pill">Not saved (Manual Login)</span>
+    </div>
+    <div id="irctcVaultDrawer" class="vande-login-drawer hidden">
+      <div class="vande-login-grid">
+        <div class="field">
+          <label for="irctcVaultUserInp">IRCTC User ID</label>
+          <input id="irctcVaultUserInp" type="text" autocomplete="off" spellcheck="false" placeholder="Enter IRCTC User Name" maxlength="48" />
+        </div>
+        <div class="field">
+          <label for="irctcVaultPassInp">IRCTC Password</label>
+          <div class="vande-pass-row">
+            <input id="irctcVaultPassInp" type="password" autocomplete="new-password" placeholder="Enter IRCTC Password" maxlength="64" />
+            <button type="button" id="irctcVaultShowBtn" class="btn-sm btn-light">Show</button>
+          </div>
+        </div>
+      </div>
+      <div class="vande-login-actions">
+        <div class="vande-login-btns">
+          <button type="button" id="irctcVaultSaveBtn" class="btn-sm">Save to Extension</button>
+          <button type="button" id="irctcVaultClearBtn" class="btn-sm btn-danger-light" disabled>Clear</button>
+        </div>
+      </div>
+      <div class="vande-login-note">
+        Stored locally inside Chrome extension storage on this computer only — never saved to web storage or servers. Auto-opens IRCTC Login, fills User ID &amp; Password, and focuses the Captcha box.
+      </div>
+    </div>
+  `;
+
+  scheduleBanner.parentElement.insertBefore(wrap, scheduleBanner.nextSibling);
+
+  const toggleBtn = wrap.querySelector('#irctcVaultToggleBtn');
+  const statusPill = wrap.querySelector('#irctcVaultStatusPill');
+  const drawer = wrap.querySelector('#irctcVaultDrawer');
+  const userInp = wrap.querySelector('#irctcVaultUserInp');
+  const passInp = wrap.querySelector('#irctcVaultPassInp');
+  const showBtn = wrap.querySelector('#irctcVaultShowBtn');
+  const saveBtn = wrap.querySelector('#irctcVaultSaveBtn');
+  const clearBtn = wrap.querySelector('#irctcVaultClearBtn');
+
+  toggleBtn.addEventListener('click', () => {
+    drawer.classList.toggle('hidden');
+    if (!drawer.classList.contains('hidden')) {
+      userInp.focus();
+    }
+  });
+
+  showBtn.addEventListener('click', () => {
+    const isHidden = passInp.type === 'password';
+    passInp.type = isHidden ? 'text' : 'password';
+    showBtn.textContent = isHidden ? 'Hide' : 'Show';
+  });
+
+  saveBtn.addEventListener('click', () => {
+    if (!extConnected) {
+      showToast('Connect the Chrome extension first before saving IRCTC credentials.', true);
+      return;
+    }
+    const username = (userInp.value || '').trim();
+    const password = passInp.value || '';
+    if (!username || !password) {
+      showToast('Enter both your IRCTC User ID and Password.', true);
+      return;
+    }
+    sendToExtension({ action: 'SAVE_IRCTC_CREDENTIALS', username, password });
+    passInp.value = '';
+    passInp.type = 'password';
+    showBtn.textContent = 'Show';
+    userInp.value = '';
+    drawer.classList.add('hidden');
+    showToast('Saved IRCTC login to Chrome extension vault!');
+  });
+
+  clearBtn.addEventListener('click', () => {
+    if (!extConnected) return;
+    sendToExtension({ action: 'CLEAR_IRCTC_CREDENTIALS' });
+    userInp.value = '';
+    passInp.value = '';
+    showToast('Cleared saved IRCTC login from extension.');
+  });
+
+  irctcLoginDrawerEls = { wrap, toggleBtn, statusPill, drawer, userInp, passInp, showBtn, saveBtn, clearBtn };
+  renderIrctcCredStatusUI();
+  return irctcLoginDrawerEls;
+}
+
+function classifySeatStatusTone(statusStr) {
+  const s = String(statusStr || '').toUpperCase();
+  if (/AVAILABLE|CURR_AVBL|AVBL|AVL/.test(s) && !/NOT\s*AVAILABLE/.test(s)) return 'avl';
+  if (/\bRAC\b/.test(s)) return 'rac';
+  if (/REGRET|NOT\s*AVAILABLE|WL|CANCEL|DEPARTED|OUTSIDE/.test(s)) return 'unavl';
+  return '';
+}
+
+window.VandeRenderFormLiveSeats = function renderExternalSeatResultsOnForm(trainNumber, results) {
+  const els = ensureLiveSeatCheckUI();
+  if (!els || !Array.isArray(results) || results.length === 0) return;
+  els.resultsBox.classList.remove('hidden');
+  els.resultsBox.replaceChildren();
+  for (const item of results) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    const tone = classifySeatStatusTone(item.status);
+    chip.className = `vande-seat-chip${tone ? ` ${tone}` : ''}`;
+    chip.textContent = `${item.travelClass}: ${item.status}${item.fare ? ` · ${item.fare}` : ''}`;
+    chip.title = `Click to set Main Class to ${item.travelClass}`;
+    chip.addEventListener('click', () => {
+      if (currentArmed || currentWarmup) return;
+      if (ALL_CLASSES.includes(item.travelClass)) {
+        classSelect.value = item.travelClass;
+        syncBackupClassOptions();
+        queueDraftSave();
+        showToast(`Selected class ${item.travelClass} for Train ${trainNumber}`);
+      }
+    });
+    els.resultsBox.appendChild(chip);
+  }
+};
+
+async function runDirectFormSeatCheck() {
+  if (!extConnected) {
+    showToast('Extension bridge not connected — enable Vande Sisters 3.1 in Chrome.', true);
+    return;
+  }
+  if (currentArmed || currentWarmup) {
+    showToast('Click Stop first before running a live seat check.', true);
+    return;
+  }
+  const plan = readFormAsPlan();
+  if (!plan.fromStation || !plan.toStation || !plan.travelDate || !plan.trainNumber) {
+    showToast('Fill From, To, Journey Date, and Train No. (or click Find Trains on IRCTC).', true);
+    return;
+  }
+
+  const els = ensureLiveSeatCheckUI();
+  if (!els) return;
+
+  const probeClasses = [plan.travelClass];
+  if (plan.backupClass && !probeClasses.includes(plan.backupClass)) probeClasses.push(plan.backupClass);
+  for (const c of ['3A', '2A', 'SL', '3E', 'CC', '1A']) {
+    if (probeClasses.length >= 3) break;
+    if (!probeClasses.includes(c)) probeClasses.push(c);
+  }
+
+  els.checkSeatsBtn.disabled = true;
+  els.scoutTrainsBtn.disabled = true;
+  els.checkSeatsBtn.textContent = 'Checking IRCTC...';
+  els.resultsBox.classList.remove('hidden');
+  els.resultsBox.innerHTML = '<span class="vande-probe-hint">Opening/querying background IRCTC tab for live seats &amp; fare...</span>';
+
+  const requestId = `form_probe_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const resp = await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingFormProbeResolvers.delete(requestId);
+      resolve({ ok: false, error: 'IRCTC seat check timed out.' });
+    }, 34000);
+    pendingFormProbeResolvers.set(requestId, (data) => {
+      clearTimeout(timer);
+      resolve(data);
+    });
+    sendToExtension({
+      action: 'PROBE_IRCTC_SEATS',
+      requestId,
+      probePayload: {
+        trainNumber: plan.trainNumber,
+        fromStation: plan.fromStation,
+        toStation: plan.toStation,
+        travelDate: plan.travelDate,
+        quota: plan.quota || 'GENERAL',
+        classesToProbe: probeClasses
+      }
+    });
+  });
+
+  els.checkSeatsBtn.disabled = currentArmed || currentWarmup;
+  els.scoutTrainsBtn.disabled = currentArmed || currentWarmup;
+  els.checkSeatsBtn.textContent = '🔎 Check Live Seats & Fare';
+  els.resultsBox.replaceChildren();
+
+  if (!resp || !resp.ok || !Array.isArray(resp.results) || resp.results.length === 0) {
+    const errSpan = document.createElement('span');
+    errSpan.className = 'vande-probe-hint';
+    errSpan.style.color = '#fca5a5';
+    errSpan.textContent = (resp && resp.error) || 'Could not fetch live seats from IRCTC.';
+    els.resultsBox.appendChild(errSpan);
+    showToast((resp && resp.error) || 'Live seat check failed.', true);
+    return;
+  }
+
+  for (const item of resp.results) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    const tone = classifySeatStatusTone(item.status);
+    chip.className = `vande-seat-chip${tone ? ` ${tone}` : ''}`;
+    chip.textContent = `${item.travelClass}: ${item.status}${item.fare ? ` · ${item.fare}` : ''}`;
+    chip.title = `Click to set Main Class to ${item.travelClass}`;
+    chip.addEventListener('click', () => {
+      if (currentArmed || currentWarmup) return;
+      if (ALL_CLASSES.includes(item.travelClass)) {
+        classSelect.value = item.travelClass;
+        syncBackupClassOptions();
+        queueDraftSave();
+        showToast(`Selected class ${item.travelClass} for Train ${plan.trainNumber}`);
+      }
+    });
+    els.resultsBox.appendChild(chip);
+  }
+  showToast(`Fetched live IRCTC availability for Train ${plan.trainNumber}!`);
+}
+
+async function runDirectFormTrainScout() {
+  if (!extConnected) {
+    showToast('Extension bridge not connected — enable Vande Sisters 3.1 in Chrome.', true);
+    return;
+  }
+  if (currentArmed || currentWarmup) {
+    showToast('Click Stop first before scouting trains.', true);
+    return;
+  }
+  const plan = readFormAsPlan();
+  if (!plan.fromStation || !plan.toStation || !plan.travelDate) {
+    showToast('Fill From Station, To Station, and Journey Date first.', true);
+    return;
+  }
+
+  const els = ensureLiveSeatCheckUI();
+  if (!els) return;
+
+  els.scoutTrainsBtn.disabled = true;
+  els.checkSeatsBtn.disabled = true;
+  els.scoutTrainsBtn.textContent = 'Finding Trains...';
+  els.resultsBox.classList.remove('hidden');
+  els.resultsBox.innerHTML = '<span class="vande-probe-hint">Searching trains on background IRCTC tab...</span>';
+
+  const requestId = `form_scout_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const resp = await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingFormScoutResolvers.delete(requestId);
+      resolve({ ok: false, error: 'IRCTC train search timed out.' });
+    }, 32000);
+    pendingFormScoutResolvers.set(requestId, (data) => {
+      clearTimeout(timer);
+      resolve(data);
+    });
+    sendToExtension({
+      action: 'SCOUT_IRCTC_TRAINS',
+      requestId,
+      scoutPayload: {
+        fromStation: plan.fromStation,
+        toStation: plan.toStation,
+        travelDate: plan.travelDate,
+        quota: plan.quota || 'GENERAL'
+      }
+    });
+  });
+
+  els.scoutTrainsBtn.disabled = currentArmed || currentWarmup;
+  els.checkSeatsBtn.disabled = currentArmed || currentWarmup;
+  els.scoutTrainsBtn.textContent = '🧭 Find Trains on IRCTC';
+  els.resultsBox.replaceChildren();
+
+  if (!resp || !resp.ok || !Array.isArray(resp.trains) || resp.trains.length === 0) {
+    const errSpan = document.createElement('span');
+    errSpan.className = 'vande-probe-hint';
+    errSpan.style.color = '#fca5a5';
+    errSpan.textContent = (resp && resp.error) || 'No trains found on IRCTC for that route/date.';
+    els.resultsBox.appendChild(errSpan);
+    showToast((resp && resp.error) || 'No trains found.', true);
+    return;
+  }
+
+  resp.trains.slice(0, 10).forEach((t) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'vande-seat-chip';
+    const timeLabel = t.depTime && t.arrTime ? ` · ${t.depTime}→${t.arrTime}` : '';
+    const clsLabel = Array.isArray(t.classes) && t.classes.length > 0 ? ` [${t.classes.join('/')}]` : '';
+    chip.textContent = `${t.trainNumber} ${t.trainName}${timeLabel}${clsLabel}`;
+    chip.title = `Click to select Train ${t.trainNumber}`;
+    chip.addEventListener('click', () => {
+      if (currentArmed || currentWarmup) return;
+      trainInput.value = t.trainNumber;
+      if (Array.isArray(t.classes) && t.classes.length > 0 && !t.classes.includes(classSelect.value)) {
+        const matchCls = t.classes.find((c) => ALL_CLASSES.includes(c));
+        if (matchCls) {
+          classSelect.value = matchCls;
+          syncBackupClassOptions();
+        }
+      }
+      trainInput.dispatchEvent(new Event('input', { bubbles: true }));
+      trainInput.dispatchEvent(new Event('change', { bubbles: true }));
+      queueDraftSave();
+      runDirectFormSeatCheck();
+    });
+    els.resultsBox.appendChild(chip);
+  });
+  showToast(`Found ${resp.trains.length} train(s) on IRCTC — click any train to select it!`);
+}
+
+function ensureLiveSeatCheckUI() {
+  if (liveSeatBarEls || !armBtn || !armBtn.parentElement || !armBtn.parentElement.parentElement) {
+    return liveSeatBarEls;
+  }
+  ensureIrctcPortalExtensionsStyles();
+
+  const wrap = document.createElement('div');
+  wrap.className = 'vande-live-probe-wrap';
+  wrap.innerHTML = `
+    <div class="vande-live-probe-bar">
+      <button type="button" id="vandeCheckLiveSeatsBtn" class="vande-probe-btn">🔎 Check Live Seats &amp; Fare</button>
+      <button type="button" id="vandeScoutTrainsBtn" class="vande-probe-btn">🧭 Find Trains on IRCTC</button>
+      <span class="vande-probe-hint">Auto-opens a parked background IRCTC tab (no login needed)</span>
+    </div>
+    <div id="vandeLiveProbeResults" class="vande-probe-results hidden"></div>
+  `;
+
+  const actionRow = armBtn.parentElement;
+  actionRow.parentElement.insertBefore(wrap, actionRow);
+
+  const checkSeatsBtn = wrap.querySelector('#vandeCheckLiveSeatsBtn');
+  const scoutTrainsBtn = wrap.querySelector('#vandeScoutTrainsBtn');
+  const resultsBox = wrap.querySelector('#vandeLiveProbeResults');
+
+  checkSeatsBtn.addEventListener('click', runDirectFormSeatCheck);
+  scoutTrainsBtn.addEventListener('click', runDirectFormTrainScout);
+
+  liveSeatBarEls = { wrap, checkSeatsBtn, scoutTrainsBtn, resultsBox };
+  return liveSeatBarEls;
+}
+
+function warmupFromDashboard() {
+  if (!extConnected) {
+    showToast('Extension bridge not connected yet — make sure Vande Sisters 3.1 is enabled in Chrome.', true);
+    return;
+  }
+  const plan = readFormAsPlan();
+  sendToExtension({ action: 'WARMUP_IRCTC', plan });
+  const hasRoute = Boolean(plan.fromStation && plan.toStation && plan.travelDate);
+  showToast(
+    hasRoute
+      ? 'Opening IRCTC for Auto-Login & Train-List Warmup — type Captcha when focused!'
+      : 'Opening IRCTC for Auto-Login — type Captcha when focused!'
+  );
+}
+
+function ensureWarmupActionUI() {
+  if (warmupActionBtn || !armOpenIrctcBtn || !armOpenIrctcBtn.parentElement) return warmupActionBtn;
+  ensureIrctcPortalExtensionsStyles();
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.id = 'warmupIrctcBtn';
+  btn.className = `${armBtn ? armBtn.className : ''} vande-warmup-btn`.trim();
+  btn.textContent = '🔥 Warm Up & Login';
+  btn.title = 'Open/focus IRCTC, auto-fill saved User ID & Password, focus Captcha, and pre-load Train List';
+  btn.addEventListener('click', warmupFromDashboard);
+
+  armOpenIrctcBtn.parentElement.insertBefore(btn, stopBtn || null);
+  warmupActionBtn = btn;
+  return warmupActionBtn;
+}
+
+function renderAgentStatusUI(armed, alertObj, warmupActive = false) {
+  ensureIrctcLoginDrawerUI();
+  ensureLiveSeatCheckUI();
+  ensureWarmupActionUI();
+
   currentArmed = Boolean(armed);
+  currentWarmup = Boolean(warmupActive) && !currentArmed;
   currentAlert = alertObj && alertObj.message ? alertObj : null;
 
   if (currentAlert) {
@@ -1111,6 +1674,9 @@ function renderAgentStatusUI(armed, alertObj) {
   if (currentArmed) {
     agentStatusBadge.textContent = 'ARMED';
     agentStatusBadge.className = 'pill armed';
+  } else if (currentWarmup) {
+    agentStatusBadge.textContent = 'WARMING UP';
+    agentStatusBadge.className = 'pill attention';
   } else if (currentAlert) {
     agentStatusBadge.textContent = 'CHECK DETAILS';
     agentStatusBadge.className = 'pill attention';
@@ -1121,7 +1687,13 @@ function renderAgentStatusUI(armed, alertObj) {
 
   armBtn.disabled = currentArmed;
   armOpenIrctcBtn.disabled = currentArmed;
-  stopBtn.disabled = !currentArmed;
+  if (warmupActionBtn) warmupActionBtn.disabled = currentArmed || currentWarmup;
+  stopBtn.disabled = !(currentArmed || currentWarmup);
+
+  if (liveSeatBarEls) {
+    liveSeatBarEls.checkSeatsBtn.disabled = currentArmed || currentWarmup;
+    liveSeatBarEls.scoutTrainsBtn.disabled = currentArmed || currentWarmup;
+  }
 
   // Lock checkout & journey fields while armed so background edits never mutate an active booking
   [
@@ -1189,21 +1761,50 @@ function armFromDashboard(openIrctcTab = false) {
   }
 
   recordEpisodicBookingMemory(plan);
-  sendToExtension({ action: 'ARM_AGENT', plan });
-  showToast(openIrctcTab ? 'Agent ARMED — opening IRCTC!' : 'Agent ARMED in Chrome!');
-
-  if (openIrctcTab) {
-    window.open('https://www.irctc.co.in/nget/train-search', '_blank');
-  }
+  sendToExtension({ action: 'ARM_AGENT', plan, openIrctcTab: Boolean(openIrctcTab) });
+  showToast(
+    openIrctcTab
+      ? irctcCredStatus && irctcCredStatus.hasCredentials
+        ? 'Agent ARMED — focusing IRCTC & auto-filling Login!'
+        : 'Agent ARMED — opening/focusing IRCTC!'
+      : 'Agent ARMED in Chrome!'
+  );
 }
 
-// --- Listen for Live State Sync From bridge.js ---
+// --- Listen for Live State Sync & Probe Results From bridge.js ---
 window.addEventListener('message', (event) => {
   if (event.source !== window || !event.data || event.data.source !== 'VANDE_EXT_31') return;
+
+  if (event.data.type === 'PROBE_IRCTC_SEATS_RESULT') {
+    const reqId = String(event.data.requestId || '');
+    const resolver = pendingFormProbeResolvers.get(reqId);
+    if (resolver) {
+      pendingFormProbeResolvers.delete(reqId);
+      resolver(event.data.payload || { ok: false, error: 'Empty probe response.' });
+    }
+    return;
+  }
+
+  if (event.data.type === 'SCOUT_IRCTC_TRAINS_RESULT') {
+    const reqId = String(event.data.requestId || '');
+    const resolver = pendingFormScoutResolvers.get(reqId);
+    if (resolver) {
+      pendingFormScoutResolvers.delete(reqId);
+      resolver(event.data.payload || { ok: false, error: 'Empty scout response.' });
+    }
+    return;
+  }
+
   if (event.data.type !== 'STATE_SYNC') return;
 
   markExtensionConnected(event.data.version);
   const data = event.data.payload || {};
+
+  if (data.irctcCredStatus && typeof data.irctcCredStatus === 'object') {
+    irctcCredStatus = data.irctcCredStatus;
+    ensureIrctcLoginDrawerUI();
+    renderIrctcCredStatusUI();
+  }
 
   savedTrips = Array.isArray(data.savedTrips) ? data.savedTrips : [];
   renderSavedTripsUI();
@@ -1221,13 +1822,13 @@ window.addEventListener('message', (event) => {
     showToast(`🧠 System-2 Vision recovered IRCTC step: ${data.lastSystem2Heal.reason || data.lastSystem2Heal.stage}`);
   }
 
-  renderAgentStatusUI(data.armed, data.agentAlert);
+  renderAgentStatusUI(data.armed, data.agentAlert, data.warmupActive);
 
   if (!initialSyncDone) {
     initialSyncDone = true;
     if (data.armed && data.bookingPlan) {
       fillFormFromPlan(data.bookingPlan);
-      renderAgentStatusUI(data.armed, data.agentAlert);
+      renderAgentStatusUI(data.armed, data.agentAlert, data.warmupActive);
     } else if (lastLocalEditAt === 0) {
       resetFormToDefault();
       if (!data.armed) {
@@ -1380,6 +1981,9 @@ stopBtn.addEventListener('click', () => {
 });
 
 // --- Clean Default Form Init + Bridge Handshake ---
+ensureIrctcLoginDrawerUI();
+ensureLiveSeatCheckUI();
+ensureWarmupActionUI();
 resetFormToDefault();
 renderAliasesUI();
 
