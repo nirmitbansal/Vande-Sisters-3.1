@@ -1581,6 +1581,18 @@ async function runDirectFormTrainScout() {
           syncBackupClassOptions();
         }
       }
+      if (window.VandeWatchdogUI && typeof window.VandeWatchdogUI.setSelectedTrainMeta === 'function') {
+        window.VandeWatchdogUI.setSelectedTrainMeta({
+          trainNumber: t.trainNumber,
+          trainName: t.trainName || '',
+          fromStation: plan.fromStation,
+          toStation: plan.toStation,
+          depTime: t.depTime || '',
+          boardingDayNumber: 1,
+          forceAutoMode: true,
+          silentAutoModeToast: true
+        });
+      }
       trainInput.dispatchEvent(new Event('input', { bubbles: true }));
       trainInput.dispatchEvent(new Event('change', { bubbles: true }));
       queueDraftSave();

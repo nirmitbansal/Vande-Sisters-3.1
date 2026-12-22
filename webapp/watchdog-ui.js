@@ -56,9 +56,16 @@
     if (rem !== null && rem !== undefined && String(rem).trim() !== '') {
       const clean = String(rem).trim();
       localStorage.setItem(LOCAL_RAILRADAR_QUOTA_STORAGE, clean);
+      const isExtLinked = Boolean(
+        document.documentElement &&
+          document.documentElement.dataset &&
+          document.documentElement.dataset.vandeSisterExt
+      );
       const badge = document.getElementById('railQuotaBadge');
       if (badge) {
-        badge.textContent = `RailRadar: ${clean} left`;
+        badge.textContent = isExtLinked
+          ? `IRCTC Direct (Backup: ${clean})`
+          : `RailRadar Backup: ${clean} left`;
         badge.classList.remove('hidden');
       }
     }
@@ -613,6 +620,22 @@
       };
     }
 
+    // 5. Trains already scouted directly from IRCTC or cached halts (0 external API calls)
+    if (typeof window.VandeLookupKnownTrain === 'function') {
+      const knownIrctc = window.VandeLookupKnownTrain(tr, from, to);
+      if (knownIrctc && normalize24HourTime(knownIrctc.depTime)) {
+        return {
+          status: 'OK',
+          trainNumber: tr,
+          trainName: knownIrctc.trainName || '',
+          fromStation: knownIrctc.fromStation || from,
+          toStation: knownIrctc.toStation || to,
+          depTime: normalize24HourTime(knownIrctc.depTime),
+          boardingDayNumber: Math.max(1, Number(knownIrctc.boardingDayNumber) || 1)
+        };
+      }
+    }
+
     return null;
   }
 
@@ -860,12 +883,23 @@
     renderDualDateCard();
     syncBookingModeForArp({ force: false, silentToast: false });
 
-    if (!allowRemoteFetch) return;
+    const isExtLinked = Boolean(
+      document.documentElement &&
+        document.documentElement.dataset &&
+        document.documentElement.dataset.vandeSisterExt
+    );
+    if (!allowRemoteFetch || isExtLinked) {
+      if (isExtLinked) {
+        timeInp.placeholder = 'Optional (HH:MM) — IRCTC Direct';
+        setBoardingDayLock(false, 'IRCTC Direct');
+      }
+      return;
+    }
 
     const seq = ++scheduleLookupSeq;
     scheduleLookupTimer = setTimeout(() => {
       fetchTrainDepTimeFromApi(tr, from, to, seq);
-    }, 450);
+    }, 550);
   }
 
   function getSavedEmail() {
@@ -1262,7 +1296,7 @@
       const el = document.getElementById(id);
       if (el) {
         el.addEventListener('change', () => syncMetaFromFormTrain(true));
-        el.addEventListener('input', () => syncMetaFromFormTrain(true));
+        el.addEventListener('input', () => syncMetaFromFormTrain(false));
       }
     });
 
@@ -1295,7 +1329,7 @@
     window.addEventListener('message', (event) => {
       if (event.source !== window || !event.data || event.data.source !== 'VANDE_EXT_31') return;
       if (event.data.type === 'STATE_SYNC') {
-        setTimeout(() => syncMetaFromFormTrain(true), 150);
+        setTimeout(() => syncMetaFromFormTrain(false), 150);
       }
     });
 

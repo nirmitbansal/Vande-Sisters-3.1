@@ -27,8 +27,12 @@ const RAILRADAR_KEY_STORAGE = 'vande_railradar_api_key_v31';
 const RAILRADAR_QUOTA_STORAGE = 'vande_railradar_quota_v31';
 const FAMILY_PASSCODE_STORAGE = 'vande_family_passcode_v31';
 const CHAT_SESSION_STORAGE = 'vande_chat_session_v31';
-const ROUTE_CACHE_STORAGE = 'vande_railradar_route_cache_v7';
-const ROUTE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const ROUTE_CACHE_STORAGE = 'vande_irctc_first_route_cache_v8';
+const ROUTE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const WEEKDAY_BACKUP_CACHE_STORAGE = 'vande_weekday_route_backup_v1';
+const WEEKDAY_BACKUP_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const TRAIN_HALTS_CACHE_STORAGE = 'vande_train_halts_cache_v1';
+const TRAIN_HALTS_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const RAILRADAR_BASE = 'https://api.railradar.in/v1';
 const MAX_AGENT_TOOL_STEPS = 2;
@@ -620,20 +624,23 @@ function selectToolsForTurn(promptText, hasImage, isVoice) {
   }
 
   const hasTrainNo = /\b\d{5}\b/.test(txt);
+  const asksRouteOrHalt =
+    /\b(does|stop|stops|halt|halts|route|via|pass|passes|schedule|timetable|timing)\b/i.test(txt);
   const fuzzyNamedForRoute =
-    !hasTrainNo &&
-    /\b(does|stop|stops|halt|halts|route|via|pass|passes|schedule|timetable|timing)\b/i.test(txt)
-      ? matchFuzzyTrainInPrompt(txt)
-      : null;
+    !hasTrainNo && asksRouteOrHalt ? matchFuzzyTrainInPrompt(txt) : null;
   const asksSaveNickname =
     /\b(nick\s*name|alias|shortcut|save\s+.+\s+as|remember\s+.+\s+as|map\s+.+\s+to)\b/i.test(txt);
 
   const asksLiveSeats = MULTILINGUAL_LIVE_SEAT_RE.test(txt);
   const fuzzyNamedForSeats = !hasTrainNo && asksLiveSeats ? matchFuzzyTrainInPrompt(txt) : null;
 
-  if (hasTrainNo || fuzzyNamedForRoute || fuzzyNamedForSeats || hasImage) {
+  if (asksLiveSeats && !asksRouteOrHalt && !hasImage) {
+    decls.push(TOOL_PROBE_IRCTC_SEATS);
+  } else if (hasTrainNo || fuzzyNamedForRoute || fuzzyNamedForSeats || hasImage) {
     decls.push(TOOL_INSPECT_SCHEDULE);
-    if (hasTrainNo || fuzzyNamedForRoute) decls.push(TOOL_SEARCH_DIRECT);
+    if ((hasTrainNo || fuzzyNamedForRoute) && !canUseIrctcExtensionForSearch()) {
+      decls.push(TOOL_SEARCH_DIRECT);
+    }
     if (hasTrainNo || asksLiveSeats) decls.push(TOOL_PROBE_IRCTC_SEATS);
   }
   if (asksSaveNickname) {
@@ -1355,23 +1362,59 @@ function scrollBubbleToTop(el) {
   aiChatLog.scrollTop = Math.max(0, targetTop);
 }
 
+function isIrctcInNightMaintenance(clock = getIstClockContext()) {
+  // IRCTC daily CRIS maintenance window runs 11:45 PM – 12:20 AM IST (23:45 to 00:20)
+  return clock.nowMins >= 23 * 60 + 45 || clock.nowMins < 20;
+}
+
+function isIrctcExtensionBridgeLinked() {
+  if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return false;
+  return Boolean(
+    (typeof extConnected !== 'undefined' && extConnected) ||
+      (document.documentElement &&
+        document.documentElement.dataset &&
+        document.documentElement.dataset.vandeSisterExt)
+  );
+}
+
+function canUseIrctcExtensionForSearch() {
+  if (!isIrctcExtensionBridgeLinked()) return false;
+  if (typeof currentArmed !== 'undefined' && currentArmed) return false;
+  if (typeof currentWarmup !== 'undefined' && currentWarmup) return false;
+  if (isIrctcInNightMaintenance()) return false;
+  return true;
+}
+
 function renderRailRadarQuotaBadge(remainingOverride = null) {
   if (!railQuotaBadge) return;
+  if (remainingOverride !== null && remainingOverride !== undefined && String(remainingOverride).trim() !== '') {
+    localStorage.setItem(RAILRADAR_QUOTA_STORAGE, String(remainingOverride).trim());
+  }
+
+  const saved = (localStorage.getItem(RAILRADAR_QUOTA_STORAGE) || '').trim();
+  if (isIrctcExtensionBridgeLinked()) {
+    if (isIrctcInNightMaintenance()) {
+      railQuotaBadge.textContent = saved
+        ? `IRCTC Maint · Backup: ${saved} left`
+        : 'IRCTC Maint · RailRadar Backup';
+    } else {
+      railQuotaBadge.textContent = saved
+        ? `IRCTC Direct (Backup: ${saved})`
+        : 'IRCTC Direct · Backup Standby';
+    }
+    railQuotaBadge.title =
+      'Primary: Searches trains & live seats directly on IRCTC via extension. Backup: Uses RailRadar only if IRCTC is down, timed out, or ARMED.';
+    railQuotaBadge.classList.remove('hidden');
+    return;
+  }
+
   if (IS_LOCAL_DEV && !getRailRadarKey()) {
     railQuotaBadge.classList.add('hidden');
     return;
   }
 
-  if (remainingOverride !== null && remainingOverride !== undefined && String(remainingOverride).trim() !== '') {
-    const val = String(remainingOverride).trim();
-    localStorage.setItem(RAILRADAR_QUOTA_STORAGE, val);
-    railQuotaBadge.textContent = `RailRadar: ${val} left`;
-    railQuotaBadge.classList.remove('hidden');
-    return;
-  }
-
-  const saved = (localStorage.getItem(RAILRADAR_QUOTA_STORAGE) || '').trim();
-  railQuotaBadge.textContent = saved ? `RailRadar: ${saved} left` : 'RailRadar: Ready';
+  railQuotaBadge.textContent = saved ? `RailRadar Backup: ${saved} left` : 'RailRadar Backup: Ready';
+  railQuotaBadge.title = 'Desktop Chrome extension not detected — using RailRadar backup.';
   railQuotaBadge.classList.remove('hidden');
 }
 
@@ -1634,6 +1677,128 @@ const POPULAR_NAMED_TRAINS = [
   { aliases: ['mangala', 'mangala lakshadweep'], pairs: [{ no: '12617', from: 'ERS', to: 'NZM', name: 'MANGALA LKSDP' }, { no: '12618', from: 'NZM', to: 'ERS', name: 'MANGALA LKSDP' }] },
   { aliases: ['netravati', 'netravati express'], pairs: [{ no: '16346', from: 'TVC', to: 'LTT', name: 'NETRAVATI EXP' }, { no: '16345', from: 'LTT', to: 'TVC', name: 'NETRAVATI EXP' }] }
 ];
+
+// Verified Mumbai MMR & Delhi NCR station halts for popular mainline express trains (0-credit local stop-chip enrichment)
+const KNOWN_CITY_HALTS_BY_TRAIN = {
+  '12951': ['MMCT', 'BVI', 'NDLS'],
+  '12952': ['NDLS', 'BVI', 'MMCT'],
+  '12953': ['MMCT', 'ADH', 'BVI', 'NZM'],
+  '12954': ['NZM', 'BVI', 'ADH', 'MMCT'],
+  '12903': ['MMCT', 'DDR', 'BVI', 'NZM', 'GZB'],
+  '12904': ['GZB', 'NZM', 'BVI', 'DDR', 'MMCT'],
+  '12925': ['MMCT', 'DDR', 'BVI', 'NZM', 'NDLS'],
+  '12926': ['NDLS', 'NZM', 'BVI', 'DDR', 'MMCT'],
+  '12955': ['MMCT', 'BVI'],
+  '12956': ['BVI', 'MMCT'],
+  '12979': ['BDTS', 'BVI'],
+  '12980': ['BVI', 'BDTS'],
+  '14701': ['BVI', 'ADH', 'BDTS'],
+  '14702': ['BDTS', 'ADH', 'BVI'],
+  '12479': ['BVI', 'BDTS'],
+  '12480': ['BDTS', 'BVI'],
+  '22473': ['BVI', 'BDTS'],
+  '22474': ['BDTS', 'BVI'],
+  '14707': ['BVI', 'ADH', 'DDR'],
+  '14708': ['DDR', 'ADH', 'BVI'],
+  '12933': ['MMCT', 'BVI'],
+  '12934': ['BVI', 'MMCT'],
+  '12961': ['MMCT', 'DDR', 'BVI'],
+  '12962': ['BVI', 'DDR', 'MMCT'],
+  '22915': ['BDTS', 'BVI'],
+  '22916': ['BVI', 'BDTS'],
+  '12995': ['BDTS', 'BVI'],
+  '12996': ['BVI', 'BDTS'],
+  '22901': ['BDTS', 'BVI'],
+  '22902': ['BVI', 'BDTS'],
+  '12215': ['DEE', 'GGN', 'BVI', 'BDTS'],
+  '12216': ['BDTS', 'BVI', 'GGN', 'DEE'],
+  '12909': ['BDTS', 'BVI', 'NZM'],
+  '12910': ['NZM', 'BVI', 'BDTS'],
+  '20901': ['MMCT', 'BVI'],
+  '20902': ['BVI', 'MMCT'],
+  '12137': ['CSMT', 'DR', 'TNA', 'KYN', 'FDB', 'NDLS'],
+  '12138': ['NDLS', 'FDB', 'KYN', 'TNA', 'DR', 'CSMT'],
+  '11057': ['CSMT', 'DR', 'TNA', 'KYN', 'FDB', 'NDLS'],
+  '11058': ['NDLS', 'FDB', 'KYN', 'TNA', 'DR', 'CSMT'],
+  '12533': ['KYN', 'DR', 'CSMT'],
+  '12534': ['CSMT', 'DR', 'KYN'],
+  '22537': ['KYN', 'TNA', 'LTT'],
+  '22538': ['LTT', 'TNA', 'KYN'],
+  '11071': ['LTT', 'TNA', 'KYN'],
+  '11072': ['KYN', 'TNA', 'LTT'],
+  '22177': ['CSMT', 'DR', 'TNA', 'KYN'],
+  '22178': ['KYN', 'TNA', 'DR', 'CSMT'],
+  '12859': ['CSMT', 'DR', 'KYN'],
+  '12860': ['KYN', 'DR', 'CSMT'],
+  '12809': ['CSMT', 'DR', 'TNA', 'KYN'],
+  '12810': ['KYN', 'TNA', 'DR', 'CSMT'],
+  '12321': ['KYN', 'DR', 'CSMT'],
+  '12322': ['CSMT', 'DR', 'KYN'],
+  '20111': ['CSMT', 'DR', 'TNA', 'PNVL'],
+  '20112': ['PNVL', 'TNA', 'DR', 'CSMT'],
+  '10103': ['CSMT', 'DR', 'TNA', 'PNVL'],
+  '10104': ['PNVL', 'TNA', 'DR', 'CSMT'],
+  '16345': ['LTT', 'TNA', 'PNVL'],
+  '16346': ['PNVL', 'TNA', 'LTT'],
+  '12617': ['PNVL', 'KYN', 'FDB', 'NZM'],
+  '12618': ['NZM', 'FDB', 'KYN', 'PNVL'],
+  '12123': ['CSMT', 'DR'],
+  '12124': ['DR', 'CSMT'],
+  '22129': ['LTT', 'TNA', 'KYN'],
+  '22130': ['KYN', 'TNA', 'LTT'],
+  '22183': ['LTT', 'TNA', 'KYN'],
+  '22184': ['KYN', 'TNA', 'LTT'],
+  '22221': ['CSMT', 'KYN', 'NZM'],
+  '22222': ['NZM', 'KYN', 'CSMT']
+};
+
+function lookupPopularNamedTrainByNumber(trainNo) {
+  const clean = String(trainNo || '').trim();
+  if (!/^\d{5}$/.test(clean)) return null;
+  for (const entry of POPULAR_NAMED_TRAINS) {
+    for (const p of entry.pairs) {
+      if (p.no === clean) {
+        return {
+          trainNumber: p.no,
+          trainName: p.name,
+          fromStation: p.from,
+          toStation: p.to,
+          depTime: '',
+          arrTime: '',
+          boardingDayNumber: 1
+        };
+      }
+    }
+  }
+  return null;
+}
+
+window.VandeLookupKnownTrain = function lookupKnownTrainMetadata(trainNo, fromCode = '', toCode = '') {
+  const clean = String(trainNo || '').trim();
+  if (!clean) return null;
+  const src = String(fromCode || '').trim().toUpperCase();
+  const dst = String(toCode || '').trim().toUpperCase();
+  const known = knownTrainsByNumber.get(clean);
+  if (known) {
+    const variants = Array.isArray(known.variants) && known.variants.length > 0 ? known.variants : [known];
+    const matchedVar =
+      variants.find((v) => (!src || v.fromStation === src) && (!dst || v.toStation === dst)) ||
+      (!src && !dst ? variants[0] : null);
+    if (matchedVar) {
+      return {
+        trainNumber: known.trainNumber,
+        trainName: known.trainName || '',
+        fromStation: matchedVar.fromStation || known.fromStation || src,
+        toStation: matchedVar.toStation || known.toStation || dst,
+        depTime: matchedVar.depTime && matchedVar.depTime !== '--:--' ? matchedVar.depTime : '',
+        arrTime: matchedVar.arrTime && matchedVar.arrTime !== '--:--' ? matchedVar.arrTime : '',
+        boardingDayNumber: matchedVar.boardingDayNumber || known.boardingDayNumber || 1,
+        classes: known.classes || []
+      };
+    }
+  }
+  return lookupPopularNamedTrainByNumber(clean);
+};
 
 function matchFuzzyCityKey(candidatePhrase) {
   const cand = String(candidatePhrase || '').trim().toLowerCase();
@@ -2396,13 +2561,8 @@ function parseLocalRailwayIntent(promptText, clock = getIstClockContext()) {
   const fromCodes = prioritizePrimaryTerminals(sanitizeCodeList(fromRes.codes));
   const toCodes = prioritizePrimaryTerminals(sanitizeCodeList(toRes.codes));
   const fuzzyTrainHit = !explicitTrainNo ? matchFuzzyTrainInPrompt(raw, fromCodes, toCodes) : null;
-  if (fuzzyTrainHit) {
-    if (fuzzyTrainHit.matchedPhrase) {
-      extraStripTokens.push(...fuzzyTrainHit.matchedPhrase.split(/\s+/));
-    }
-    for (const trNo of fuzzyTrainHit.candidateNumbers || [fuzzyTrainHit.trainNumber]) {
-      fetchAndCacheTrainSchedule(trNo).catch(() => {});
-    }
+  if (fuzzyTrainHit && fuzzyTrainHit.matchedPhrase) {
+    extraStripTokens.push(...fuzzyTrainHit.matchedPhrase.split(/\s+/));
   }
 
   const resolvedTrainNo =
@@ -3021,6 +3181,504 @@ function writeCache(storageKey, cacheKey, value, maxEntries = 40) {
   } catch (_) {}
 }
 
+const pendingTrainScoutResolvers = new Map();
+const inFlightTrainSearchPromises = new Map();
+
+const IRCTC_SCRAPED_STATION_NAME_TO_CODE = {
+  'C SHIVAJI MAH T': 'CSMT',
+  'C SHIVAJI TERM': 'CSMT',
+  'CHHATRAPATI SHIVAJI MAHARAJ TERMINUS': 'CSMT',
+  'MUMBAI CSMT': 'CSMT',
+  'MUMBAI CST': 'CSMT',
+  'MUMBAI CENTRAL': 'MMCT',
+  'BANDRA TERMINUS': 'BDTS',
+  'MUMBAI BANDRA TERMINUS': 'BDTS',
+  'LOKMANYA TILAK': 'LTT',
+  'LOKMANYA TILAK T': 'LTT',
+  'LOKMANYA TILAK TERM': 'LTT',
+  'MUMBAI DADAR CENTRAL': 'DR',
+  'DADAR CENTRAL': 'DR',
+  'MUMBAI DADAR WEST': 'DDR',
+  'DADAR WESTERN': 'DDR',
+  'BORIVALI': 'BVI',
+  'ANDHERI': 'ADH',
+  'THANE': 'TNA',
+  'KALYAN': 'KYN',
+  'KALYAN JN': 'KYN',
+  'PANVEL': 'PNVL',
+  'VASAI ROAD': 'BSR',
+  'VIRAR': 'VR',
+  'NEW DELHI': 'NDLS',
+  'H NIZAMUDDIN': 'NZM',
+  'HAZRAT NIZAMUDDIN': 'NZM',
+  'ANAND VIHAR': 'ANVT',
+  'ANAND VIHAR TRM': 'ANVT',
+  'ANAND VIHAR TERMINAL': 'ANVT',
+  'DELHI S ROHILLA': 'DEE',
+  'SARAI ROHILLA': 'DEE',
+  'OLD DELHI': 'DLI',
+  'DELHI JN': 'DLI',
+  'DELHI': 'DLI',
+  'DELHI CANTT': 'DEC',
+  'GHAZIABAD': 'GZB',
+  'FARIDABAD': 'FDB',
+  'GURGAON': 'GGN',
+  'HOWRAH': 'HWH',
+  'HOWRAH JN': 'HWH',
+  'SEALDAH': 'SDAH',
+  'KOLKATA': 'KOAA',
+  'SHALIMAR': 'SHM',
+  'SANTRAGACHI': 'SRC',
+  'SANTRAGACHI JN': 'SRC',
+  'KSR BENGALURU': 'SBC',
+  'BENGALURU CITY': 'SBC',
+  'YESVANTPUR': 'YPR',
+  'YESVANTPUR JN': 'YPR',
+  'SMVT BENGALURU': 'SMVB',
+  'SIR M VISVESVARAYA': 'SMVB',
+  'KRISHNARAJAPURAM': 'KJM',
+  'MGR CHENNAI CTL': 'MAS',
+  'MGR CHENNAI CENTRAL': 'MAS',
+  'CHENNAI CENTRAL': 'MAS',
+  'CHENNAI EGMORE': 'MS',
+  'TAMBARAM': 'TBM',
+  'SECUNDERABAD': 'SC',
+  'SECUNDERABAD JN': 'SC',
+  'HYDERABAD DECAN': 'HYB',
+  'HYDERABAD': 'HYB',
+  'KACHEGUDA': 'KCG',
+  'KACHIGUDA': 'KCG',
+  'JAIPUR': 'JP',
+  'JAIPUR JN': 'JP',
+  'DURGAPURA': 'DPA',
+  'GANDHINAGAR JPR': 'GADJ',
+  'PUNE': 'PUNE',
+  'PUNE JN': 'PUNE',
+  'SHIVAJINAGAR': 'SVJR',
+  'AHMEDABAD': 'ADI',
+  'AHMEDABAD JN': 'ADI',
+  'SABARMATI': 'SBIB',
+  'SABARMATI BG': 'SBIB',
+  'SABARMATI JN': 'SBIB',
+  'SURAT': 'ST',
+  'UDHNA': 'UDN',
+  'UDHNA JN': 'UDN',
+  'VADODARA': 'BRC',
+  'VADODARA JN': 'BRC',
+  'KOTA': 'KOTA',
+  'KOTA JN': 'KOTA',
+  'RATLAM': 'RTM',
+  'RATLAM JN': 'RTM',
+  'INDORE': 'INDB',
+  'INDORE JN': 'INDB',
+  'INDORE JN BG': 'INDB',
+  'UJJAIN': 'UJN',
+  'UJJAIN JN': 'UJN',
+  'BHOPAL': 'BPL',
+  'BHOPAL JN': 'BPL',
+  'RANI KAMALAPATI': 'RKMP',
+  'HABIBGANJ': 'RKMP',
+  'VIRANGANA LAKSHMIBAI': 'VGLJ',
+  'V GLJ': 'VGLJ',
+  'JHANSI': 'VGLJ',
+  'AGRA CANTT': 'AGC',
+  'AGRA FORT': 'AF',
+  'MATHURA': 'MTJ',
+  'MATHURA JN': 'MTJ',
+  'GWALIOR': 'GWL',
+  'GWALIOR JN': 'GWL',
+  'DHAULPUR': 'DHO',
+  'DHOLPUR': 'DHO',
+  'PT DEEN DAYAL UPADHYAYA': 'DDU',
+  'DD UPADHYAYA JN': 'DDU',
+  'BANARAS': 'BSBS',
+  'VARANASI': 'BSB',
+  'VARANASI JN': 'BSB',
+  'PRAYAGRAJ': 'PRYJ',
+  'PRAYAGRAJ JN': 'PRYJ',
+  'PRAYAGRAJ CHHEOKI': 'PCOI',
+  'SUBEDARGANJ': 'SFG',
+  'LUCKNOW NR': 'LKO',
+  'LUCKNOW': 'LKO',
+  'LUCKNOW JN': 'LJN',
+  'LUCKNOW NE': 'LJN',
+  'GOMTI NAGAR': 'GTNR',
+  'KANPUR CENTRAL': 'CNB',
+  'PATNA': 'PNBE',
+  'PATNA JN': 'PNBE',
+  'RAJENDRA NAGAR T': 'RJPB',
+  'DANAPUR': 'DNR',
+  'PATLIPUTRA': 'PPTA',
+  'AMRITSAR': 'ASR',
+  'AMRITSAR JN': 'ASR',
+  'CHANDIGARH': 'CDG',
+  'AMBALA CANTT': 'UMB',
+  'LUDHIANA': 'LDH',
+  'LUDHIANA JN': 'LDH',
+  'JAMMU TAWI': 'JAT',
+  'SMVD KATRA': 'SVDK',
+  'SH MATA V DEVI KATRA': 'SVDK',
+  'HARIDWAR': 'HW',
+  'HARIDWAR JN': 'HW',
+  'DEHRADUN': 'DDN',
+  'MADGAON': 'MAO',
+  'THIVIM': 'THVM',
+  'KARMALI': 'KRMI',
+  'NAGPUR': 'NGP',
+  'NAGPUR JN': 'NGP'
+};
+
+const WESTERN_MUMBAI_CORRIDOR_CODES = new Set([
+  'MMCT', 'BDTS', 'DDR', 'BVI', 'ADH', 'BSR', 'VAPI', 'BL', 'NVS', 'ST', 'UDN', 'AKV', 'BH',
+  'BRC', 'ANND', 'ND', 'ADI', 'SBIB', 'GNC', 'MSH', 'PNU', 'ABR', 'FA', 'MJ', 'PMY', 'JU',
+  'JSM', 'BME', 'BKN', 'SGNR', 'HMH', 'AII', 'KSG', 'FL', 'JP', 'GADJ', 'DPA', 'AWR', 'RE',
+  'SIKR', 'JJN', 'CUR', 'UDZ', 'COR', 'BHL', 'SWM', 'GGC', 'BTE', 'MTJ', 'KOTA', 'BUDI',
+  'RTM', 'NAD', 'DWX', 'UJN', 'INDB', 'NMH', 'MDS', 'NDLS', 'NZM', 'DEE', 'DLI', 'ANVT',
+  'DEC', 'UMB', 'CDG', 'KLK', 'LDH', 'JUC', 'JRC', 'PGW', 'BEAS', 'ASR', 'PTKC', 'PTK',
+  'JAT', 'UHP', 'SVDK', 'HW', 'DDN', 'RK', 'RJT', 'JAM', 'DWK', 'OKHA', 'BVC', 'JND', 'VRL',
+  'GIM', 'BHUJ'
+]);
+
+function getCachedTrainHaltsSchedule(trainNo) {
+  const clean = String(trainNo || '').trim();
+  if (!clean) return null;
+  if (agentTrainScheduleCache.has(clean)) {
+    return agentTrainScheduleCache.get(clean);
+  }
+  const persisted = readCache(TRAIN_HALTS_CACHE_STORAGE, clean, TRAIN_HALTS_CACHE_TTL_MS);
+  if (persisted && Array.isArray(persisted.stops) && persisted.stops.length > 0) {
+    agentTrainScheduleCache.set(clean, persisted);
+    return persisted;
+  }
+  return null;
+}
+
+function enrichSingleTrainWithCityHalts(tr, fromCodes, toCodes) {
+  if (!tr || !tr.trainNumber) return tr;
+  const fromSet = new Set(sanitizeCodeList(fromCodes, tr.fromStation));
+  const toSet = new Set(sanitizeCodeList(toCodes, tr.toStation));
+  if (fromSet.size <= 1 && toSet.size <= 1) return tr;
+
+  const existingVariants =
+    Array.isArray(tr.variants) && tr.variants.length > 0
+      ? tr.variants.map((v) => ({ ...v }))
+      : [
+          {
+            fromStation: tr.fromStation,
+            toStation: tr.toStation,
+            depTime: tr.depTime || '--:--',
+            depMins: typeof tr.depMins === 'number' ? tr.depMins : hhmmToMinutes(tr.depTime || ''),
+            arrTime: tr.arrTime || '--:--',
+            duration: tr.duration || '',
+            durationMins: tr.durationMins || 0,
+            boardingDayNumber: tr.boardingDayNumber || 1
+          }
+        ];
+
+  const addVariantIfMissing = (vObj) => {
+    if (!vObj || !vObj.fromStation || !vObj.toStation || vObj.fromStation === vObj.toStation) return;
+    const exists = existingVariants.some(
+      (x) => x.fromStation === vObj.fromStation && x.toStation === vObj.toStation
+    );
+    if (!exists) existingVariants.push(vObj);
+  };
+
+  const baseVar = existingVariants[0];
+
+  // 1. Exact cached halt-by-halt schedule (gives exact boarding/alighting times & day numbers for every Mumbai/Delhi stop!)
+  const sched = getCachedTrainHaltsSchedule(tr.trainNumber);
+  if (sched && Array.isArray(sched.stops) && sched.stops.length >= 2) {
+    const matchedFromStops = sched.stops
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => fromSet.has(s.code));
+    const matchedToStops = sched.stops
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => toSet.has(s.code));
+
+    const effectiveFromStops =
+      matchedFromStops.length > 0
+        ? matchedFromStops
+        : [{ s: { code: baseVar.fromStation, dep: baseVar.depTime, day: baseVar.boardingDayNumber || 1 }, idx: -1 }];
+    const effectiveToStops =
+      matchedToStops.length > 0
+        ? matchedToStops
+        : [{ s: { code: baseVar.toStation, arr: baseVar.arrTime, day: 1 }, idx: 99999 }];
+
+    for (const fEntry of effectiveFromStops) {
+      for (const tEntry of effectiveToStops) {
+        if (fEntry.idx !== -1 && tEntry.idx !== 99999 && fEntry.idx >= tEntry.idx) continue;
+        if (fEntry.s.code === tEntry.s.code) continue;
+        const depTime = fEntry.s.dep && fEntry.s.dep !== '--:--' ? fEntry.s.dep : baseVar.depTime;
+        const arrTime = tEntry.s.arr && tEntry.s.arr !== '--:--' ? tEntry.s.arr : baseVar.arrTime;
+        addVariantIfMissing({
+          fromStation: fEntry.s.code,
+          toStation: tEntry.s.code,
+          depTime,
+          depMins: hhmmToMinutes(depTime),
+          arrTime,
+          duration: baseVar.duration || '',
+          durationMins: baseVar.durationMins || 0,
+          boardingDayNumber: fEntry.s.day || baseVar.boardingDayNumber || 1
+        });
+      }
+    }
+    return { ...tr, variants: existingVariants, hasFullCityHalts: true };
+  }
+
+  // 2. Built-in verified city halts map (0 API calls for major Mumbai & Delhi trains)
+  const knownHalts = KNOWN_CITY_HALTS_BY_TRAIN[String(tr.trainNumber).trim()];
+  if (Array.isArray(knownHalts) && knownHalts.length > 0) {
+    const knownFromCodes = knownHalts.filter((c) => fromSet.has(c));
+    const knownToCodes = knownHalts.filter((c) => toSet.has(c));
+    const fList = knownFromCodes.length > 0 ? knownFromCodes : [baseVar.fromStation];
+    const tList = knownToCodes.length > 0 ? knownToCodes : [baseVar.toStation];
+
+    for (const fc of fList) {
+      for (const tc of tList) {
+        if (fc === tc) continue;
+        const fPos = knownHalts.indexOf(fc);
+        const tPos = knownHalts.indexOf(tc);
+        if (fPos !== -1 && tPos !== -1 && fPos >= tPos) continue;
+        addVariantIfMissing({
+          fromStation: fc,
+          toStation: tc,
+          depTime: baseVar.depTime,
+          depMins: baseVar.depMins,
+          arrTime: baseVar.arrTime,
+          duration: baseVar.duration || '',
+          durationMins: baseVar.durationMins || 0,
+          boardingDayNumber: baseVar.boardingDayNumber || 1
+        });
+      }
+    }
+    return { ...tr, variants: existingVariants, hasFullCityHalts: true };
+  }
+
+  return { ...tr, variants: existingVariants, hasFullCityHalts: false };
+}
+
+function enrichMergedTrainsWithCityHalts(trains, fromCodes, toCodes) {
+  if (!Array.isArray(trains) || trains.length === 0) return [];
+  return trains.map((t) => enrichSingleTrainWithCityHalts(t, fromCodes, toCodes));
+}
+
+function resolveIrctcScrapedStationCode(scrapedName, candidateCodes, fallbackCode, otherCorridorCodes = []) {
+  const rawInput = String(scrapedName || '').toUpperCase();
+  const parenCodeMatch = rawInput.match(/\(([A-Z]{2,5})\)/);
+  if (parenCodeMatch && ALL_KNOWN_STATION_CODES.has(parenCodeMatch[1])) {
+    return parenCodeMatch[1];
+  }
+
+  const raw = rawInput
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b(?:MON|MONDAY|TUE|TUESDAY|WED|WEDNESDAY|THU|THURSDAY|FRI|FRIDAY|SAT|SATURDAY|SUN|SUNDAY)\b/g, ' ')
+    .replace(/\b(?:JAN|JANUARY|FEB|FEBRUARY|MAR|MARCH|APR|APRIL|MAY|JUN|JUNE|JUL|JULY|AUG|AUGUST|SEP|SEPT|SEPTEMBER|OCT|OCTOBER|NOV|NOVEMBER|DEC|DECEMBER)\b/g, ' ')
+    .replace(/\b\d+\b/g, ' ')
+    .replace(/[^A-Z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (raw) {
+    if (IRCTC_SCRAPED_STATION_NAME_TO_CODE[raw]) {
+      return IRCTC_SCRAPED_STATION_NAME_TO_CODE[raw];
+    }
+    const stripped = raw
+      .replace(/\b(?:JUNCTION|JN|TERMINUS|TERMINAL|TRM|TERM|CANTONMENT|CANTT|CANT|CENTRAL|CTL)\b/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (stripped === 'DADAR' || raw === 'DADAR') {
+      const isWest = (otherCorridorCodes || []).some((c) => WESTERN_MUMBAI_CORRIDOR_CODES.has(c));
+      if (isWest && candidateCodes.includes('DDR')) return 'DDR';
+      if (candidateCodes.includes('DR')) return 'DR';
+      return isWest ? 'DDR' : 'DR';
+    }
+    if (IRCTC_SCRAPED_STATION_NAME_TO_CODE[stripped]) {
+      return IRCTC_SCRAPED_STATION_NAME_TO_CODE[stripped];
+    }
+    for (const [k, code] of Object.entries(IRCTC_SCRAPED_STATION_NAME_TO_CODE)) {
+      if (k.length >= 5 && (raw.startsWith(k) || stripped === k)) {
+        return code;
+      }
+    }
+    const parsed = resolveStationPhraseToCodes(stripped || raw, true, false);
+    if (parsed && parsed.codes.length > 0) {
+      const hitInCandidates = parsed.codes.find((c) => candidateCodes.includes(c));
+      if (hitInCandidates) return hitInCandidates;
+      if (parsed.codes.length === 1) return parsed.codes[0];
+    }
+  }
+
+  return fallbackCode || candidateCodes[0] || '';
+}
+
+function pickIrctcScoutTerminals(codes, otherSideCodes) {
+  if (!Array.isArray(codes) || codes.length === 0) return [];
+  if (codes.length === 1) return [codes[0]];
+
+  const ordered = [];
+  const prefSet = getActivePreferredTerminalsSet();
+  for (const c of codes) {
+    if (prefSet.has(c) && !ordered.includes(c)) ordered.push(c);
+  }
+
+  const isMumbaiCluster = codes.includes('CSMT') && codes.includes('MMCT');
+  if (isMumbaiCluster) {
+    const useWesternFirst = (otherSideCodes || []).some((c) => WESTERN_MUMBAI_CORRIDOR_CODES.has(c));
+    const primaryPair = useWesternFirst ? ['MMCT', 'CSMT'] : ['CSMT', 'MMCT'];
+    for (const c of primaryPair) {
+      if (!ordered.includes(c)) ordered.push(c);
+    }
+    return ordered.slice(0, 2);
+  }
+
+  const isDelhiCluster = codes.includes('NDLS') && codes.includes('NZM');
+  if (isDelhiCluster) {
+    for (const c of ['NDLS', 'NZM']) {
+      if (!ordered.includes(c)) ordered.push(c);
+    }
+    return ordered.slice(0, 2);
+  }
+
+  if (!ordered.includes(codes[0])) ordered.push(codes[0]);
+  if (codes[1] && !ordered.includes(codes[1])) ordered.push(codes[1]);
+  return ordered.slice(0, 2);
+}
+
+function requestSerializedIrctcTrainScout(scoutPayload) {
+  const nextTask = liveSeatProbeChain
+    .catch(() => {})
+    .then(
+      () =>
+        new Promise((resolve) => {
+          const requestId = `ai_scout_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const timer = setTimeout(() => {
+            pendingTrainScoutResolvers.delete(requestId);
+            resolve({ ok: false, skippedReason: 'TIMEOUT', error: 'IRCTC train search timed out.' });
+          }, 33000);
+          pendingTrainScoutResolvers.set(requestId, (data) => {
+            clearTimeout(timer);
+            resolve(data || { ok: false, error: 'Empty IRCTC scout response.' });
+          });
+          window.postMessage(
+            { source: 'VANDE_WEB_31', action: 'SCOUT_IRCTC_TRAINS', requestId, scoutPayload },
+            window.location.origin
+          );
+        })
+    );
+
+  liveSeatProbeChain = nextTask.catch(() => {});
+  return nextTask;
+}
+
+function normalizeIrctcScoutedTrain(rawItem, fromCodes, toCodes, queriedFrom, queriedTo) {
+  if (!rawItem || !rawItem.trainNumber) return null;
+  const trainNumber = String(rawItem.trainNumber || '').trim();
+  if (!trainNumber) return null;
+
+  const trainName = String(rawItem.trainName || 'EXPRESS').trim().toUpperCase();
+  const fromStation = resolveIrctcScrapedStationCode(rawItem.fromName, fromCodes, queriedFrom, toCodes);
+  const toStation = resolveIrctcScrapedStationCode(rawItem.toName, toCodes, queriedTo, fromCodes);
+  const dep = extractTimeValue(rawItem.depTime || '');
+  const arr = extractTimeValue(rawItem.arrTime || '');
+  const durationMins = parseDurationMinutes(rawItem.duration || '');
+  const duration = formatDuration(rawItem.duration || '');
+  const existingKnown = knownTrainsByNumber.get(trainNumber);
+  const sched = getCachedTrainHaltsSchedule(trainNumber);
+  let boardingDayNumber = (existingKnown && existingKnown.boardingDayNumber) || 1;
+  if (sched && Array.isArray(sched.stops)) {
+    const bStop = sched.stops.find((s) => s.code === (fromStation || queriedFrom));
+    if (bStop && bStop.day) boardingDayNumber = bStop.day;
+  }
+  const isSpecial =
+    /^0/.test(trainNumber) || /\b(special|spl|festival|suvidha|clone|holiday)\b/i.test(trainName);
+  const classes = Array.isArray(rawItem.classes)
+    ? rawItem.classes
+        .map((c) => String(c || '').trim().toUpperCase())
+        .filter((c, i, arr) => VALID_CLASSES.has(c) && arr.indexOf(c) === i)
+    : [];
+
+  return {
+    trainNumber,
+    trainName,
+    fromStation: fromStation || queriedFrom,
+    toStation: toStation || queriedTo,
+    depTime: dep.hhmm || '--:--',
+    depMins: dep.mins,
+    arrTime: arr.hhmm || '--:--',
+    duration,
+    durationMins,
+    boardingDayNumber,
+    category: '',
+    isSpecial,
+    classes
+  };
+}
+
+async function scoutTrainsDirectFromIrctc(fromCodes, toCodes, isoDate) {
+  const clock = getIstClockContext();
+  const effectiveIso = isoDate && /^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? isoDate : clock.tomorrowIso;
+  const travelDate = isoToDdMmYyyy(effectiveIso);
+  const currentPlan = typeof readFormAsPlan === 'function' ? readFormAsPlan() : {};
+  const quota = String(currentPlan.quota || 'GENERAL').trim().toUpperCase();
+
+  const fromCandidates = pickIrctcScoutTerminals(fromCodes, toCodes);
+  const toCandidates = pickIrctcScoutTerminals(toCodes, fromCodes);
+  if (fromCandidates.length === 0 || toCandidates.length === 0) {
+    return { ok: false, skippedReason: 'MISSING_FIELDS', error: 'Missing station codes.' };
+  }
+
+  const attempts = [[fromCandidates[0], toCandidates[0]]];
+  if (toCandidates.length > 1 && toCandidates[1] !== toCandidates[0]) {
+    attempts.push([fromCandidates[0], toCandidates[1]]);
+  } else if (fromCandidates.length > 1 && fromCandidates[1] !== fromCandidates[0]) {
+    attempts.push([fromCandidates[1], toCandidates[0]]);
+  }
+
+  let lastResp = null;
+  for (let i = 0; i < attempts.length; i++) {
+    const [src, dst] = attempts[i];
+    if (src === dst) continue;
+    const resp = await requestSerializedIrctcTrainScout({
+      fromStation: src,
+      toStation: dst,
+      travelDate,
+      quota
+    });
+    lastResp = resp;
+
+    if (resp && resp.ok && Array.isArray(resp.trains) && resp.trains.length > 0) {
+      const normalized = resp.trains
+        .map((item) => normalizeIrctcScoutedTrain(item, fromCodes, toCodes, src, dst))
+        .filter(Boolean);
+      const merged = enrichMergedTrainsWithCityHalts(
+        mergeTrainsAcrossCityStops(normalized),
+        fromCodes,
+        toCodes
+      );
+      return { ok: true, trains: merged, source: 'IRCTC' };
+    }
+
+    // Only try secondary city terminal if IRCTC explicitly loaded and reported NO_TRAINS on the primary terminal
+    if (!resp || resp.skippedReason !== 'NO_TRAINS') {
+      break;
+    }
+  }
+
+  if (lastResp && lastResp.skippedReason === 'NO_TRAINS') {
+    return { ok: true, trains: [], source: 'IRCTC' };
+  }
+  return lastResp || { ok: false, skippedReason: 'UNAVAILABLE', error: 'IRCTC train search unavailable.' };
+}
+
+function buildWeekdayBackupKey(fromCodes, toCodes, isoDate) {
+  let wdTag = 'ANY';
+  if (isoDate && /^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+    const [y, m, d] = isoDate.split('-').map(Number);
+    wdTag = `WD${new Date(Date.UTC(y, m - 1, d)).getUTCDay()}`;
+  }
+  return `${[...fromCodes].sort().join(',')}|${[...toCodes].sort().join(',')}|${wdTag}`;
+}
+
 async function queryBetweenPair(src, dst, isoDate, byCity, apiKey) {
   let resp;
   if (IS_LOCAL_DEV) {
@@ -3064,69 +3722,7 @@ async function queryBetweenPair(src, dst, isoDate, byCity, apiKey) {
   return rawList.map((item) => normalizeRailRadarTrain(item, src, dst)).filter(Boolean);
 }
 
-async function queryBatchedTerminalsHosted(fromCodes, toCodes, isoDate) {
-  const params = new URLSearchParams({
-    srcs: fromCodes.slice(0, 16).join(','),
-    dsts: toCodes.slice(0, 16).join(',')
-  });
-  if (isoDate) params.set('date', isoDate);
-
-  const resp = await fetch(`/api/railradar?${params.toString()}`, {
-    method: 'GET',
-    headers: { 'x-family-passcode': getFamilyPasscode(), Accept: 'application/json' }
-  });
-
-  const remMonth = resp.headers.get('X-RateLimit-Remaining-Month');
-  if (remMonth !== null) renderRailRadarQuotaBadge(remMonth);
-
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    if (resp.status === 401) {
-      clearFamilyPasscode();
-      showPasscodeGate('Session locked. Please enter your family passcode.');
-    }
-    const errMsg =
-      (data && data.error && (data.error.message || data.error.code)) ||
-      data.message ||
-      `RailRadar HTTP ${resp.status}`;
-    const err = new Error(errMsg);
-    err.status = resp.status;
-    throw err;
-  }
-
-  const collected = [];
-  if (data && data.batched && Array.isArray(data.results)) {
-    for (const entry of data.results) {
-      const list = extractTrainArrayFromPayload(entry.payload);
-      for (const rawItem of list) {
-        const norm = normalizeRailRadarTrain(rawItem, entry.src, entry.dst);
-        if (norm) collected.push(norm);
-      }
-    }
-  } else {
-    const list = extractTrainArrayFromPayload(data);
-    for (const rawItem of list) {
-      const norm = normalizeRailRadarTrain(rawItem, fromCodes[0], toCodes[0]);
-      if (norm) collected.push(norm);
-    }
-  }
-  return collected;
-}
-
 async function fetchSortedTrains(fromCodesInput, toCodesInput, isoDate) {
-  const apiKey = IS_LOCAL_DEV ? getRailRadarKey() : '';
-  if (IS_LOCAL_DEV && !apiKey) {
-    return {
-      ok: false,
-      missingKey: true,
-      error: 'Add your free RailRadar API key in 🔑 API Keys to fetch live train lists.'
-    };
-  }
-  if (!IS_LOCAL_DEV && !getFamilyPasscode()) {
-    showPasscodeGate('Enter your family passcode to search live trains.');
-    return { ok: false, error: 'Family passcode required.' };
-  }
-
   const rawFrom = sanitizeCodeList(fromCodesInput);
   const rawTo = sanitizeCodeList(toCodesInput);
   if (rawFrom.length === 0 || rawTo.length === 0) {
@@ -3135,57 +3731,120 @@ async function fetchSortedTrains(fromCodesInput, toCodesInput, isoDate) {
 
   const fromCodes = prioritizePrimaryTerminals(rawFrom);
   const toCodes = prioritizePrimaryTerminals(rawTo);
-
   const cacheKey = `${[...fromCodes].sort().join(',')}|${[...toCodes].sort().join(',')}|${isoDate || 'ANY'}`;
-  let mergedTrains = readCache(ROUTE_CACHE_STORAGE, cacheKey, ROUTE_CACHE_TTL_MS);
+  const weekdayKey = buildWeekdayBackupKey(fromCodes, toCodes, isoDate);
 
-  if (!mergedTrains) {
-    let collected = [];
-
-    let hadTransientPairFailure = false;
-
-    if (!IS_LOCAL_DEV) {
-      collected = await queryBatchedTerminalsHosted(fromCodes, toCodes, isoDate);
-    } else {
-      const allPairs = [];
-      for (const s of fromCodes) {
-        for (const d of toCodes) {
-          if (s !== d) allPairs.push([s, d]);
-        }
-      }
-      // Query all Mumbai/city terminals (up to 16 pairs, matching hosted mode) PLUS a byCity=true cluster sweep
-      const pairsToRun = allPairs.slice(0, 16);
-      const requests = pairsToRun.map(([s, d]) => queryBetweenPair(s, d, isoDate, false, apiKey));
-      if ((fromCodes.length > 1 || toCodes.length > 1) && fromCodes[0] !== toCodes[0]) {
-        requests.push(queryBetweenPair(fromCodes[0], toCodes[0], isoDate, true, apiKey));
-      }
-
-      const settled = await Promise.allSettled(requests);
-      for (const res of settled) {
-        if (res.status === 'fulfilled') {
-          collected.push(...res.value);
-        } else {
-          if (res.reason && [401, 403, 429].includes(res.reason.status)) throw res.reason;
-          if (!res.reason || res.reason.status !== 404) hadTransientPairFailure = true;
-        }
-      }
-    }
-
-    mergedTrains = mergeTrainsAcrossCityStops(collected);
-    if (mergedTrains.length > 0 && !hadTransientPairFailure) {
-      writeCache(ROUTE_CACHE_STORAGE, cacheKey, mergedTrains);
-    }
+  const cachedExact = readCache(ROUTE_CACHE_STORAGE, cacheKey, ROUTE_CACHE_TTL_MS);
+  if (cachedExact) {
+    const enrichedCached = enrichMergedTrainsWithCityHalts(cachedExact, fromCodes, toCodes);
+    rememberTrainsInLookupMap(enrichedCached);
+    renderRailRadarQuotaBadge();
+    return {
+      ok: true,
+      trains: enrichedCached,
+      checkedFromCodes: fromCodes,
+      checkedToCodes: toCodes,
+      cacheKey,
+      source: 'CACHE'
+    };
   }
 
-  rememberTrainsInLookupMap(mergedTrains);
+  if (inFlightTrainSearchPromises.has(cacheKey)) {
+    return inFlightTrainSearchPromises.get(cacheKey);
+  }
 
-  return {
-    ok: true,
-    trains: mergedTrains,
-    checkedFromCodes: fromCodes,
-    checkedToCodes: toCodes,
-    cacheKey
-  };
+  const runSearchTask = (async () => {
+    let irctcFailureError = '';
+
+    // 1. PRIMARY: Search live IRCTC directly via the linked Chrome extension (0 RailRadar credits!)
+    if (canUseIrctcExtensionForSearch()) {
+      const irctcRes = await scoutTrainsDirectFromIrctc(fromCodes, toCodes, isoDate);
+      if (irctcRes && irctcRes.ok) {
+        if (irctcRes.trains.length > 0) {
+          writeCache(ROUTE_CACHE_STORAGE, cacheKey, irctcRes.trains);
+          writeCache(WEEKDAY_BACKUP_CACHE_STORAGE, weekdayKey, irctcRes.trains);
+        }
+        rememberTrainsInLookupMap(irctcRes.trains);
+        renderRailRadarQuotaBadge();
+        return {
+          ok: true,
+          trains: irctcRes.trains,
+          checkedFromCodes: fromCodes,
+          checkedToCodes: toCodes,
+          cacheKey,
+          source: 'IRCTC'
+        };
+      }
+      irctcFailureError = (irctcRes && irctcRes.error) || 'IRCTC background search did not respond.';
+    }
+
+    // 2. BACKUP CACHE: Before spending a RailRadar backup credit, check 14-day weekday timetable cache
+    const cachedWeekday = readCache(WEEKDAY_BACKUP_CACHE_STORAGE, weekdayKey, WEEKDAY_BACKUP_CACHE_TTL_MS);
+    if (cachedWeekday && cachedWeekday.length > 0) {
+      const enrichedWd = enrichMergedTrainsWithCityHalts(cachedWeekday, fromCodes, toCodes);
+      rememberTrainsInLookupMap(enrichedWd);
+      renderRailRadarQuotaBadge();
+      return {
+        ok: true,
+        trains: enrichedWd,
+        checkedFromCodes: fromCodes,
+        checkedToCodes: toCodes,
+        cacheKey,
+        source: 'WEEKDAY_BACKUP_CACHE'
+      };
+    }
+
+    // 3. BACKUP API: Use RailRadar strictly when IRCTC is down (11:45 PM – 12:20 AM IST), timed out, ARMED, or on mobile
+    const apiKey = IS_LOCAL_DEV ? getRailRadarKey() : '';
+    if (IS_LOCAL_DEV && !apiKey) {
+      return {
+        ok: false,
+        missingKey: !isIrctcExtensionBridgeLinked(),
+        error:
+          irctcFailureError ||
+          (isIrctcInNightMaintenance()
+            ? 'IRCTC is in nightly maintenance (11:45 PM – 12:20 AM IST). Add a backup RailRadar key or retry after 12:20 AM.'
+            : 'IRCTC extension is busy or disconnected, and no backup RailRadar API key is configured.')
+      };
+    }
+    if (!IS_LOCAL_DEV && !getFamilyPasscode()) {
+      showPasscodeGate('Enter your family passcode to search trains.');
+      return { ok: false, error: 'Family passcode required.' };
+    }
+
+    // Single 1-credit `byCity=true` call + local city-halt enrichment (replaces 16–17 parallel calls!)
+    const useByCity = fromCodes.length > 1 || toCodes.length > 1;
+    const primaryFrom = pickIrctcScoutTerminals(fromCodes, toCodes)[0] || fromCodes[0];
+    const primaryTo = pickIrctcScoutTerminals(toCodes, fromCodes)[0] || toCodes[0];
+    const collected = await queryBetweenPair(primaryFrom, primaryTo, isoDate, useByCity, apiKey);
+    const mergedTrains = enrichMergedTrainsWithCityHalts(
+      mergeTrainsAcrossCityStops(collected),
+      fromCodes,
+      toCodes
+    );
+
+    if (mergedTrains.length > 0) {
+      writeCache(ROUTE_CACHE_STORAGE, cacheKey, mergedTrains);
+      writeCache(WEEKDAY_BACKUP_CACHE_STORAGE, weekdayKey, mergedTrains);
+    }
+    rememberTrainsInLookupMap(mergedTrains);
+
+    return {
+      ok: true,
+      trains: mergedTrains,
+      checkedFromCodes: fromCodes,
+      checkedToCodes: toCodes,
+      cacheKey,
+      source: 'RAILRADAR_BACKUP'
+    };
+  })();
+
+  inFlightTrainSearchPromises.set(cacheKey, runSearchTask);
+  try {
+    return await runSearchTask;
+  } finally {
+    inFlightTrainSearchPromises.delete(cacheKey);
+  }
 }
 
 // --- 1-Stop Connecting Journey Fetcher (/api/connect) ---
@@ -3338,8 +3997,9 @@ function parseTrainTimetablePayload(payload) {
 }
 
 async function fetchAndCacheTrainSchedule(trainNo) {
-  if (agentTrainScheduleCache.has(trainNo)) {
-    return { ok: true, schedule: agentTrainScheduleCache.get(trainNo) };
+  const persisted = getCachedTrainHaltsSchedule(trainNo);
+  if (persisted) {
+    return { ok: true, schedule: persisted };
   }
   if (pendingSchedulePromises.has(trainNo)) {
     return pendingSchedulePromises.get(trainNo);
@@ -3374,6 +4034,7 @@ async function fetchAndCacheTrainSchedule(trainNo) {
       const schedule = parseTrainTimetablePayload(data);
       if (schedule && schedule.stops.length > 0) {
         agentTrainScheduleCache.set(trainNo, schedule);
+        writeCache(TRAIN_HALTS_CACHE_STORAGE, trainNo, schedule, 120);
       }
       return { ok: true, schedule };
     } catch (err) {
@@ -3388,9 +4049,10 @@ async function fetchAndCacheTrainSchedule(trainNo) {
 }
 
 function warmTrainSchedulesInBackground(promptText) {
+  if (isIrctcExtensionBridgeLinked()) return;
   const matches = String(promptText || '').match(/\b\d{5}\b/g);
   if (!matches) return;
-  for (const trNo of Array.from(new Set(matches)).slice(0, 2)) {
+  for (const trNo of Array.from(new Set(matches)).slice(0, 1)) {
     fetchAndCacheTrainSchedule(trNo).catch(() => {});
   }
 }
@@ -3698,6 +4360,19 @@ const pendingSeatProbeResolvers = new Map();
 
 window.addEventListener('message', (event) => {
   if (event.source !== window || !event.data || event.data.source !== 'VANDE_EXT_31') return;
+  if (event.data.type === 'STATE_SYNC') {
+    renderRailRadarQuotaBadge();
+    return;
+  }
+  if (event.data.type === 'SCOUT_IRCTC_TRAINS_RESULT') {
+    const reqId = String(event.data.requestId || '');
+    const scoutResolver = pendingTrainScoutResolvers.get(reqId);
+    if (scoutResolver) {
+      pendingTrainScoutResolvers.delete(reqId);
+      scoutResolver(event.data.payload || { ok: false, error: 'Empty scout response.' });
+    }
+    return;
+  }
   if (event.data.type !== 'PROBE_IRCTC_SEATS_RESULT') return;
   const reqId = String(event.data.requestId || '');
   const resolver = pendingSeatProbeResolvers.get(reqId);
@@ -3718,12 +4393,33 @@ async function runToolProbeIrctcSeats(args) {
     };
   }
 
-  // Always resolve the requested train's real schedule so stale stations from an older trip NEVER hijack this train!
+  // Resolve origin/destination locally first (known IRCTC trains, cached halts, popular directory, explicit args, or matching form)
   let fromStation = String((args && args.fromStation) || '').trim().toUpperCase();
   let toStation = String((args && args.toStation) || '').trim().toUpperCase();
-  let trainMeta = knownTrainsByNumber.get(trainNumber) || null;
+  let trainMeta =
+    knownTrainsByNumber.get(trainNumber) ||
+    (typeof window.VandeLookupKnownTrain === 'function' ? window.VandeLookupKnownTrain(trainNumber, fromStation, toStation) : null);
 
-  const schedRes = await fetchAndCacheTrainSchedule(trainNumber).catch(() => ({ ok: false }));
+  if ((!fromStation || !toStation) && trainMeta && trainMeta.fromStation && trainMeta.toStation) {
+    fromStation = fromStation || trainMeta.fromStation;
+    toStation = toStation || trainMeta.toStation;
+  }
+  if (
+    (!fromStation || !toStation) &&
+    plan.fromStation &&
+    plan.toStation &&
+    (!plan.trainNumber || String(plan.trainNumber).trim() === trainNumber)
+  ) {
+    fromStation = fromStation || String(plan.fromStation).trim().toUpperCase();
+    toStation = toStation || String(plan.toStation).trim().toUpperCase();
+  }
+
+  const cachedSched = getCachedTrainHaltsSchedule(trainNumber);
+  const schedRes = cachedSched
+    ? { ok: true, schedule: cachedSched }
+    : !fromStation || !toStation
+    ? await fetchAndCacheTrainSchedule(trainNumber).catch(() => ({ ok: false }))
+    : { ok: false };
   const stops = schedRes && schedRes.ok && schedRes.schedule && Array.isArray(schedRes.schedule.stops)
     ? schedRes.schedule.stops
     : [];
@@ -3780,7 +4476,37 @@ async function runToolProbeIrctcSeats(args) {
   } else {
     if (!fromStation) fromStation = String(plan.fromStation || '').trim().toUpperCase();
     if (!toStation) toStation = String(plan.toStation || '').trim().toUpperCase();
-    if (trainMeta) turnSearchCache.probedTrain = trainMeta;
+    if (!trainMeta && fromStation && toStation) {
+      trainMeta = {
+        trainNumber,
+        trainName: 'EXPRESS',
+        fromStation,
+        toStation,
+        depTime: '--:--',
+        depMins: 9999,
+        arrTime: '--:--',
+        duration: '',
+        durationMins: 0,
+        boardingDayNumber: 1,
+        isSpecial: /^0/.test(trainNumber),
+        classes: [],
+        variants: [
+          {
+            fromStation,
+            toStation,
+            depTime: '--:--',
+            depMins: 9999,
+            arrTime: '--:--',
+            duration: '',
+            boardingDayNumber: 1
+          }
+        ]
+      };
+    }
+    if (trainMeta) {
+      knownTrainsByNumber.set(trainNumber, trainMeta);
+      turnSearchCache.probedTrain = trainMeta;
+    }
   }
 
   const rawDate = String((args && args.travelDate) || plan.travelDate || '').trim();
@@ -4969,35 +5695,81 @@ function addChatBubble(role, text, trainPayload = null, options = {}) {
       };
       refreshCardMeta();
 
-      if (variants.length > 1) {
+      const payloadFromList = Array.isArray(trainPayload.fromCodes) ? trainPayload.fromCodes : [];
+      const payloadToList = Array.isArray(trainPayload.toCodes) ? trainPayload.toCodes : [];
+      const isMultiCitySearch = payloadFromList.length > 1 || payloadToList.length > 1;
+
+      if (variants.length > 1 || (isMultiCitySearch && !tr.hasFullCityHalts)) {
         const stopsRow = document.createElement('div');
         stopsRow.className = 'stop-chips-row';
-        const lbl = document.createElement('span');
-        lbl.className = 'stop-chips-label';
-        lbl.textContent = 'Terminals:';
-        stopsRow.appendChild(lbl);
 
-        const sameOrigin = variants.every((v) => v.fromStation === variants[0].fromStation);
-        const sameDest = variants.every((v) => v.toStation === variants[0].toStation);
+        const rebuildStopsChips = (currVariants, showExpandBtn) => {
+          stopsRow.replaceChildren();
+          const lbl = document.createElement('span');
+          lbl.className = 'stop-chips-label';
+          lbl.textContent = 'Terminals:';
+          stopsRow.appendChild(lbl);
 
-        variants.forEach((v, idx) => {
-          const chip = document.createElement('button');
-          chip.type = 'button';
-          chip.className = `stop-chip ${idx === defaultVariantIdx ? 'active' : ''}`.trim();
-          chip.textContent = sameOrigin
-            ? v.toStation
-            : sameDest
-            ? v.fromStation
-            : `${v.fromStation}→${v.toStation}`;
-          chip.title = `${v.fromStation} (${v.depTime}) → ${v.toStation} (${v.arrTime})`;
-          chip.addEventListener('click', () => {
-            activeVariant = v;
-            stopsRow.querySelectorAll('.stop-chip').forEach((b) => b.classList.remove('active'));
-            chip.classList.add('active');
-            refreshCardMeta();
+          const sameOrigin = currVariants.every((v) => v.fromStation === currVariants[0].fromStation);
+          const sameDest = currVariants.every((v) => v.toStation === currVariants[0].toStation);
+
+          currVariants.forEach((v) => {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            const isAct =
+              v.fromStation === activeVariant.fromStation && v.toStation === activeVariant.toStation;
+            chip.className = `stop-chip ${isAct ? 'active' : ''}`.trim();
+            chip.textContent =
+              currVariants.length === 1
+                ? payloadToList.length > 1
+                  ? v.toStation
+                  : v.fromStation
+                : sameOrigin
+                ? v.toStation
+                : sameDest
+                ? v.fromStation
+                : `${v.fromStation}→${v.toStation}`;
+            chip.title = `${v.fromStation} (${v.depTime}) → ${v.toStation} (${v.arrTime})`;
+            chip.addEventListener('click', () => {
+              activeVariant = v;
+              stopsRow.querySelectorAll('.stop-chip').forEach((b) => b.classList.remove('active'));
+              chip.classList.add('active');
+              refreshCardMeta();
+            });
+            stopsRow.appendChild(chip);
           });
-          stopsRow.appendChild(chip);
-        });
+
+          if (showExpandBtn) {
+            const moreBtn = document.createElement('button');
+            moreBtn.type = 'button';
+            moreBtn.className = 'stop-chip';
+            moreBtn.textContent = '+ City Stops';
+            moreBtn.title = 'Load all city halts where this train stops';
+            moreBtn.addEventListener('click', async () => {
+              moreBtn.disabled = true;
+              moreBtn.textContent = '...';
+              const res = await fetchAndCacheTrainSchedule(tr.trainNumber).catch(() => ({ ok: false }));
+              if (res && res.ok && res.schedule) {
+                const enriched = enrichSingleTrainWithCityHalts(tr, payloadFromList, payloadToList);
+                tr.variants = enriched.variants;
+                tr.hasFullCityHalts = true;
+                knownTrainsByNumber.set(tr.trainNumber, tr);
+                const matchAct =
+                  enriched.variants.find(
+                    (x) => x.fromStation === activeVariant.fromStation && x.toStation === activeVariant.toStation
+                  ) || enriched.variants[0];
+                activeVariant = matchAct;
+                refreshCardMeta();
+                rebuildStopsChips(enriched.variants, false);
+              } else {
+                moreBtn.remove();
+              }
+            });
+            stopsRow.appendChild(moreBtn);
+          }
+        };
+
+        rebuildStopsChips(variants, isMultiCitySearch && !tr.hasFullCityHalts);
         infoCol.appendChild(stopsRow);
       }
 
@@ -6453,10 +7225,18 @@ async function runGeminiAndHandleResponse(
 
   let speculativeRailPromise = null;
   let speculativeKey = '';
+  const hasFreshRouteOrDateSignal =
+    localIntent.fromCodes.length > 0 ||
+    localIntent.toCodes.length > 0 ||
+    Boolean(localIntent.isoDate) ||
+    Boolean(localIntent.explicitQuota);
   if (
     specFrom.length > 0 &&
     specTo.length > 0 &&
+    hasFreshRouteOrDateSignal &&
     !localIntent.hasTrainNo &&
+    !localIntent.explicitTrainNo &&
+    !localIntent.isAdditivePassengerTurn &&
     !localIntent.wantsConnecting &&
     !localIntent.isPureTimingQuestion
   ) {
@@ -6916,7 +7696,7 @@ async function runGeminiAndHandleResponse(
         `Found ${rr.trains.length} train(s) across [${rr.checkedToCodes.join(', ')}] — click 🔎 Seats, 🔔, or Select!`
       );
     } catch (rrErr) {
-      addChatBubble('err', `Details filled on the right, but RailRadar train search failed: ${rrErr.message}`);
+      addChatBubble('err', `Details filled on the right, but train search failed: ${rrErr.message}`);
     }
   } catch (err) {
     if (isVoice && userBubble && userBubble.textNode) {
@@ -7369,7 +8149,7 @@ aiPromptInput.addEventListener('keydown', (e) => {
 
 // --- Clean Fresh-State Init on Every Page Reload ---
 if (IS_LOCAL_DEV) {
-  if (!getGeminiKey() || !getRailRadarKey()) {
+  if (!getGeminiKey()) {
     apiKeyPanel.classList.remove('hidden');
     geminiKeyInput.value = getGeminiKey();
     railRadarKeyInput.value = getRailRadarKey();
@@ -8305,9 +9085,18 @@ RULES FOR THE TRAILING JSON BLOCK:
         ? anyDateToIso(readFormAsPlan().travelDate || '') || clock.tomorrowIso
         : anyDateToIso(readFormAsPlan().travelDate || ''));
 
+    const hasFreshConvSearchSignal =
+      localIntent.fromCodes.length > 0 ||
+      localIntent.toCodes.length > 0 ||
+      Boolean(localIntent.isoDate) ||
+      Boolean(localIntent.explicitQuota);
     const specRailPromise =
       effectiveSpecFrom.length > 0 &&
       effectiveSpecTo.length > 0 &&
+      hasFreshConvSearchSignal &&
+      !localIntent.hasTrainNo &&
+      !localIntent.explicitTrainNo &&
+      !localIntent.isAdditivePassengerTurn &&
       !modeInfo.isRoundTrip &&
       !localIntent.wantsConnecting &&
       !localIntent.isPureTimingQuestion
@@ -8556,7 +9345,7 @@ RULES FOR THE TRAILING JSON BLOCK:
           };
         }
       } else if (wantLiveCards) {
-        updateThinkingBubble('🚄 Attaching live direct trains & city stops...');
+        updateThinkingBubble(canUseIrctcExtensionForSearch() ? '🚄 Fetching live trains directly from IRCTC...' : '🚄 Loading trains via backup engine...');
         const normFrom = prioritizePrimaryTerminals(sanitizeCodeList(fromCodes));
         const normTo = prioritizePrimaryTerminals(sanitizeCodeList(toCodes));
         const sameAsSpec =
