@@ -500,10 +500,22 @@ function getCleanText(el) {
   return normalize(raw);
 }
 
+function getStickyTopObstructionHeight(el) {
+  if (!window.location.hostname.includes('irctc.co.in')) return 0;
+  const hdr = document.querySelector('app-header, header, .h_container');
+  if (!hdr || (el && hdr.contains(el)) || !isVisible(hdr)) return 0;
+  const hr = hdr.getBoundingClientRect();
+  if (hr.top <= 16 && hr.bottom > 20 && hr.bottom < 175) {
+    return Math.ceil(hr.bottom) + 8;
+  }
+  return 0;
+}
+
 function scrollIntoViewIfNeeded(el, margin = 0) {
   if (!el) return false;
   const r = el.getBoundingClientRect();
-  if (r.top < margin || r.bottom > window.innerHeight - margin || r.left < 0 || r.right > window.innerWidth) {
+  const topMargin = Math.max(margin, getStickyTopObstructionHeight(el));
+  if (r.top < topMargin || r.bottom > window.innerHeight - margin || r.left < 0 || r.right > window.innerWidth) {
     const prevX = window.scrollX;
     const prevY = window.scrollY;
     el.scrollIntoView({ block: 'center', behavior: 'instant' });
@@ -513,22 +525,37 @@ function scrollIntoViewIfNeeded(el, margin = 0) {
 }
 
 // --- High-Speed Trusted Mouse & Keyboard Helpers ---
-function pickHumanPoint(rect, customPoint = null) {
-  const safeW = Math.max(2, rect.width);
-  const safeH = Math.max(2, rect.height);
+function getPrimaryClickableRect(el, fallbackRect) {
+  if (!el || typeof el.getClientRects !== 'function') return fallbackRect;
+  const rects = Array.from(el.getClientRects()).filter((cr) => cr.width >= 6 && cr.height >= 6);
+  if (rects.length === 0) return fallbackRect;
+  if (el.tagName === 'LABEL' || rects.length > 1) {
+    return rects[0];
+  }
+  return fallbackRect;
+}
+
+function pickHumanPoint(rect, customPoint = null, targetEl = null) {
+  const activeRect = !customPoint && targetEl ? getPrimaryClickableRect(targetEl, rect) : rect;
+  const safeW = Math.max(2, activeRect.width);
+  const safeH = Math.max(2, activeRect.height);
   let x, y;
   if (customPoint) {
     x = customPoint.x + randFloat(-2, 2);
     y = customPoint.y + randFloat(-2, 2);
+  } else if (targetEl && targetEl.tagName === 'LABEL' && safeW > 64) {
+    // Click near the left side of checkbox/radio labels (right over the box / first word, never trailing whitespace)
+    x = activeRect.left + Math.min(48, safeW * 0.35) * randFloat(0.45, 0.95);
+    y = activeRect.top + safeH * randFloat(0.28, 0.72);
   } else {
-    x = rect.left + safeW * randFloat(0.24, 0.76);
-    y = rect.top + safeH * randFloat(0.26, 0.74);
+    x = activeRect.left + safeW * randFloat(0.24, 0.76);
+    y = activeRect.top + safeH * randFloat(0.26, 0.74);
   }
   const padX = Math.min(2, safeW * 0.2);
   const padY = Math.min(2, safeH * 0.2);
   return {
-    cx: Math.round(Math.min(Math.max(x, rect.left + padX), rect.right - padX)),
-    cy: Math.round(Math.min(Math.max(y, rect.top + padY), rect.bottom - padY))
+    cx: Math.round(Math.min(Math.max(x, activeRect.left + padX), activeRect.right - padX)),
+    cy: Math.round(Math.min(Math.max(y, activeRect.top + padY), activeRect.bottom - padY))
   };
 }
 
@@ -549,30 +576,44 @@ function buildMouseEventInit(cx, cy, buttons = 0, button = 0, detail = 0) {
   };
 }
 
+function isFloatingObstructionHit(el, hit) {
+  if (!hit || !el) return false;
+  const stickyHdr = hit.closest && hit.closest('app-header, header, .h_container');
+  if (stickyHdr && !stickyHdr.contains(el)) return true;
+  const dishaOrOverlay =
+    hit.closest &&
+    hit.closest('#askDisha, #disha-banner, [id*="disha" i], [class*="disha" i], iframe');
+  if (dishaOrOverlay && !dishaOrOverlay.contains(el)) return true;
+  return false;
+}
+
 function isPointOnElement(el, x, y) {
   if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return false;
   const hit = document.elementFromPoint(x, y);
-  return !hit || hit === el || el.contains(hit) || hit.contains(el);
+  if (!hit) return true;
+  if (isFloatingObstructionHit(el, hit)) return false;
+  return hit === el || el.contains(hit) || hit.contains(el);
 }
 
 async function humanClick(el, options = {}) {
   if (!el || !el.isConnected) return false;
   const {
     scrollMode = 'comfortable',
-    holdMin = 14,
-    holdMax = 30,
+    holdMin = 0,
+    holdMax = 0,
     customPoint = null,
     focusOnPress = false,
-    skipApproachMove = false,
-    skipPostClickSleep = false,
-    fastClick = false
+    skipApproachMove = true,
+    skipPostClickSleep = true,
+    fastClick = true
   } = options;
 
   let didScroll = false;
   if (scrollMode === 'comfortable') didScroll = scrollIntoViewIfNeeded(el, 32);
-  else if (scrollMode === 'ifNeeded') didScroll = scrollIntoViewIfNeeded(el, 0);
+  else if (scrollMode === 'safeMargin') didScroll = scrollIntoViewIfNeeded(el, 26);
+  else if (scrollMode === 'ifNeeded') didScroll = scrollIntoViewIfNeeded(el, 6);
 
-  // Let Chrome's compositor commit the new scroll offset in 1 frame (~8-16ms instead of 24-31ms sleep)
+  // Let Chrome's compositor commit the new scroll offset in 1 frame (~6-12ms)
   if (didScroll) {
     await new Promise((r) => {
       if (typeof requestAnimationFrame === 'function' && !document.hidden) {
@@ -581,26 +622,36 @@ async function humanClick(el, options = {}) {
           if (!done) { done = true; r(); }
         };
         requestAnimationFrame(finish);
-        setTimeout(finish, 18);
+        setTimeout(finish, 12);
       } else {
-        setTimeout(r, 12);
+        setTimeout(r, 8);
       }
     });
     if (!el.isConnected) return false;
   }
 
-  const rect = el.getBoundingClientRect();
+  let rect = el.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) {
     el.click();
     return true;
   }
 
-  let { cx, cy } = pickHumanPoint(rect, customPoint);
+  let { cx, cy } = pickHumanPoint(rect, customPoint, el);
 
   let cdpEligible = isPointOnElement(el, cx, cy);
   if (!cdpEligible && !customPoint) {
-    const centerX = Math.round(rect.left + rect.width / 2);
-    const centerY = Math.round(rect.top + rect.height / 2);
+    // If covered by sticky header or bottom floating widget, center once and re-measure
+    if (scrollMode !== 'none') {
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      rect = el.getBoundingClientRect();
+    }
+    const primaryRect = getPrimaryClickableRect(el, rect);
+    const centerX = Math.round(
+      el.tagName === 'LABEL' && primaryRect.width > 64
+        ? primaryRect.left + Math.min(28, primaryRect.width * 0.25)
+        : primaryRect.left + primaryRect.width / 2
+    );
+    const centerY = Math.round(primaryRect.top + primaryRect.height / 2);
     if (isPointOnElement(el, centerX, centerY)) {
       cx = centerX;
       cy = centerY;
@@ -628,21 +679,7 @@ async function humanClick(el, options = {}) {
     });
 
     if (cdpOk && !domClickObserved && el.isConnected) {
-      await new Promise((resolve) => {
-        let done = false;
-        const finish = () => {
-          if (!done) { done = true; resolve(); }
-        };
-        const onLate = () => {
-          domClickObserved = true;
-          finish();
-        };
-        el.addEventListener('click', onLate, { capture: true, once: true });
-        setTimeout(() => {
-          try { el.removeEventListener('click', onLate, { capture: true }); } catch (_) {}
-          finish();
-        }, skipPostClickSleep ? 16 : 24);
-      });
+      await new Promise((resolve) => setTimeout(resolve, skipPostClickSleep ? 2 : 8));
     }
     try {
       el.removeEventListener('click', onObservedClick, { capture: true });
@@ -715,19 +752,33 @@ async function humanClick(el, options = {}) {
 }
 
 async function realClick(el) {
-  return humanClick(el, { scrollMode: 'comfortable', holdMin: 16, holdMax: 32, skipApproachMove: false });
+  return humanClick(el, {
+    scrollMode: 'comfortable',
+    holdMin: 0,
+    holdMax: 3,
+    skipApproachMove: true,
+    skipPostClickSleep: true,
+    fastClick: true
+  });
 }
 
 async function clickWithoutScrollJump(el) {
-  return humanClick(el, { scrollMode: 'ifNeeded', holdMin: 12, holdMax: 24, skipApproachMove: false });
+  return humanClick(el, {
+    scrollMode: 'ifNeeded',
+    holdMin: 0,
+    holdMax: 2,
+    skipApproachMove: true,
+    skipPostClickSleep: true,
+    fastClick: true
+  });
 }
 
 async function dispatchZeroScrollClick(el) {
   return humanClick(el, {
     scrollMode: 'none',
-    holdMin: 4,
-    holdMax: 9,
-    skipApproachMove: false,
+    holdMin: 0,
+    holdMax: 0,
+    skipApproachMove: true,
     skipPostClickSleep: true,
     fastClick: true
   });
@@ -736,9 +787,9 @@ async function dispatchZeroScrollClick(el) {
 async function fastFillClick(el) {
   return humanClick(el, {
     scrollMode: 'ifNeeded',
-    holdMin: 4,
-    holdMax: 9,
-    skipApproachMove: false,
+    holdMin: 0,
+    holdMax: 0,
+    skipApproachMove: true,
     skipPostClickSleep: true,
     fastClick: true
   });
@@ -746,10 +797,10 @@ async function fastFillClick(el) {
 
 async function instantTrustedSubmitClick(el) {
   return humanClick(el, {
-    scrollMode: 'ifNeeded',
-    holdMin: 10,
-    holdMax: 22,
-    skipApproachMove: false,
+    scrollMode: 'safeMargin',
+    holdMin: 0,
+    holdMax: 0,
+    skipApproachMove: true,
     skipPostClickSleep: true,
     fastClick: true
   });
@@ -758,10 +809,10 @@ async function instantTrustedSubmitClick(el) {
 async function fastFillFocusClick(el) {
   return humanClick(el, {
     scrollMode: 'ifNeeded',
-    holdMin: 4,
-    holdMax: 9,
+    holdMin: 0,
+    holdMax: 0,
     focusOnPress: true,
-    skipApproachMove: false,
+    skipApproachMove: true,
     skipPostClickSleep: true,
     fastClick: true
   });
@@ -1016,8 +1067,18 @@ async function waitForMatch(fn, timeoutMs = 2000, intervalMs = 12) {
   return null;
 }
 
+function isLoaderTrulyBlocking(el) {
+  if (!el || !el.isConnected) return false;
+  if (el.offsetWidth === 0 && el.offsetHeight === 0 && el.getClientRects().length === 0) return false;
+  const st = window.getComputedStyle(el);
+  if (st.display === 'none' || st.visibility === 'hidden' || st.pointerEvents === 'none') return false;
+  // Ignore fading-out overlays (<=0.45 opacity) so page transitions wake immediately!
+  if (parseFloat(st.opacity || '1') <= 0.45) return false;
+  return true;
+}
+
 function isActiveLoaderStillSpinningFast() {
-  if (activeLoaderEl && activeLoaderEl.isConnected && isVisible(activeLoaderEl)) {
+  if (activeLoaderEl && isLoaderTrulyBlocking(activeLoaderEl)) {
     return true;
   }
   activeLoaderEl = null;
@@ -1032,7 +1093,7 @@ function isLoadingOverlayVisible() {
     '.preloader, .loader, .loader-overlay, p-progressspinner, .ui-progress-spinner, .p-progress-spinner, .ui-blockui, .p-blockui, .ui-blockui-document, #preloaderP, .loading-bg, ngx-spinner, .spinner-border, .lds-roller, .lds-ring, .lds-dual-ring, .lds-ellipsis, .fa-spinner, .pi-spin, [aria-busy="true"], app-loader'
   );
   for (const sp of spinners) {
-    if (isVisible(sp)) {
+    if (isLoaderTrulyBlocking(sp)) {
       activeLoaderEl = sp;
       return true;
     }
@@ -3365,6 +3426,18 @@ function isExcludedNonCheckboxControl(el) {
   );
 }
 
+function findVisibleLabelByForId(forId, scopeContainer) {
+  if (!forId) return null;
+  const esc = CSS.escape(forId);
+  if (scopeContainer) {
+    const scoped = Array.from(scopeContainer.querySelectorAll(`label[for="${esc}"]`));
+    const visScoped = scoped.find(isVisuallyRenderedBox);
+    if (visScoped) return visScoped;
+  }
+  const all = Array.from(document.querySelectorAll(`label[for="${esc}"]`));
+  return all.find(isVisuallyRenderedBox) || all[0] || null;
+}
+
 function buildCheckboxItem(input, scopeContainer) {
   if ((input.type || '').toLowerCase() !== 'checkbox') return null;
   if (isExcludedNonCheckboxControl(input)) return null;
@@ -3374,22 +3447,34 @@ function buildCheckboxItem(input, scopeContainer) {
   if (pChk && /disabled|p-disabled|ui-state-disabled/i.test(pChk.className || '')) return null;
 
   const chkWrapper = pChk || input.closest('.ui-chkbox, .p-checkbox');
-  const primeBox = chkWrapper ? chkWrapper.querySelector('.ui-chkbox-box, .p-checkbox-box, [role="checkbox"]') : null;
+  const primeBox = chkWrapper
+    ? chkWrapper.querySelector('.ui-chkbox-box, .p-checkbox-box, [data-pc-section="box"], [role="checkbox"]')
+    : null;
 
   let label = null;
   if (input.id) {
-    const esc = CSS.escape(input.id);
-    label = (scopeContainer && scopeContainer.querySelector(`label[for="${esc}"]`)) || document.querySelector(`label[for="${esc}"]`);
+    label = findVisibleLabelByForId(input.id, scopeContainer);
   }
   if (!label && pChk && pChk.id) {
-    const esc = CSS.escape(pChk.id);
-    label = (scopeContainer && scopeContainer.querySelector(`label[for="${esc}"]`)) || document.querySelector(`label[for="${esc}"]`);
+    label = findVisibleLabelByForId(pChk.id, scopeContainer);
   }
   if (!label) label = input.closest('label');
   if (!label && pChk) {
-    label = pChk.querySelector('label') || (pChk.nextElementSibling && pChk.nextElementSibling.tagName === 'LABEL' ? pChk.nextElementSibling : null);
+    label =
+      pChk.querySelector('label') ||
+      (pChk.nextElementSibling && pChk.nextElementSibling.tagName === 'LABEL' ? pChk.nextElementSibling : null);
   }
-  if (!label && input.nextElementSibling && input.nextElementSibling.tagName === 'LABEL') label = input.nextElementSibling;
+  if (!label && input.nextElementSibling && input.nextElementSibling.tagName === 'LABEL') {
+    label = input.nextElementSibling;
+  }
+  if (
+    !label &&
+    input.parentElement &&
+    input.parentElement.querySelectorAll('input[type="checkbox"]').length === 1
+  ) {
+    const siblingLbl = input.parentElement.querySelector('label, .css-label_c');
+    if (siblingLbl && isVisuallyRenderedBox(siblingLbl)) label = siblingLbl;
+  }
 
   const anchorEl =
     (primeBox && isVisuallyRenderedBox(primeBox) && primeBox) ||
@@ -3402,24 +3487,71 @@ function buildCheckboxItem(input, scopeContainer) {
   return { input, pChk, primeBox, label, roleEl: null, anchorEl };
 }
 
+function getCheckboxRowText(item) {
+  if (!item) return '';
+  if (item.label) {
+    const lt = getCleanText(item.label);
+    if (lt) return lt;
+  }
+  if (item.pChk) {
+    const aria = normalize(item.pChk.getAttribute('label') || item.pChk.getAttribute('aria-label') || '');
+    if (aria) return aria;
+  }
+  if (item.input) {
+    const meta = normalize(
+      `${item.input.id || ''} ${item.input.name || ''} ${item.input.getAttribute('formcontrolname') || ''} ${
+        item.input.getAttribute('aria-label') || ''
+      }`
+    );
+    if (meta.includes('autoupgrad')) return 'consider for auto upgradation';
+  }
+  let curr = item.anchorEl && item.anchorEl.parentElement;
+  for (let d = 0; d < 4 && curr && curr !== document.body; d++) {
+    if (curr.querySelectorAll('input[type="checkbox"]').length > 1) break;
+    const t = getCleanText(curr);
+    if (t && t.length <= 160) return t;
+    curr = curr.parentElement;
+  }
+  return '';
+}
+
 function isOtherPrefCheckboxChecked(item) {
   if (!item) return false;
   if (item.primeBox) {
     if (item.primeBox.getAttribute('aria-checked') === 'true') return true;
-    if (/\b(ui-state-active|p-highlight|p-checkbox-checked|ui-chkbox-checked|checked)\b/i.test(item.primeBox.className || '')) return true;
-    if (item.primeBox.querySelector('.pi-check, .fa-check')) return true;
+    if (item.primeBox.getAttribute('data-p-highlight') === 'true') return true;
+    if (
+      /\b(ui-state-active|p-highlight|p-checkbox-checked|ui-chkbox-checked|checked)\b/i.test(
+        item.primeBox.className || ''
+      )
+    ) {
+      return true;
+    }
+    if (item.primeBox.querySelector('.pi-check, .fa-check, .p-checkbox-icon')) return true;
   }
-  if (item.pChk && /\b(p-checkbox-checked|ui-chkbox-checked)\b/i.test(item.pChk.className || '')) return true;
+  if (
+    item.pChk &&
+    (/\b(p-checkbox-checked|ui-chkbox-checked|p-highlight)\b/i.test(item.pChk.className || '') ||
+      item.pChk.getAttribute('data-p-checked') === 'true')
+  ) {
+    return true;
+  }
   if (item.roleEl && item.roleEl.getAttribute('aria-checked') === 'true') return true;
   if (item.input && item.input.checked) return true;
   return false;
 }
 
-function canSafelyClickLabelForInput(label, input) {
+function canSafelyClickLabelForInput(label, input, pChk = null) {
   if (!label || !isVisuallyRenderedBox(label)) return false;
   const forId = label.getAttribute('for');
   if (!forId || !input) return true;
-  return document.getElementById(forId) === input;
+  if (input.id === forId || (pChk && pChk.id === forId)) return true;
+  if (label.contains(input)) return true;
+  if (input.parentElement && input.parentElement.contains(label) && input.parentElement.querySelectorAll('input[type="checkbox"]').length === 1) {
+    return true;
+  }
+  const byId = document.getElementById(forId);
+  return byId === input || (pChk && byId === pChk);
 }
 
 async function tickOtherPrefCheckbox(item) {
@@ -3428,7 +3560,9 @@ async function tickOtherPrefCheckbox(item) {
   // 1. Real hardware CDP click (isTrusted: true) on visible PrimeNG box / label / input
   const trustedTargets = [];
   if (item.primeBox && isVisuallyRenderedBox(item.primeBox)) trustedTargets.push(item.primeBox);
-  if (canSafelyClickLabelForInput(item.label, item.input)) trustedTargets.push(item.label);
+  if (canSafelyClickLabelForInput(item.label, item.input, item.pChk) && !trustedTargets.includes(item.label)) {
+    trustedTargets.push(item.label);
+  }
   if (item.input && isVisuallyRenderedBox(item.input) && !trustedTargets.includes(item.input)) {
     trustedTargets.push(item.input);
   }
@@ -3442,7 +3576,7 @@ async function tickOtherPrefCheckbox(item) {
   for (const target of trustedTargets) {
     await fastFillClick(target);
     if (isOtherPrefCheckboxChecked(item)) return true;
-    const ok = await fastWaitForMatch(() => (isOtherPrefCheckboxChecked(item) ? true : null), 40, 4);
+    const ok = await fastWaitForMatch(() => (isOtherPrefCheckboxChecked(item) ? true : null), 45, 4);
     if (ok) return true;
   }
 
@@ -3454,9 +3588,14 @@ async function tickOtherPrefCheckbox(item) {
   }
 
   if (item.input && !item.input.checked) {
-    item.input.checked = true;
-    item.input.dispatchEvent(new Event('input', { bubbles: true }));
-    item.input.dispatchEvent(new Event('change', { bubbles: true }));
+    if (typeof item.input.click === 'function') {
+      item.input.click();
+    }
+    if (!item.input.checked) {
+      item.input.checked = true;
+      item.input.dispatchEvent(new Event('input', { bubbles: true }));
+      item.input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
   }
 
   return isOtherPrefCheckboxChecked(item);
@@ -3603,6 +3742,16 @@ function findOtherPreferencesCheckboxes() {
     if (!item) continue;
     if (!isInOtherPrefBand(item.anchorEl) && !scope) continue;
     if (item.anchorEl.closest('app-passenger')) continue;
+    const rowTxt = getCheckboxRowText(item);
+    if (
+      rowTxt.includes("don't want food") ||
+      rowTxt.includes('dont want food') ||
+      (rowTxt.includes('food/beverages') && rowTxt.includes('want')) ||
+      rowTxt.includes('travel insurance') ||
+      rowTxt.includes('gst')
+    ) {
+      continue;
+    }
 
     seenInputs.add(input);
     if (item.pChk) seenWrappers.add(item.pChk);
@@ -3656,6 +3805,7 @@ async function selectAllOtherPreferencesCheckboxes() {
   }
 
   if (checkboxes.length === 0) {
+    await ensureAutoUpgradationChecked();
     await ensureConfirmBerthsOnlyChecked();
     return 0;
   }
@@ -3675,8 +3825,70 @@ async function selectAllOtherPreferencesCheckboxes() {
     }
   }
 
+  await ensureAutoUpgradationChecked();
   await ensureConfirmBerthsOnlyChecked();
   return checkboxes.filter(isOtherPrefCheckboxChecked).length;
+}
+
+async function ensureAutoUpgradationChecked() {
+  // 1. Direct ID / formcontrolname / name match (fastest & immune to layout boundaries)
+  const directCandidates = Array.from(
+    document.querySelectorAll(
+      'input#autoUpgradation, input[formcontrolname*="autoUpgrad" i], input[name*="autoUpgrad" i], p-checkbox[formcontrolname*="autoUpgrad" i] input[type="checkbox"]'
+    )
+  );
+  for (const inp of directCandidates) {
+    if (inp.closest('app-passenger')) continue;
+    const item = buildCheckboxItem(inp, null);
+    if (!item) continue;
+    if (!isOtherPrefCheckboxChecked(item)) {
+      await tickOtherPrefCheckbox(item);
+    }
+    if (isOtherPrefCheckboxChecked(item)) return true;
+  }
+
+  // 2. Label & row-text match across all non-passenger checkboxes / p-checkboxes
+  for (const input of Array.from(document.querySelectorAll('input[type="checkbox"]'))) {
+    if (input.closest('app-passenger')) continue;
+    const item = buildCheckboxItem(input, null);
+    if (!item) continue;
+    const txt = getCheckboxRowText(item);
+    if (txt.includes('auto upgradation') || txt.includes('consider for auto upgrad')) {
+      if (!isOtherPrefCheckboxChecked(item)) {
+        await tickOtherPrefCheckbox(item);
+      }
+      return isOtherPrefCheckboxChecked(item);
+    }
+  }
+
+  for (const pBox of Array.from(document.querySelectorAll('p-checkbox, [role="checkbox"]'))) {
+    if (pBox.closest('app-passenger') || pBox.querySelector('input[type="checkbox"]')) continue;
+    if (!isVisuallyRenderedBox(pBox)) continue;
+    if (pBox.getAttribute('aria-disabled') === 'true' || /disabled|p-disabled|ui-state-disabled/i.test(pBox.className || '')) {
+      continue;
+    }
+    let rowTxt = getCleanText(pBox);
+    if (!rowTxt && pBox.parentElement) rowTxt = getCleanText(pBox.parentElement);
+    if (rowTxt.includes('auto upgradation') || rowTxt.includes('consider for auto upgrad')) {
+      const primeBox = pBox.matches('.ui-chkbox-box, .p-checkbox-box, [data-pc-section="box"], [role="checkbox"]')
+        ? pBox
+        : pBox.querySelector('.ui-chkbox-box, .p-checkbox-box, [data-pc-section="box"], [role="checkbox"]');
+      const item = {
+        input: null,
+        pChk: pBox.tagName.toLowerCase() === 'p-checkbox' ? pBox : null,
+        primeBox,
+        label: null,
+        roleEl: pBox,
+        anchorEl: primeBox || pBox
+      };
+      if (!isOtherPrefCheckboxChecked(item)) {
+        await tickOtherPrefCheckbox(item);
+      }
+      return isOtherPrefCheckboxChecked(item);
+    }
+  }
+
+  return false;
 }
 
 async function ensureConfirmBerthsOnlyChecked() {
@@ -4351,16 +4563,17 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
     return false;
   }
 
-  // 1. Crisp hardware CDP click (isTrusted: true) directly on the exact verified Master List <li>
+  // 1. Zero-hold hardware CDP click (isTrusted: true, ~6ms) so input blur never closes PrimeNG panel mid-press!
   scrollOptionInsidePanelOnly(found.item);
   await dispatchZeroScrollClick(found.item);
   if (
-    await fastWaitForMatch(
+    isMasterPassengerPopulated(nameInput, rowContainer, rawName) ||
+    (await fastWaitForMatch(
       () => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null),
-      95,
-      3,
+      32,
+      2,
       rowContainer
-    )
+    ))
   ) {
     return true;
   }
@@ -4376,12 +4589,13 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
     }
     await sendTrustedKey(nameInput, 'Enter', 'Enter', 13, true);
     if (
-      await fastWaitForMatch(
+      isMasterPassengerPopulated(nameInput, rowContainer, rawName) ||
+      (await fastWaitForMatch(
         () => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null),
-        85,
-        3,
+        30,
+        2,
         rowContainer
-      )
+      ))
     ) {
       return true;
     }
@@ -4403,12 +4617,13 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
   }
 
   const populated = Boolean(
-    await fastWaitForMatch(
-      () => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null),
-      140,
-      3,
-      rowContainer
-    )
+    isMasterPassengerPopulated(nameInput, rowContainer, rawName) ||
+      (await fastWaitForMatch(
+        () => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null),
+        45,
+        2,
+        rowContainer
+      ))
   );
 
   // Safety rollback: if anything populated a DIFFERENT passenger name, wipe it immediately!
@@ -4422,7 +4637,7 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
 }
 
 async function waitMasterOptionAfterQuery(nameInput, rawName, waitMs, preTypePanelSig = '') {
-  // Single uninterrupted MutationObserver wait — never resets PrimeNG's 300ms debounce mid-flight!
+  // Single uninterrupted MutationObserver wait — wakes in <0.2ms the instant PrimeNG renders the Master List <li>!
   const outcome = await fastWaitForMatch(() => {
     const match = findMasterListOption(nameInput, rawName);
     if (match) return { found: match };
@@ -4431,11 +4646,11 @@ async function waitMasterOptionAfterQuery(nameInput, rawName, waitMs, preTypePan
       return { panelOpenNoMatch: true };
     }
     return null;
-  }, waitMs, 3);
+  }, waitMs, 2);
 
   if (outcome && outcome.found) return outcome.found;
   if (outcome && outcome.panelOpenNoMatch) {
-    await sleep(8);
+    await sleep(4);
     return findMasterListOption(nameInput, rawName);
   }
   return null;
@@ -4449,43 +4664,15 @@ async function trySelectFromMasterListFast(
   mustUseMasterList,
   onDebounceIdleWork = null
 ) {
-  // 1. Fast 0ms-debounce path: trusted click on nameInput (or dropdown button) in case IRCTC pops Master List immediately
-  await fastFillFocusClick(nameInput);
+  // 0ms focus + immediate trusted burst typing (eliminates 80-150ms pre-typing mouse/dropdown wait!)
+  focusElementForBackgroundDom(nameInput);
 
-  const hostAuto = nameInput.closest('p-autocomplete');
-  const dropdownBtn =
-    hostAuto &&
-    Array.from(
-      hostAuto.querySelectorAll(
-        'button.ui-autocomplete-dropdown, button.p-autocomplete-dropdown, .ui-autocomplete-dropdown, .p-autocomplete-dropdown'
-      )
-    ).find(isVisible);
-
-  let instantFound = findMasterListOption(nameInput, rawName);
-  if (!instantFound && dropdownBtn && !(nameInput.value || '').trim()) {
-    await dispatchZeroScrollClick(dropdownBtn);
-    const dropOut = await fastWaitForMatch(
-      () => {
-        const m = findMasterListOption(nameInput, rawName);
-        if (m) return { found: m };
-        if (hasAnyVisibleMasterOption(nameInput)) return { open: true };
-        return null;
-      },
-      75,
-      3
-    );
-    if (dropOut && dropOut.found) instantFound = dropOut.found;
-  } else if (!instantFound) {
-    const focusOut = await fastWaitForMatch(() => findMasterListOption(nameInput, rawName), 18, 3);
-    if (focusOut) instantFound = focusOut;
-  }
-
-  if (instantFound) {
+  const alreadyOpenMatch = findMasterListOption(nameInput, rawName);
+  if (alreadyOpenMatch) {
     if (typeof onDebounceIdleWork === 'function') onDebounceIdleWork();
-    return clickMasterOptionAtomically(instantFound, nameInput, rowContainer, rawName);
+    return clickMasterOptionAtomically(alreadyOpenMatch, nameInput, rowContainer, rawName);
   }
 
-  // 2. Clean trusted burst type (0 synthetic nudge resets!) + run non-focus page work simultaneously during PrimeNG debounce
   const words = upperName.split(' ').filter(Boolean);
   const firstWord = words[0] || upperName;
   const primaryQuery = firstWord.length >= 2 ? firstWord : upperName.slice(0, Math.min(upperName.length, 6));
@@ -4503,7 +4690,7 @@ async function trySelectFromMasterListFast(
   let found = await waitMasterOptionAfterQuery(
     nameInput,
     rawName,
-    mustUseMasterList ? 460 : 340,
+    mustUseMasterList ? 420 : 320,
     preTypeSig
   );
   if (found) {
@@ -4518,7 +4705,7 @@ async function trySelectFromMasterListFast(
     if (!usedTrustedShort) {
       nudgeAutocompleteEvents(nameInput, shortPrefix);
     }
-    found = await waitMasterOptionAfterQuery(nameInput, rawName, 380, preShortSig);
+    found = await waitMasterOptionAfterQuery(nameInput, rawName, 340, preShortSig);
     if (found) {
       return clickMasterOptionAtomically(found, nameInput, rowContainer, rawName);
     }
@@ -4787,10 +4974,11 @@ function getPaymentMethodsTopY() {
   for (const el of nodes) {
     const raw = el.textContent;
     if (!raw || raw.length > 48 || !/payment\s+(?:method|option)/i.test(raw)) continue;
-    if (!isVisible(el) || el.closest('header, app-header, nav, .h_container')) continue;
+    if (!isVisible(el) || el.closest('header, app-header, nav, .h_container, #pay-type, .pay-type, .bank-type')) continue;
     const t = getCleanText(el);
     if (/^(?:payment\s+methods?|select\s+payment\s+method|payment\s+options?)\s*:?$/i.test(t)) {
-      topY = el.getBoundingClientRect().top - 8;
+      // Exclude the static "PAYMENT METHODS" / "PAYMENT OPTIONS" heading bar itself!
+      topY = el.getBoundingClientRect().bottom - 2;
       break;
     }
   }
@@ -4802,24 +4990,61 @@ function getPaymentMethodsTopY() {
   return topY;
 }
 
+function getCachedLeftPaymentColumnEl() {
+  if (stage6BoundsCache && stage6BoundsCache.leftColChecked) {
+    return stage6BoundsCache.leftColEl || null;
+  }
+  let colEl = document.querySelector('#pay-type, .pay-type');
+  if (!colEl || !isVisible(colEl)) {
+    colEl = null;
+    const vw = window.innerWidth || 1280;
+    const sampleBankType = Array.from(document.querySelectorAll('.bank-type')).find(
+      (el) => isVisible(el) && el.getBoundingClientRect().left <= vw * 0.42
+    );
+    if (sampleBankType) {
+      let curr = sampleBankType.parentElement;
+      for (let d = 0; d < 5 && curr && curr !== document.body; d++) {
+        const r = curr.getBoundingClientRect();
+        if (r.width > vw * 0.46) break;
+        if (curr.querySelectorAll('.bank-type').length >= 2) {
+          colEl = curr;
+          break;
+        }
+        curr = curr.parentElement;
+      }
+    }
+  }
+  stage6BoundsCache = { ...(stage6BoundsCache || {}), leftColChecked: true, leftColEl: colEl };
+  return colEl;
+}
+
 function findLeftPaymentTab(matcherFn) {
   const minTopY = getPaymentMethodsTopY();
   const maxLeftX = (window.innerWidth || 1280) * 0.42;
+  const leftCol = getCachedLeftPaymentColumnEl();
+  const searchRoot = leftCol || document;
   const matches = [];
 
-  for (const el of document.querySelectorAll('div, span, li, a, label, strong, button')) {
+  for (const el of searchRoot.querySelectorAll('div, span, li, a, label, strong, button')) {
+    const raw = el.textContent;
+    if (!raw || raw.length > 130) continue;
     if (!isVisible(el)) continue;
-    if (el.closest('header, app-header, nav, .h_container')) continue;
+    if (el.closest('header, app-header, nav, .h_container, h1, h2, h3, h4')) continue;
     const r = el.getBoundingClientRect();
-    if (r.bottom < Math.max(0, minTopY) || r.left > maxLeftX || r.width < 30 || r.height < 14) continue;
+    if (r.top < Math.max(0, minTopY - 4) || r.left > maxLeftX || r.width < 30 || r.height < 14 || r.height > 125) {
+      continue;
+    }
     const t = getSpacedText(el) || getCleanText(el);
-    if (t && t.length <= 95 && matcherFn(t)) {
-      matches.push({ el, len: t.length });
+    if (!t || t.length > 105) continue;
+    if (/^(?:\d+\.?\s*)?payment\s+(?:options?|methods?)\s*:?$/i.test(t)) continue;
+    if (matcherFn(t)) {
+      const inBankType = Boolean(el.closest('.bank-type, #pay-type, .pay-type, [role="tab"]')) ? 0 : 1;
+      matches.push({ el, inBankType, len: t.length });
     }
   }
 
   if (matches.length === 0) return null;
-  matches.sort((a, b) => a.len - b.len);
+  matches.sort((a, b) => (a.inBankType !== b.inBankType ? a.inBankType - b.inBankType : a.len - b.len));
   return matches[0].el;
 }
 
@@ -4827,41 +5052,27 @@ function isSingleLeftPaymentTabContainer(el, matcherFn) {
   if (!el || !isVisible(el)) return false;
   const r = el.getBoundingClientRect();
   if (r.height > 125 || r.width > (window.innerWidth || 1280) * 0.44) return false;
+  if (el.querySelectorAll('.bank-type').length >= 2) return false;
+  if (el.classList && el.classList.contains('bank-type')) return true;
   const txt = getSpacedText(el) || getCleanText(el);
-  if (!txt || txt.length > 110 || !matcherFn(txt)) return false;
-  // Reject wrapper divs that contain 2+ distinct left-hand category labels (prevents clicking Debit Card in center!)
+  if (!txt || txt.length > 115 || !matcherFn(txt)) return false;
   const distinctTabs = [
     txt.includes('irctc ipay'),
-    txt.includes('multiple payment') || /^payment\s+options?\b/i.test(txt),
+    txt.includes('multiple payment'),
     txt.includes('debit card with pin'),
-    txt.includes('netbanking'),
+    /^netbanking\b/i.test(txt),
     txt.includes('wallets / cash card'),
     /\be-?\s*wallet\b/i.test(txt) && !txt.includes('wallets / cash card'),
-    /\bbhim\b/i.test(txt)
+    /^(?:bhim|upi\s*\/\s*ussd)\b/i.test(txt)
   ].filter(Boolean).length;
   return distinctTabs <= 1;
 }
 
 function isInsideLeftPaymentTabColumn(el) {
   if (!el) return false;
-  if (el.closest('#pay-type, .pay-type')) return true;
-
-  const vw = window.innerWidth || 1280;
-  let curr = el.parentElement;
-  for (let d = 0; d < 6 && curr && curr !== document.body; d++) {
-    const r = curr.getBoundingClientRect();
-    if (r.width > vw * 0.45) break;
-    const txt = getSpacedText(curr) || getCleanText(curr);
-    if (
-      txt &&
-      txt.includes('irctc ipay') &&
-      (txt.includes('multiple payment') || /\bbhim\b/i.test(txt) || txt.includes('netbanking'))
-    ) {
-      return true;
-    }
-    curr = curr.parentElement;
-  }
-  return false;
+  const leftCol = getCachedLeftPaymentColumnEl();
+  if (leftCol) return leftCol.contains(el);
+  return Boolean(el.closest('#pay-type, .pay-type'));
 }
 
 function getRightGatewayPaneSignature() {
@@ -4904,7 +5115,7 @@ function findSingleLeftTabRow(innerTab, matcherFn) {
   return best;
 }
 
-async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 320) {
+async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 150) {
   if (readyCheckFn && readyCheckFn()) return true;
   const innerTab = findLeftPaymentTab(matcherFn);
   if (!innerTab) return false;
@@ -4914,39 +5125,30 @@ async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 3
     bankTypeEl && isSingleLeftPaymentTabContainer(bankTypeEl, matcherFn) ? bankTypeEl : null;
   const rowTab = validBankType || findSingleLeftTabRow(innerTab, matcherFn);
 
-  // 1. Real hardware CDP_CLICK (isTrusted: true) directly on innerTab (center of visible text)
-  await humanClick(innerTab, {
-    scrollMode: 'ifNeeded',
-    holdMin: 14,
-    holdMax: 28,
-    skipApproachMove: false
-  });
+  // 1. Click innerTab FIRST (exact visible text inside .bank-type) so trusted CDP_CLICK bubbles through .bank-type cleanly!
+  await fastFillClick(innerTab);
   invalidateStage6Cache();
-  if (!readyCheckFn) return true;
+  if (!readyCheckFn || readyCheckFn()) return true;
+
   let ok = await fastWaitForMatch(
     () => {
       invalidateStage6Cache();
       return readyCheckFn() ? true : null;
     },
-    maxWaitMs,
-    4
+    Math.min(55, maxWaitMs),
+    2
   );
 
   if (!ok && rowTab && rowTab !== innerTab && isVisible(rowTab)) {
-    await humanClick(rowTab, {
-      scrollMode: 'ifNeeded',
-      holdMin: 14,
-      holdMax: 28,
-      skipApproachMove: false
-    });
+    await fastFillClick(rowTab);
     invalidateStage6Cache();
     ok = await fastWaitForMatch(
       () => {
         invalidateStage6Cache();
         return readyCheckFn() ? true : null;
       },
-      180,
-      4
+      55,
+      2
     );
   }
 
@@ -4962,8 +5164,8 @@ async function clickLeftPaymentTab(matcherFn, readyCheckFn = null, maxWaitMs = 3
         invalidateStage6Cache();
         return readyCheckFn() ? true : null;
       },
-      60,
-      4
+      35,
+      2
     );
   }
   return Boolean(ok || readyCheckFn());
@@ -4974,9 +5176,17 @@ function getRightGatewayMinLeftX() {
     return stage6BoundsCache.minLeftX;
   }
   const vw = window.innerWidth || 1280;
+  const leftCol = getCachedLeftPaymentColumnEl();
+  if (leftCol) {
+    const lr = leftCol.getBoundingClientRect();
+    if (lr.width >= 60 && lr.right > vw * 0.1 && lr.right < vw * 0.48) {
+      const minX = lr.right - 4;
+      stage6BoundsCache = { ...(stage6BoundsCache || {}), minLeftX: minX };
+      return minX;
+    }
+  }
   const matcher = (t) =>
     t.includes('multiple payment') ||
-    /^payment\s+options?\b/i.test(t) ||
     t.includes('netbanking') ||
     t.includes('irctc ipay') ||
     /\bbhim\b/i.test(t);
@@ -5421,56 +5631,31 @@ async function clickGatewayCardDomHierarchy(cardInfo, findFn, isSameTextFn, reje
 
 async function clickGatewayCardCleanly(cardInfo, attempt) {
   const { innerEl, directParent, cardEl } = cardInfo;
-  scrollIntoViewIfNeeded(cardEl, 16);
-  const ownRadio = Array.from(cardEl.querySelectorAll('input[type="radio"]')).find((r) => cardEl.contains(r));
+  scrollIntoViewIfNeeded(cardEl, 20);
+  const primeRadioBox = cardEl.querySelector('.ui-radiobutton-box, .p-radiobutton-box, [role="radio"]');
 
-  let clickedOk = false;
   if (attempt === 0) {
-    // Attempt 0: click innerEl (exact visible Paytm/PhonePe/PayU logo or title) so event bubbles up through every card wrapper!
-    const firstTarget =
-      innerEl && isVisible(innerEl) && isSafeFromForeignLabel(innerEl, cardEl)
-        ? innerEl
-        : directParent && isVisible(directParent) && isSafeFromForeignLabel(directParent, cardEl)
-        ? directParent
-        : cardEl;
-    clickedOk = await humanClick(firstTarget, {
-      scrollMode: 'ifNeeded',
-      holdMin: 14,
-      holdMax: 28,
-      skipApproachMove: false
-    });
-    if (ownRadio && !ownRadio.checked) {
-      ownRadio.click();
-      ownRadio.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+    const firstTarget = [primeRadioBox, innerEl, directParent, cardEl].find(
+      (cand) => cand && isVisible(cand) && !cand.closest('button, a') && isSafeFromForeignLabel(cand, cardEl)
+    );
+    const clickedOk = await fastFillClick(firstTarget || cardEl);
     invalidateStage6Cache();
     return clickedOk;
   }
-  if (attempt === 1) {
-    const secondTarget =
-      directParent && cardEl.contains(directParent) && isSafeFromForeignLabel(directParent, cardEl)
-        ? directParent
-        : cardEl;
-    clickedOk = await humanClick(secondTarget, {
-      scrollMode: 'ifNeeded',
-      holdMin: 14,
-      holdMax: 28,
-      skipApproachMove: false
-    });
-    invalidateStage6Cache();
-    return clickedOk;
-  }
+
   const rect = cardEl.getBoundingClientRect();
-  const cx = Math.round(rect.left + Math.min(85, rect.width * 0.38));
+  const cx = Math.round(rect.left + Math.min(72, rect.width * 0.34));
   const cy = Math.round(rect.top + rect.height * 0.5);
   const hitEl = document.elementFromPoint(cx, cy);
   const target = hitEl && cardEl.contains(hitEl) && isSafeFromForeignLabel(hitEl, cardEl) ? hitEl : cardEl;
-  clickedOk = await humanClick(target, {
+  const clickedOk = await humanClick(target, {
     scrollMode: 'none',
-    holdMin: 14,
-    holdMax: 28,
+    holdMin: 0,
+    holdMax: 0,
     customPoint: { x: cx, y: cy },
-    skipApproachMove: false
+    skipApproachMove: true,
+    skipPostClickSleep: true,
+    fastClick: true
   });
   invalidateStage6Cache();
   return clickedOk;
@@ -5482,7 +5667,7 @@ async function selectGatewayCardWithVerify(
   rejectTextFn,
   forceClick = false,
   allowPostHardwareClickSubmit = false,
-  initialWaitMs = 120
+  initialWaitMs = 60
 ) {
   invalidateStage6Cache();
   let card =
@@ -5497,7 +5682,6 @@ async function selectGatewayCardWithVerify(
 
   const beforeSnap = snapshotGatewayCardVisualState(card);
 
-  // CRITICAL: NEVER skip clicking before our first click unless an actual <input type="radio"> inside THIS card is already :checked!
   if (
     !forceClick &&
     card.cardEl.querySelector('input[type="radio"]:checked') &&
@@ -5513,32 +5697,66 @@ async function selectGatewayCardWithVerify(
     return didGatewayCardVisualStateChange(beforeSnap, afterSnap);
   };
 
-  // 1. Sequential hardware CDP_CLICKs (isTrusted: true — innerEl -> directParent -> cardEl)
+  // 1. Single zero-lag trusted CDP_CLICK (~8ms) + fast 28ms reaction check (eliminates 3 x 170ms = 510ms stall!)
   let landedHardwareClicks = 0;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    invalidateStage6Cache();
-    card = findFn();
-    if (!card) return false;
-    const okClick = await clickGatewayCardCleanly(card, attempt);
-    if (okClick) landedHardwareClicks++;
-    const confirmed = await fastWaitForMatch(() => {
+  const okFirst = await clickGatewayCardCleanly(card, 0);
+  if (okFirst) landedHardwareClicks++;
+
+  invalidateStage6Cache();
+  let liveCard = findFn();
+  if (
+    isSelectedOrMutated(liveCard) ||
+    (await fastWaitForMatch(() => {
       invalidateStage6Cache();
-      const updated = findFn();
-      return isSelectedOrMutated(updated) ? true : null;
-    }, 95, 4);
-    if (confirmed) {
-      await fastWaitForMatch(findPayAndBookBtn, 45, 3);
-      return true;
-    }
+      return isSelectedOrMutated(findFn()) ? true : null;
+    }, 28, 3))
+  ) {
+    if (!findPayAndBookBtn()) await fastWaitForMatch(findPayAndBookBtn, 32, 2);
+    return true;
   }
 
-  // 2. Last-resort DOM fallback only if hardware CDP clicks didn't register visual change
+  // Second crisp trusted click at center-left of cardEl (~8ms)
+  invalidateStage6Cache();
+  card = findFn();
+  if (!card) return false;
+  const okSecond = await clickGatewayCardCleanly(card, 1);
+  if (okSecond) landedHardwareClicks++;
+
+  invalidateStage6Cache();
+  liveCard = findFn();
+  if (isSelectedOrMutated(liveCard)) {
+    if (!findPayAndBookBtn()) await fastWaitForMatch(findPayAndBookBtn, 32, 2);
+    return true;
+  }
+
+  // Fast exit when card sets Angular model without CSS border mutation and Pay & Book is already live!
+  if (
+    !forceClick &&
+    allowPostHardwareClickSubmit &&
+    landedHardwareClicks >= 1 &&
+    Boolean(findPayAndBookBtn()) &&
+    liveCard &&
+    !isOtherSiblingCardSelected(liveCard, isSameTextFn)
+  ) {
+    return true;
+  }
+
+  const confirmedSecond = await fastWaitForMatch(() => {
+    invalidateStage6Cache();
+    return isSelectedOrMutated(findFn()) ? true : null;
+  }, 30, 3);
+  if (confirmedSecond) {
+    if (!findPayAndBookBtn()) await fastWaitForMatch(findPayAndBookBtn, 32, 2);
+    return true;
+  }
+
+  // 2. Last-resort DOM fallback only if hardware CDP clicks didn't register
   if (!forceClick) {
     const domOk = await clickGatewayCardDomHierarchy(card, findFn, isSameTextFn, rejectTextFn, beforeSnap);
     invalidateStage6Cache();
     const liveAfterDom = findFn();
     if (domOk || isSelectedOrMutated(liveAfterDom)) {
-      await fastWaitForMatch(findPayAndBookBtn, 48, 3);
+      if (!findPayAndBookBtn()) await fastWaitForMatch(findPayAndBookBtn, 32, 2);
       return true;
     }
   }
@@ -5548,10 +5766,9 @@ async function selectGatewayCardWithVerify(
   if (!finalCheck) return false;
   if (isSelectedOrMutated(finalCheck)) return true;
 
-  // Only AFTER landing real sequential hardware CDP_CLICKs across the visible target card (and with zero rival sibling checked):
   if (
     allowPostHardwareClickSubmit &&
-    landedHardwareClicks >= 2 &&
+    landedHardwareClicks >= 1 &&
     Boolean(findPayAndBookBtn()) &&
     !isOtherSiblingCardSelected(finalCheck, isSameTextFn)
   ) {
@@ -5588,7 +5805,6 @@ function hasAnyLeftPaymentTabVisible() {
     findLeftPaymentTab(
       (t) =>
         t.includes('multiple payment') ||
-        /^payment\s+options?\b/i.test(t) ||
         t.includes('irctc ipay') ||
         /\bbhim\b/i.test(t) ||
         t.includes('netbanking') ||
@@ -5601,7 +5817,7 @@ function hasAnyLeftPaymentTabVisible() {
 function findAllLeftPaymentTabRows() {
   const matchers = [
     (t) => t.includes('irctc ipay') && !t.includes('irctc ipay new'),
-    (t) => (t.includes('multiple payment') || /^payment\s+options?\b/i.test(t)) && !t.includes('irctc ipay') && !t.includes('bhim'),
+    (t) => t.includes('multiple payment') && !t.includes('irctc ipay'),
     (t) => (/\bbhim\b/i.test(t) || /\bupi\s*\/\s*ussd\b/i.test(t)) && !t.includes('irctc ipay') && !t.includes('multiple payment'),
     (t) => t === 'netbanking' || (t.startsWith('netbanking') && t.length <= 24),
     (t) => t.includes('debit card with pin'),
@@ -5692,7 +5908,7 @@ function isPhonePeMpsText(txt) {
 function findPhonePeCard() {
   return (
     findRightGatewayCard(isPhonePePrimaryMpsText, isNonPhonePeGatewayText, 'phone') ||
-    findRightGatewayCard(isPhonePeMpsText, isNonPhonePeGatewayText, '')
+    findRightGatewayCard(isPhonePeMpsText, isNonPhonePeGatewayText, 'phone')
   );
 }
 
@@ -5705,7 +5921,7 @@ function isPayuMpsText(txt) {
 function findPayuCard() {
   return (
     findRightGatewayCard(isPayuPrimaryMpsText, isNonPayuGatewayText, 'payu') ||
-    findRightGatewayCard(isPayuMpsText, isNonPayuGatewayText, '')
+    findRightGatewayCard(isPayuMpsText, isNonPayuGatewayText, 'pay')
   );
 }
 
@@ -6423,6 +6639,22 @@ async function clickPayAndBookWithBadge(badgeText, verifySelectedFn = null) {
 
     await instantTrustedSubmitClick(payBtn);
     beep(1, 920);
+    const payStarted = await fastWaitForMatch(
+      () =>
+        !window.location.href.includes('/bkgPaymentOptions') ||
+        isLoadingOverlayVisible() ||
+        isActionControlDisabledOrBusy(payBtn)
+          ? true
+          : null,
+      50,
+      4
+    );
+    if (!payStarted && window.location.href.includes('/bkgPaymentOptions')) {
+      const retryPayBtn = findPayAndBookBtn();
+      if (retryPayBtn) {
+        await instantTrustedSubmitClick(retryPayBtn);
+      }
+    }
     return true;
   }
   updateBadge('Waiting for Pay & Book button...', '#e37400');
@@ -6569,14 +6801,33 @@ async function runEngine() {
   }
 
   if (isLoadingOverlayVisible()) {
-    loaderWasVisible = true;
-    extendAllSubmitTimersForInFlight(6000);
-    if (url.includes('/psgninput') && lastContinueClickTime > 0) {
-      prewarmPaymentGateways('psgn-wait');
-    } else if (url.includes('/reviewBooking')) {
-      prewarmPaymentGateways('review-wait');
+    // On /bkgPaymentOptions before Pay & Book is clicked, do NOT stall if left payment tabs are already mounted & uncovered!
+    let canBypassNonCoveringLoader = false;
+    if (url.includes('/bkgPaymentOptions') && !completedSteps.has('payment-triggered')) {
+      invalidateStage6Cache();
+      const probeTab = findLeftPaymentTab(
+        (t) => t.includes('multiple payment') || /\bbhim\b/i.test(t) || t.includes('irctc ipay') || t.includes('netbanking')
+      );
+      if (probeTab) {
+        const pr = probeTab.getBoundingClientRect();
+        const px = Math.round(pr.left + pr.width * 0.5);
+        const py = Math.round(pr.top + pr.height * 0.5);
+        if (pr.width >= 24 && pr.height >= 12 && isPointOnElement(probeTab, px, py)) {
+          canBypassNonCoveringLoader = true;
+        }
+      }
     }
-    return;
+    if (!canBypassNonCoveringLoader) {
+      loaderWasVisible = true;
+      extendAllSubmitTimersForInFlight(6000);
+      if (url.includes('/psgninput') && lastContinueClickTime > 0) {
+        prewarmPaymentGateways('psgn-wait');
+      } else if (url.includes('/reviewBooking')) {
+        prewarmPaymentGateways('review-wait');
+      }
+      scheduleNextTick(8);
+      return;
+    }
   }
   loaderWasVisible = false;
   isBusy = true;
@@ -6939,7 +7190,7 @@ async function runEngine() {
     if (url.includes('/psgninput')) {
       if (!psgnPageEnteredAt) {
         psgnPageEnteredAt = Date.now();
-        psgnMinDwellMs = randInt(880, 1080);
+        psgnMinDwellMs = randInt(180, 260);
         psgnMissingAlertKey = '';
         psgnMasterRetryUsed = false;
         prewarmPaymentGateways('psgn-entry');
@@ -6997,30 +7248,8 @@ async function runEngine() {
           runSimultaneousNonFocusSetup();
         }
 
-        // Frame bottom controls once so checkboxes, Payment Mode radio, and Continue are all in viewport together
-        const bottomAnchor =
-          Array.from(document.querySelectorAll('button, input[type="submit"]')).find(
-            (el) => isVisible(el) && normalize(el.value || getCleanText(el)) === 'continue'
-          ) || null;
-        if (bottomAnchor) {
-          const didScrollBottom = scrollIntoViewIfNeeded(bottomAnchor, 24);
-          if (didScrollBottom) await sleep(12);
-        }
-
-        const sec = findOtherPreferencesSection();
-        if (sec && sec.collapsedToggle && isVisible(sec.collapsedToggle)) {
-          await fastFillClick(sec.collapsedToggle);
-        }
-
-        // Fire Other Preferences checkboxes + Confirm Berths + Payment Mode radio simultaneously via atomic CDP queue!
-        const uncheckedPrefItems = findOtherPreferencesCheckboxes().filter(
-          (item) => !isOtherPrefCheckboxChecked(item)
-        );
-        await Promise.all([
-          ...uncheckedPrefItems.map((item) => tickOtherPrefCheckbox(item)),
-          ensureConfirmBerthsOnlyChecked(),
-          selectPaymentModeRadioOnPsgn(wantBhimUpi)
-        ]);
+        // Tick Other Preferences in top-to-bottom order first (keeps Auto Upgradation clear of sticky header & prevents scroll races!)
+        await selectAllOtherPreferencesCheckboxes();
 
         const resCtrlAfter = plan.reservationChoice ? findReservationChoiceControl() : null;
         if (resCtrlAfter && resCtrlAfter.kind === 'prime') {
@@ -7029,8 +7258,8 @@ async function runEngine() {
 
         await applyFoodPreferenceOnPsgn(plan);
 
-        let paymentModeSelected = isExpectedPsgnPaymentModeActive(wantBhimUpi);
-        for (let attempt = 0; attempt < 2 && !paymentModeSelected; attempt++) {
+        let paymentModeSelected = false;
+        for (let attempt = 0; attempt < 3 && !paymentModeSelected; attempt++) {
           paymentModeSelected = await selectPaymentModeRadioOnPsgn(wantBhimUpi);
           if (!paymentModeSelected) await sleep(8);
         }
@@ -7101,6 +7330,7 @@ async function runEngine() {
         ? 1500
         : randInt(28000, 32000);
       if ((lastContinueClickTime === 0 || now - lastContinueClickTime > psgnRetryWaitMs) && continueRetries < 3) {
+        await ensureAutoUpgradationChecked();
         await ensureConfirmBerthsOnlyChecked();
         if (plan.reservationChoice) {
           await selectReservationChoice(plan.reservationChoice, true);
@@ -7139,6 +7369,19 @@ async function runEngine() {
         sawRetryableSubmitError = false;
         continueRetries++;
         updateBadge('Submitted — Waiting for IRCTC Review Page...', '#137333');
+        const psgnStarted = await fastWaitForMatch(
+          () =>
+            !window.location.href.includes('/psgninput') ||
+            isLoadingOverlayVisible() ||
+            isActionControlDisabledOrBusy(psgnContBtn)
+              ? true
+              : null,
+          45,
+          4
+        );
+        if (!psgnStarted && window.location.href.includes('/psgninput') && isVisible(psgnContBtn)) {
+          await instantTrustedSubmitClick(psgnContBtn);
+        }
       }
       return;
     }
@@ -7185,20 +7428,22 @@ async function runEngine() {
         return null;
       };
 
-      // Only wait briefly (150ms) if a VISIBLE non-empty captcha box is actively mounting its input; otherwise fire in 0ms!
+      // Only wait briefly (90ms) if an actual rendered captcha image/canvas/NLP widget is mounting its input; ignore empty <app-captcha> wrappers!
       const visibleCaptchaMounting = Array.from(
-        reviewScope.querySelectorAll('app-captcha, img[src*="captcha" i], .captcha-img, #nlpCaptchaContainer, .captcha_div')
+        reviewScope.querySelectorAll(
+          'img[src*="captcha" i], .captcha-img img, app-captcha img, app-captcha canvas, #nlpCaptchaContainer > *'
+        )
       ).some((el) => {
         if (!isVisible(el)) return false;
         const r = el.getBoundingClientRect();
-        return r.width >= 20 && r.height >= 12;
+        return r.width >= 36 && r.height >= 16;
       });
       const revContinueCandidate = findReviewContinueBtn();
-      const reviewSummaryReady =
-        Boolean(revContinueCandidate) &&
-        /fare\s+summary|total\s+fare|journey\s+summary/i.test((reviewScope && reviewScope.textContent) || '');
-      const minReviewWaitMs = visibleCaptchaMounting ? 150 : reviewSummaryReady ? 0 : 45;
-      if (minReviewWaitMs > 0 && Date.now() - reviewPageEnteredAt < minReviewWaitMs) return;
+      const minReviewWaitMs = visibleCaptchaMounting ? 90 : revContinueCandidate ? 0 : 25;
+      if (minReviewWaitMs > 0 && Date.now() - reviewPageEnteredAt < minReviewWaitMs) {
+        scheduleNextTick(12);
+        return;
+      }
 
       const now = Date.now();
       if (lastReviewClickTime > 0) {
@@ -7207,19 +7452,17 @@ async function runEngine() {
           stageSubmitSawActivity = true;
           lastReviewClickTime = now;
         }
-        // If 650ms elapsed with ZERO spinner, ZERO disabled button, and ZERO toast, retry cleanly with trusted click!
-        const noSubmitStarted = !stageSubmitSawActivity && now - lastReviewClickTime > 650;
+        const noSubmitStarted = !stageSubmitSawActivity && now - lastReviewClickTime > 220;
         if (!noSubmitStarted && (now < inFlightHoldUntil || btnDisabled)) {
           updateBadge('Waiting for IRCTC Payment Page (Single Request Active)...', '#1a73e8');
           return;
         }
       }
 
-      // No captcha present -> fire instant 0ms synchronous DOM click on Review Continue
       const reviewRetryWaitMs = sawRetryableSubmitError
-        ? randInt(1200, 1650)
+        ? randInt(1100, 1500)
         : !stageSubmitSawActivity
-        ? 650
+        ? 220
         : randInt(28000, 32000);
       if ((lastReviewClickTime === 0 || now - lastReviewClickTime > reviewRetryWaitMs) && reviewRetries < 4) {
         const revBtn = revContinueCandidate || findReviewContinueBtn();
@@ -7233,6 +7476,29 @@ async function runEngine() {
         sawRetryableSubmitError = false;
         reviewRetries++;
         updateBadge('Submitted — Waiting for IRCTC Payment Page...', '#137333');
+
+        // Immediate 40ms submit-reaction check so a frame-0 hydration race retries right away instead of waiting!
+        const revStarted = await fastWaitForMatch(
+          () =>
+            !window.location.href.includes('/reviewBooking') ||
+            isLoadingOverlayVisible() ||
+            isActionControlDisabledOrBusy(revBtn)
+              ? true
+              : null,
+          40,
+          3
+        );
+        if (!revStarted && window.location.href.includes('/reviewBooking')) {
+          const lateCaptcha = document.querySelector(
+            'input[formcontrolname*="captcha" i], app-captcha input:not([type="hidden"]), input[id*="captcha" i], input[placeholder*="Captcha" i], input[placeholder*="OTP" i]'
+          );
+          if (!lateCaptcha || !isVisible(lateCaptcha)) {
+            const freshRevBtn = findReviewContinueBtn();
+            if (freshRevBtn) {
+              await instantTrustedSubmitClick(freshRevBtn);
+            }
+          }
+        }
       }
       return;
     }
@@ -7584,9 +7850,9 @@ async function runEngine() {
       const payuReject = isNonPayuGatewayText;
       const ipayReject = (t) => !isIpayNewText(t) && (t.includes('multiple payment') || t.includes('bhim'));
       const isMpsLeftTab = (t) =>
-        (t.includes('multiple payment') || /^payment\s+options?\b/i.test(t)) &&
+        t.includes('multiple payment') &&
         !t.includes('irctc ipay') &&
-        !t.includes('bhim');
+        !/^(?:bhim|upi\s*\/\s*ussd|netbanking|debit\s+card)\b/i.test(t);
       const isBhimLeftTab = (t) =>
         (/\bbhim\b/i.test(t) || /\bupi\s*\/\s*ussd\b/i.test(t)) &&
         !t.includes('irctc ipay') &&
@@ -7626,18 +7892,29 @@ async function runEngine() {
         !completedSteps.has('qr-mps-payu-absent');
 
       if (needMpsTier) {
-        const hasAnyMpsTargetCardNow = () => Boolean(findPaytmCard() || findPhonePeCard() || findPayuCard());
         const hasMpsLeftTabNode = Boolean(findLeftPaymentTab(isMpsLeftTab));
+        const hasBhimOrOtherLeftTabsMounted = Boolean(
+          findLeftPaymentTab(isBhimLeftTab) || findLeftPaymentTab(isIpayLeftTab) || hasAnyLeftPaymentTabVisible()
+        );
+        const ipayTabCurrentlyDefaultOpen = !hasMpsLeftTabNode
+          ? false
+          : !completedSteps.has('mps-category-selected') && isLeftCategoryTabActive(isIpayLeftTab);
+        const hasAnyMpsTargetCardNow = () => Boolean(findPaytmCard() || findPhonePeCard() || findPayuCard());
 
-        if (!hasMpsLeftTabNode && !hasAnyMpsTargetCardNow()) {
-          if (Date.now() - paymentPageEnteredAt < 1400) return;
+        if (!hasMpsLeftTabNode && (ipayTabCurrentlyDefaultOpen || !hasAnyMpsTargetCardNow())) {
+          // ZERO-WAIT FAST PATH: Once #pay-type has mounted its left tabs (e.g. IRCTC iPay + BHIM/UPI/USSD in BHIM/UPI mode)
+          // and Multiple Payment Service is not in that tab list, skip MPS in 0ms instead of stalling 1.4s on IRCTC iPay!
+          if (!hasBhimOrOtherLeftTabsMounted && Date.now() - paymentPageEnteredAt < 280) {
+            scheduleNextTick(8);
+            return;
+          }
           completedSteps.add('qr-mps-paytm-absent');
           completedSteps.add('qr-mps-phonepe-absent');
           completedSteps.add('qr-mps-payu-absent');
         } else {
-          // ALWAYS click Multiple Payment Service left tab if we haven't switched to it yet!
+          // Click Multiple Payment Service immediately (skip scanning right pane first when IRCTC iPay is default-open!)
           let mpsPaneReady =
-            hasAnyMpsTargetCardNow() ||
+            (!ipayTabCurrentlyDefaultOpen && hasAnyMpsTargetCardNow()) ||
             (completedSteps.has('mps-category-selected') &&
               !hasAnyIpayRightCardVisible() &&
               isLeftCategoryTabActive(isMpsLeftTab));
@@ -7651,11 +7928,11 @@ async function runEngine() {
                 (!hasAnyIpayRightCardVisible() &&
                   (getRightGatewayPaneSignature() !== sigBeforeMps || isLeftCategoryTabActive(isMpsLeftTab)) &&
                   hasAnyRightGatewayCardVisible()),
-              360
+              150
             );
-            // STRICT GATE: Never mark Paytm/PhonePe/PayU absent while right pane is still on IRCTC iPay or tab is still switching!
             if (!mpsPaneReady) {
-              if (hasAnyIpayRightCardVisible() || Date.now() - paymentPageEnteredAt < 3600) {
+              if (hasAnyIpayRightCardVisible() && Date.now() - paymentPageEnteredAt < 900) {
+                scheduleNextTick(8);
                 return;
               }
             } else {
@@ -7740,10 +8017,13 @@ async function runEngine() {
           Boolean(!hasAnyIpayRightCardVisible() && !findPhonePeCard() && !findPayuCard() && findPaytmUpiBhimCard());
 
         if (!hasBhimLeftTabNode && !hasBhimPaytmNow()) {
-          if (Date.now() - paymentPageEnteredAt < 1500) return;
+          if (!hasAnyLeftPaymentTabVisible() && Date.now() - paymentPageEnteredAt < 280) {
+            scheduleNextTick(8);
+            return;
+          }
           completedSteps.add('qr-bhim-paytm-absent');
         } else {
-          // ALWAYS click BHIM/ UPI/ USSD left tab if we haven't switched to it yet (e.g. when coming from Multiple Payment Service!)
+          // Click BHIM/ UPI/ USSD left tab immediately in 0ms!
           let bhimReady =
             (completedSteps.has('qr-bhim-tab-selected') &&
               !hasAnyIpayRightCardVisible() &&
@@ -7759,10 +8039,11 @@ async function runEngine() {
                 (hasBhimPaytmNow() ||
                   (getRightGatewayPaneSignature() !== sigBeforeBhim && hasAnyRightGatewayCardVisible()) ||
                   isLeftCategoryTabActive(isBhimLeftTab)),
-              360
+              150
             );
             if (!bhimReady) {
-              if (hasAnyIpayRightCardVisible() || Date.now() - paymentPageEnteredAt < 4000) {
+              if (hasAnyIpayRightCardVisible() && Date.now() - paymentPageEnteredAt < 1100) {
+                scheduleNextTick(8);
                 return;
               }
             } else {
@@ -7771,7 +8052,7 @@ async function runEngine() {
           }
 
           if (bhimReady) {
-            const bhimPaytmCard = findPaytmUpiBhimCard() || (await fastWaitForMatch(findPaytmUpiBhimCard, 220, 4));
+            const bhimPaytmCard = findPaytmUpiBhimCard() || (await fastWaitForMatch(findPaytmUpiBhimCard, 90, 2));
             if (bhimPaytmCard) {
               const res = await trySelectAndSubmitQrTier(
                 findPaytmUpiBhimCard,
