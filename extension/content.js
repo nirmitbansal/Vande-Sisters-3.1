@@ -259,17 +259,9 @@ function abortSystem2OnHumanAction() {
   }
 }
 
-function sendCdpMessage(payload) {
-  if (suppressCdpForProbe && payload && payload.type !== 'CDP_DETACH') {
-    return Promise.resolve(false);
-  }
-  const isInputDispatch =
-    payload &&
-    (payload.type === 'CDP_CLICK' ||
-      payload.type === 'CDP_KEY' ||
-      payload.type === 'CDP_INSERT_TEXT' ||
-      payload.type === 'CDP_TYPE_TEXT');
+let localCdpInputQueue = Promise.resolve();
 
+function dispatchRawCdpRuntimeMessage(finalPayload, isInputDispatch) {
   if (isInputDispatch) {
     activeAgentCdpCount++;
     agentCdpDispatchUntil = Date.now() + 220;
@@ -284,7 +276,7 @@ function sendCdpMessage(payload) {
       resolve(ok);
     };
     try {
-      chrome.runtime.sendMessage(payload, (resp) => {
+      chrome.runtime.sendMessage(finalPayload, (resp) => {
         if (chrome.runtime.lastError || !resp || !resp.ok) finish(false);
         else finish(true);
       });
@@ -292,6 +284,46 @@ function sendCdpMessage(payload) {
       finish(false);
     }
   });
+}
+
+function sendCdpMessage(payload) {
+  if (suppressCdpForProbe && payload && payload.type !== 'CDP_DETACH') {
+    return Promise.resolve(false);
+  }
+  const isInputDispatch =
+    payload &&
+    (payload.type === 'CDP_CLICK' ||
+      payload.type === 'CDP_KEY' ||
+      payload.type === 'CDP_INSERT_TEXT' ||
+      payload.type === 'CDP_TYPE_TEXT');
+
+  if (!isInputDispatch) {
+    return dispatchRawCdpRuntimeMessage(payload, false);
+  }
+
+  // Serialize concurrent Promise.all CDP inputs back-to-back per tab with live cursor handoff
+  const queuedTask = localCdpInputQueue
+    .catch(() => {})
+    .then(async () => {
+      if (suppressCdpForProbe) return false;
+      let effectivePayload = payload;
+      if (payload.type === 'CDP_CLICK') {
+        effectivePayload = {
+          ...payload,
+          prevX: lastCursorX,
+          prevY: lastCursorY
+        };
+      }
+      const ok = await dispatchRawCdpRuntimeMessage(effectivePayload, true);
+      if (ok && effectivePayload.type === 'CDP_CLICK') {
+        lastCursorX = effectivePayload.x;
+        lastCursorY = effectivePayload.y;
+      }
+      return ok;
+    });
+
+  localCdpInputQueue = queuedTask.catch(() => {});
+  return queuedTask;
 }
 
 function sendRuntimeMessageAsync(payload) {
@@ -532,7 +564,8 @@ async function humanClick(el, options = {}) {
     customPoint = null,
     focusOnPress = false,
     skipApproachMove = false,
-    skipPostClickSleep = false
+    skipPostClickSleep = false,
+    fastClick = false
   } = options;
 
   let didScroll = false;
@@ -590,7 +623,8 @@ async function humanClick(el, options = {}) {
       holdMs,
       prevX: lastCursorX,
       prevY: lastCursorY,
-      skipApproachMove
+      skipApproachMove,
+      fastClick
     });
 
     if (cdpOk && !domClickObserved && el.isConnected) {
@@ -689,25 +723,48 @@ async function clickWithoutScrollJump(el) {
 }
 
 async function dispatchZeroScrollClick(el) {
-  return humanClick(el, { scrollMode: 'none', holdMin: 12, holdMax: 26, skipApproachMove: false });
+  return humanClick(el, {
+    scrollMode: 'none',
+    holdMin: 4,
+    holdMax: 9,
+    skipApproachMove: false,
+    skipPostClickSleep: true,
+    fastClick: true
+  });
 }
 
 async function fastFillClick(el) {
-  return humanClick(el, { scrollMode: 'ifNeeded', holdMin: 12, holdMax: 26, skipApproachMove: false });
+  return humanClick(el, {
+    scrollMode: 'ifNeeded',
+    holdMin: 4,
+    holdMax: 9,
+    skipApproachMove: false,
+    skipPostClickSleep: true,
+    fastClick: true
+  });
 }
 
 async function instantTrustedSubmitClick(el) {
   return humanClick(el, {
     scrollMode: 'ifNeeded',
-    holdMin: 14,
-    holdMax: 28,
+    holdMin: 10,
+    holdMax: 22,
     skipApproachMove: false,
-    skipPostClickSleep: true
+    skipPostClickSleep: true,
+    fastClick: true
   });
 }
 
 async function fastFillFocusClick(el) {
-  return humanClick(el, { scrollMode: 'ifNeeded', holdMin: 12, holdMax: 26, focusOnPress: true, skipApproachMove: false });
+  return humanClick(el, {
+    scrollMode: 'ifNeeded',
+    holdMin: 4,
+    holdMax: 9,
+    focusOnPress: true,
+    skipApproachMove: false,
+    skipPostClickSleep: true,
+    fastClick: true
+  });
 }
 
 async function fastWaitForMatch(fn, timeoutMs = 1500, intervalMs = 6, observeRoot = null) {
@@ -776,7 +833,7 @@ function setNativeValueOnly(input, value) {
   else input.value = value;
 }
 
-// 0ms synchronous bulk input filler for Angular reactive inputs (non-Master-List Name & Age)
+// Trusted bulk input filler for Angular reactive inputs (non-Master-List Name & Age)
 async function fillInputInstant(input, text) {
   if (!input) return false;
   const str = String(text || '');
@@ -790,29 +847,33 @@ async function fillInputInstant(input, text) {
     return true;
   }
 
+  // Prefer hardware-trusted CDP_INSERT_TEXT first in live mode so InputEvent has isTrusted: true
+  if (!isBackgroundProbeDomMode()) {
+    if ((input.value || '').length > 0) {
+      if (input.select) {
+        try { input.select(); } catch (_) {}
+      } else {
+        setNativeValueOnly(input, '');
+      }
+    }
+    const cdpInserted = await sendCdpMessage({ type: 'CDP_INSERT_TEXT', text: str });
+    if (cdpInserted && (input.value || '') === str) {
+      inputDispatchChangeAndBlur(input);
+      return true;
+    }
+  }
+
   setNativeValueOnly(input, str);
   input.dispatchEvent(
     typeof InputEvent !== 'undefined'
       ? new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: str })
       : new Event('input', { bubbles: true })
   );
-
-  if ((input.value || '') !== str) {
-    if (input.select) {
-      try { input.select(); } catch (_) {}
-    }
-    const cdpInserted = await sendCdpMessage({ type: 'CDP_INSERT_TEXT', text: str });
-    if (!cdpInserted || (input.value || '') !== str) {
-      setNativeValueOnly(input, str);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-  }
-
   inputDispatchChangeAndBlur(input);
   return true;
 }
 
-// Unthrottled burst typer for PrimeNG <p-autocomplete> triggers (station codes & Master List prefix)
+// Unthrottled trusted burst typer for PrimeNG <p-autocomplete> triggers (station codes & Master List prefix)
 async function typeTextForAutocomplete(input, text, appendOnly = false) {
   if (document.activeElement !== input) {
     try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
@@ -823,11 +884,13 @@ async function typeTextForAutocomplete(input, text, appendOnly = false) {
     if (input.setSelectionRange) {
       try { input.setSelectionRange(0, 0); } catch (_) {}
     }
-    input.dispatchEvent(
-      typeof InputEvent !== 'undefined'
-        ? new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'deleteContentBackward', data: null })
-        : new Event('input', { bubbles: true })
-    );
+    if (isBackgroundProbeDomMode()) {
+      input.dispatchEvent(
+        typeof InputEvent !== 'undefined'
+          ? new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'deleteContentBackward', data: null })
+          : new Event('input', { bubbles: true })
+      );
+    }
   } else if (appendOnly && input.setSelectionRange) {
     const len = (input.value || '').length;
     try { input.setSelectionRange(len, len); } catch (_) {}
@@ -838,7 +901,7 @@ async function typeTextForAutocomplete(input, text, appendOnly = false) {
     const afterNorm = normalize(input.value || '');
     const wantNorm = normalize(text);
     if (!appendOnly ? afterNorm === wantNorm : afterNorm.endsWith(wantNorm)) {
-      return;
+      return true;
     }
   }
 
@@ -860,6 +923,7 @@ async function typeTextForAutocomplete(input, text, appendOnly = false) {
     );
     input.dispatchEvent(new KeyboardEvent('keyup', keyOpts));
   }
+  return false;
 }
 
 function parseTargetDate(dateStr) {
@@ -2211,9 +2275,11 @@ async function fillStationAutocomplete(containerSelector, fallbackIndex, station
       }
     }
 
-    await typeTextForAutocomplete(input, code, false);
-    focusElementForBackgroundDom(input);
-    nudgeAutocompleteEvents(input, code);
+    const usedTrustedStationType = await typeTextForAutocomplete(input, code, false);
+    if (!usedTrustedStationType) {
+      focusElementForBackgroundDom(input);
+      nudgeAutocompleteEvents(input, code);
+    }
 
     const matchInfo = await fastWaitForMatch(findExactStationOption, 2400, 10);
     if (!matchInfo || !matchInfo.item) continue;
@@ -4117,14 +4183,25 @@ function isMasterPassengerPopulated(nameInput, rowContainer, rawName) {
 
 function getVisibleLeafMasterOptions(nameInput) {
   const inputRect = nameInput.getBoundingClientRect();
+  const hostAuto = nameInput.closest('p-autocomplete');
   const rawCandidates = Array.from(document.querySelectorAll(MASTER_LIST_OPTION_SELECTORS)).filter((el) => {
     if (!isVisible(el)) return false;
     if (el.closest('select, p-dropdown, .ui-dropdown-panel, .p-dropdown-panel, #journeyQuota')) return false;
     if (el.querySelectorAll('li').length > 0) return false;
+
     const r = el.getBoundingClientRect();
-    if (r.width < 30 || r.height < 14 || r.height > 82) return false;
-    if (r.left < inputRect.left - 260 || r.left > inputRect.right + 260) return false;
-    if (r.top < inputRect.top - 340 || r.top > inputRect.bottom + 380) return false;
+    if (r.width < 30 || r.height < 14 || r.height > 88) return false;
+
+    // Validate panel proximity so scrolled-down items (#10-#20 in Master List) are never discarded!
+    const panel = el.closest(
+      '.ui-autocomplete-panel, .p-autocomplete-panel, ul.ui-autocomplete-items, ul.p-autocomplete-items, ul.p-autocomplete-list, [role="listbox"]'
+    );
+    const otherAuto = el.closest('p-autocomplete');
+    if (otherAuto && hostAuto && otherAuto !== hostAuto) return false;
+
+    const anchorRect = panel ? panel.getBoundingClientRect() : r;
+    if (anchorRect.left < inputRect.left - 280 || anchorRect.left > inputRect.right + 280) return false;
+    if (anchorRect.top < inputRect.top - 380 || anchorRect.top > inputRect.bottom + 360) return false;
     return getCleanText(el).length > 0;
   });
 
@@ -4134,6 +4211,15 @@ function getVisibleLeafMasterOptions(nameInput) {
   );
   leafItems.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
   return leafItems;
+}
+
+function getMasterOptionsPanelSignature(nameInput) {
+  const items = getVisibleLeafMasterOptions(nameInput);
+  if (items.length === 0) return '';
+  return items
+    .slice(0, 8)
+    .map((el) => getCleanText(el))
+    .join('|');
 }
 
 function findMasterListOption(nameInput, rawName) {
@@ -4205,13 +4291,9 @@ function hasAnyVisibleMasterOption(nameInput) {
 async function closeOpenMasterListPanels(nameInput) {
   if (!nameInput) return;
   if (hasAnyVisibleMasterOption(nameInput)) {
-    const escOpts = { bubbles: true, cancelable: true, key: 'Escape', code: 'Escape', keyCode: 27, which: 27 };
-    nameInput.dispatchEvent(new KeyboardEvent('keydown', escOpts));
-    nameInput.dispatchEvent(new KeyboardEvent('keyup', escOpts));
-    await sleep(10);
+    await sendTrustedKey(nameInput, 'Escape', 'Escape', 27, true);
     if (hasAnyVisibleMasterOption(nameInput)) {
-      await sendTrustedKey(nameInput, 'Escape', 'Escape', 27, true);
-      await sleep(10);
+      await sleep(8);
     }
   }
 }
@@ -4269,22 +4351,45 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
     return false;
   }
 
-  // 1. Real hardware CDP click (isTrusted: true) on the exact verified Master List <li>
+  // 1. Crisp hardware CDP click (isTrusted: true) directly on the exact verified Master List <li>
   scrollOptionInsidePanelOnly(found.item);
   await dispatchZeroScrollClick(found.item);
   if (
     await fastWaitForMatch(
       () => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null),
-      240,
-      4
+      95,
+      3,
+      rowContainer
     )
   ) {
     return true;
   }
 
-  // 2. Re-verify the live <li> and retry with child span/DOM click only if CDP didn't populate
+  // 2. Trusted keyboard selection (isTrusted: true) if item is at index 0 and panel remained open
   const liveMatch = findMasterListOption(nameInput, rawName);
-  const targetItem = (liveMatch && liveMatch.item) || (isVisible(found.item) ? found.item : null);
+  if (liveMatch && liveMatch.index === 0) {
+    const isHighlighted =
+      /\b(p-highlight|ui-state-highlight|active)\b/i.test(liveMatch.item.className || '') ||
+      liveMatch.item.getAttribute('aria-selected') === 'true';
+    if (!isHighlighted) {
+      await sendTrustedKey(nameInput, 'ArrowDown', 'ArrowDown', 40, true);
+    }
+    await sendTrustedKey(nameInput, 'Enter', 'Enter', 13, true);
+    if (
+      await fastWaitForMatch(
+        () => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null),
+        85,
+        3,
+        rowContainer
+      )
+    ) {
+      return true;
+    }
+  }
+
+  // 3. Last-resort verified DOM fallback only if CDP click & key did not populate
+  const retryMatch = findMasterListOption(nameInput, rawName);
+  const targetItem = (retryMatch && retryMatch.item) || (isVisible(found.item) ? found.item : null);
   if (targetItem) {
     const recheckText = extractMasterOptionNameOnly(targetItem.innerText || targetItem.textContent || '');
     if (recheckText && doesPassengerNameMatch(recheckText, rawName, 60)) {
@@ -4300,8 +4405,9 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
   const populated = Boolean(
     await fastWaitForMatch(
       () => (isMasterPassengerPopulated(nameInput, rowContainer, rawName) ? true : null),
-      280,
-      3
+      140,
+      3,
+      rowContainer
     )
   );
 
@@ -4315,76 +4421,104 @@ async function clickMasterOptionAtomically(found, nameInput, rowContainer, rawNa
   return populated;
 }
 
-async function waitMasterOptionAfterQuery(nameInput, rawName, waitMs, breakEarlyOnUnmatchedPanel = false) {
-  const firstBudget = Math.min(340, waitMs);
+async function waitMasterOptionAfterQuery(nameInput, rawName, waitMs, preTypePanelSig = '') {
+  // Single uninterrupted MutationObserver wait — never resets PrimeNG's 300ms debounce mid-flight!
   const outcome = await fastWaitForMatch(() => {
     const match = findMasterListOption(nameInput, rawName);
     if (match) return { found: match };
-    if (breakEarlyOnUnmatchedPanel && hasAnyVisibleMasterOption(nameInput)) {
+    const curSig = getMasterOptionsPanelSignature(nameInput);
+    if (curSig && curSig !== preTypePanelSig) {
       return { panelOpenNoMatch: true };
     }
     return null;
-  }, firstBudget, 3);
+  }, waitMs, 3);
 
   if (outcome && outcome.found) return outcome.found;
   if (outcome && outcome.panelOpenNoMatch) {
     await sleep(8);
     return findMasterListOption(nameInput, rawName);
   }
-
-  // Nudge Angular input/keyup if PrimeNG's 300ms debounce hasn't opened the overlay yet
-  if (!hasAnyVisibleMasterOption(nameInput) && waitMs > firstBudget) {
-    nudgeAutocompleteEvents(nameInput, nameInput.value || rawName);
-    const secondOutcome = await fastWaitForMatch(() => {
-      const match = findMasterListOption(nameInput, rawName);
-      if (match) return { found: match };
-      if (breakEarlyOnUnmatchedPanel && hasAnyVisibleMasterOption(nameInput)) {
-        return { panelOpenNoMatch: true };
-      }
-      return null;
-    }, waitMs - firstBudget, 3);
-
-    if (secondOutcome && secondOutcome.found) return secondOutcome.found;
-    if (secondOutcome && secondOutcome.panelOpenNoMatch) {
-      await sleep(8);
-      return findMasterListOption(nameInput, rawName);
-    }
-  } else if (hasAnyVisibleMasterOption(nameInput)) {
-    await sleep(8);
-    return findMasterListOption(nameInput, rawName);
-  }
-
   return null;
 }
 
-async function trySelectFromMasterListFast(nameInput, rowContainer, rawName, upperName, mustUseMasterList) {
-  try { nameInput.focus({ preventScroll: true }); } catch (_) { nameInput.focus(); }
+async function trySelectFromMasterListFast(
+  nameInput,
+  rowContainer,
+  rawName,
+  upperName,
+  mustUseMasterList,
+  onDebounceIdleWork = null
+) {
+  // 1. Fast 0ms-debounce path: trusted click on nameInput (or dropdown button) in case IRCTC pops Master List immediately
+  await fastFillFocusClick(nameInput);
 
-  // NEVER click the dropdown button on an empty query (which opens the unfiltered Master List of other family members).
-  // Always type the target passenger's first word FIRST so PrimeNG filters suggestions to matching names only!
+  const hostAuto = nameInput.closest('p-autocomplete');
+  const dropdownBtn =
+    hostAuto &&
+    Array.from(
+      hostAuto.querySelectorAll(
+        'button.ui-autocomplete-dropdown, button.p-autocomplete-dropdown, .ui-autocomplete-dropdown, .p-autocomplete-dropdown'
+      )
+    ).find(isVisible);
+
+  let instantFound = findMasterListOption(nameInput, rawName);
+  if (!instantFound && dropdownBtn && !(nameInput.value || '').trim()) {
+    await dispatchZeroScrollClick(dropdownBtn);
+    const dropOut = await fastWaitForMatch(
+      () => {
+        const m = findMasterListOption(nameInput, rawName);
+        if (m) return { found: m };
+        if (hasAnyVisibleMasterOption(nameInput)) return { open: true };
+        return null;
+      },
+      75,
+      3
+    );
+    if (dropOut && dropOut.found) instantFound = dropOut.found;
+  } else if (!instantFound) {
+    const focusOut = await fastWaitForMatch(() => findMasterListOption(nameInput, rawName), 18, 3);
+    if (focusOut) instantFound = focusOut;
+  }
+
+  if (instantFound) {
+    if (typeof onDebounceIdleWork === 'function') onDebounceIdleWork();
+    return clickMasterOptionAtomically(instantFound, nameInput, rowContainer, rawName);
+  }
+
+  // 2. Clean trusted burst type (0 synthetic nudge resets!) + run non-focus page work simultaneously during PrimeNG debounce
   const words = upperName.split(' ').filter(Boolean);
   const firstWord = words[0] || upperName;
   const primaryQuery = firstWord.length >= 2 ? firstWord : upperName.slice(0, Math.min(upperName.length, 6));
 
-  await typeTextForAutocomplete(nameInput, primaryQuery, false);
-  nudgeAutocompleteEvents(nameInput, primaryQuery);
+  const preTypeSig = getMasterOptionsPanelSignature(nameInput);
+  const usedTrustedType = await typeTextForAutocomplete(nameInput, primaryQuery, false);
+  if (!usedTrustedType) {
+    nudgeAutocompleteEvents(nameInput, primaryQuery);
+  }
+
+  if (typeof onDebounceIdleWork === 'function') {
+    onDebounceIdleWork();
+  }
 
   let found = await waitMasterOptionAfterQuery(
     nameInput,
     rawName,
-    mustUseMasterList ? 680 : 380,
-    !mustUseMasterList
+    mustUseMasterList ? 460 : 340,
+    preTypeSig
   );
   if (found) {
     return clickMasterOptionAtomically(found, nameInput, rowContainer, rawName);
   }
 
-  // Optional 3-letter prefix fallback if full first word didn't trigger PrimeNG autocomplete
+  // Optional 3-letter prefix fallback only if no suggestions panel opened at all
   const shortPrefix = firstWord.length > 3 ? firstWord.slice(0, 3) : '';
-  if (mustUseMasterList && shortPrefix && shortPrefix !== primaryQuery) {
-    await typeTextForAutocomplete(nameInput, shortPrefix, false);
-    nudgeAutocompleteEvents(nameInput, shortPrefix);
-    found = await waitMasterOptionAfterQuery(nameInput, rawName, 580, false);
+  if (mustUseMasterList && shortPrefix && shortPrefix !== primaryQuery && !hasAnyVisibleMasterOption(nameInput)) {
+    const preShortSig = getMasterOptionsPanelSignature(nameInput);
+    const usedTrustedShort = await typeTextForAutocomplete(nameInput, shortPrefix, false);
+    if (!usedTrustedShort) {
+      nudgeAutocompleteEvents(nameInput, shortPrefix);
+    }
+    found = await waitMasterOptionAfterQuery(nameInput, rawName, 380, preShortSig);
     if (found) {
       return clickMasterOptionAtomically(found, nameInput, rowContainer, rawName);
     }
@@ -4442,7 +4576,7 @@ function findFirstIncompletePassengerRow(psgnsToFill) {
   return null;
 }
 
-async function fillSinglePassenger(rowIndex, passengerObj) {
+async function fillSinglePassenger(rowIndex, passengerObj, onDebounceIdleWork = null) {
   const p = typeof passengerObj === 'string' ? { name: passengerObj } : passengerObj;
   const rawName = (p.name || '').trim().replace(/\s+/g, ' ');
   if (!rawName) return false;
@@ -4457,10 +4591,10 @@ async function fillSinglePassenger(rowIndex, passengerObj) {
     const addBtn = findAddPassengerBtn();
     if (addBtn) {
       await fastFillClick(addBtn);
-      const grewFast = await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 380, 4);
+      const grewFast = await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 280, 3);
       if (!grewFast) {
         dispatchDirectDomOptionClick(addBtn);
-        await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 220, 4);
+        await fastWaitForMatch(() => getPassengerNameInputs().length > rowIndex, 180, 3);
       }
     }
   }
@@ -4477,8 +4611,22 @@ async function fillSinglePassenger(rowIndex, passengerObj) {
     clearMismatchedPassengerRow(nameInput, rowContainer);
   }
 
+  const { ageInput, genderSelect, berthSelect } = getPassengerRowFields(rowContainer);
+
+  // Fast Direct Path (~18ms): when manual Age & Gender are already provided, fill directly without waiting on Master List!
+  if (hasManualAgeAndGender) {
+    if (typeof onDebounceIdleWork === 'function') onDebounceIdleWork();
+    if (genderSelect) setSelectByText(genderSelect, p.gender);
+    if (berthSelect && p.berth) setSelectByText(berthSelect, p.berth);
+    const targetTruncName = upperName.slice(0, maxLen);
+    await fillInputInstant(nameInput, targetTruncName);
+    if (ageInput) await fillInputInstant(ageInput, String(p.age).trim());
+    await closeOpenMasterListPanels(nameInput);
+    return true;
+  }
+
   if (isMasterPassengerPopulated(nameInput, rowContainer, rawName)) {
-    const { berthSelect } = getPassengerRowFields(rowContainer);
+    if (typeof onDebounceIdleWork === 'function') onDebounceIdleWork();
     if (berthSelect && p.berth) setSelectByText(berthSelect, p.berth);
     await closeOpenMasterListPanels(nameInput);
     return true;
@@ -4489,9 +4637,9 @@ async function fillSinglePassenger(rowIndex, passengerObj) {
     rowContainer,
     rawName,
     upperName,
-    mustUseMasterList
+    mustUseMasterList,
+    onDebounceIdleWork
   );
-  const { ageInput, genderSelect, berthSelect } = getPassengerRowFields(rowContainer);
 
   if (masterSelected || isMasterPassengerPopulated(nameInput, rowContainer, rawName)) {
     if (ageInput && p.age && !(ageInput.value || '').trim()) {
@@ -6791,9 +6939,10 @@ async function runEngine() {
     if (url.includes('/psgninput')) {
       if (!psgnPageEnteredAt) {
         psgnPageEnteredAt = Date.now();
-        psgnMinDwellMs = randInt(1900, 2150);
+        psgnMinDwellMs = randInt(880, 1080);
         psgnMissingAlertKey = '';
         psgnMasterRetryUsed = false;
+        prewarmPaymentGateways('psgn-entry');
       }
 
       const wantBhimUpi = getNormalizedPaymentMethod(plan) === 'QR_SCAN';
@@ -6810,19 +6959,78 @@ async function runEngine() {
           await ensurePassengerRowsCount(psgnsToFill.length);
         }
 
-        for (let i = 0; i < psgnsToFill.length; i++) {
-          await fillSinglePassenger(i, psgnsToFill[i]);
+        // Non-focus <select> setup runs simultaneously during the first Master List autocomplete wait
+        let ranNonFocusSetup = false;
+        const runSimultaneousNonFocusSetup = () => {
+          if (ranNonFocusSetup) return;
+          ranNonFocusSetup = true;
+          const liveInputs = getPassengerNameInputs();
+          for (let idx = 0; idx < psgnsToFill.length; idx++) {
+            const entry = typeof psgnsToFill[idx] === 'string' ? { name: psgnsToFill[idx] } : psgnsToFill[idx] || {};
+            const hasManualBoth =
+              Boolean(entry.age && /^\d+$/.test(String(entry.age).trim())) &&
+              Boolean(entry.gender && String(entry.gender).trim());
+            const rowInp = liveInputs[idx];
+            if (!rowInp) continue;
+            const fields = getPassengerRowFields(findPassengerRowContainer(rowInp));
+            if (hasManualBoth && fields.genderSelect && entry.gender) {
+              setSelectByText(fields.genderSelect, entry.gender);
+            }
+            if (fields.berthSelect && entry.berth) {
+              setSelectByText(fields.berthSelect, entry.berth);
+            }
+          }
+          if (plan.reservationChoice) {
+            const resCtrl = findReservationChoiceControl();
+            if (resCtrl && resCtrl.kind === 'select') {
+              selectReservationChoice(plan.reservationChoice, true);
+            }
+          }
+        };
+
+        if (psgnsToFill.length === 0) {
+          runSimultaneousNonFocusSetup();
+        } else {
+          for (let i = 0; i < psgnsToFill.length; i++) {
+            await fillSinglePassenger(i, psgnsToFill[i], i === 0 ? runSimultaneousNonFocusSetup : null);
+          }
+          runSimultaneousNonFocusSetup();
         }
 
-        await applyFoodPreferenceOnPsgn(plan);
-        await selectAllOtherPreferencesCheckboxes();
+        // Frame bottom controls once so checkboxes, Payment Mode radio, and Continue are all in viewport together
+        const bottomAnchor =
+          Array.from(document.querySelectorAll('button, input[type="submit"]')).find(
+            (el) => isVisible(el) && normalize(el.value || getCleanText(el)) === 'continue'
+          ) || null;
+        if (bottomAnchor) {
+          const didScrollBottom = scrollIntoViewIfNeeded(bottomAnchor, 24);
+          if (didScrollBottom) await sleep(12);
+        }
 
-        if (plan.reservationChoice) {
+        const sec = findOtherPreferencesSection();
+        if (sec && sec.collapsedToggle && isVisible(sec.collapsedToggle)) {
+          await fastFillClick(sec.collapsedToggle);
+        }
+
+        // Fire Other Preferences checkboxes + Confirm Berths + Payment Mode radio simultaneously via atomic CDP queue!
+        const uncheckedPrefItems = findOtherPreferencesCheckboxes().filter(
+          (item) => !isOtherPrefCheckboxChecked(item)
+        );
+        await Promise.all([
+          ...uncheckedPrefItems.map((item) => tickOtherPrefCheckbox(item)),
+          ensureConfirmBerthsOnlyChecked(),
+          selectPaymentModeRadioOnPsgn(wantBhimUpi)
+        ]);
+
+        const resCtrlAfter = plan.reservationChoice ? findReservationChoiceControl() : null;
+        if (resCtrlAfter && resCtrlAfter.kind === 'prime') {
           await selectReservationChoice(plan.reservationChoice);
         }
 
-        let paymentModeSelected = false;
-        for (let attempt = 0; attempt < 3 && !paymentModeSelected; attempt++) {
+        await applyFoodPreferenceOnPsgn(plan);
+
+        let paymentModeSelected = isExpectedPsgnPaymentModeActive(wantBhimUpi);
+        for (let attempt = 0; attempt < 2 && !paymentModeSelected; attempt++) {
           paymentModeSelected = await selectPaymentModeRadioOnPsgn(wantBhimUpi);
           if (!paymentModeSelected) await sleep(8);
         }
