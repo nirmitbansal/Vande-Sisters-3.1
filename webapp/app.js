@@ -324,7 +324,73 @@ function formatPassengerInput(p) {
   return [p.name, p.age, p.gender, p.berth].filter(Boolean).join(', ');
 }
 
+// The form and all programmatic plan changes share the same UI sync path.
+const renderTripPreview = (() => {
+  const from = document.getElementById('previewFrom');
+  const to = document.getElementById('previewTo');
+  const train = document.getElementById('previewTrain');
+  const date = document.getElementById('previewDate');
+  const travelClass = document.getElementById('previewClass');
+  const quota = document.getElementById('previewQuota');
+  const warning = document.getElementById('previewWarning');
+  const clock = document.getElementById('istClockBadge');
+  const calendar = { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' };
+  const journeyFormat = new Intl.DateTimeFormat('en-IN', { ...calendar, timeZone: 'UTC' });
+  const istDate = new Intl.DateTimeFormat('en-IN', { ...calendar, timeZone: 'Asia/Kolkata' });
+  const istTime = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+  });
+  const istOffsetMs = (5 * 60 + 30) * 60_000;
+  const dayMs = 24 * 60 * 60_000;
+  let lastJourneyDate;
+  let today;
+
+  function setText(el, text) {
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+
+  function render() {
+    const origin = fromInput.value.trim().toUpperCase();
+    const destination = toInput.value.trim().toUpperCase();
+    const number = trainInput.value.trim();
+    setText(from, origin || '---');
+    setText(to, destination || '---');
+    setText(train, `TRAIN ${number || '-----'}`);
+    setText(travelClass, classSelect.value || 'SL');
+    setText(quota, quotaSelect.value || 'GENERAL');
+    if (dateInput.value !== lastJourneyDate) {
+      lastJourneyDate = dateInput.value;
+      setText(date, lastJourneyDate ? journeyFormat.format(dateInput.valueAsNumber) : 'Select a journey date');
+    }
+
+    const issues = [];
+    if (origin && origin === destination) issues.push('Choose different departure and arrival stations.');
+    if (lastJourneyDate && dateInput.valueAsNumber < today) issues.push('The journey date is in the past (IST).');
+    setText(warning, issues.join(' '));
+  }
+
+  // Recheck the date at midnight using the existing clock, even if the form stays open.
+  function tick() {
+    const now = new Date();
+    setText(clock, `${istDate.format(now)} · ${istTime.format(now)} IST`);
+    // A date input represents the selected calendar day at UTC midnight.
+    const istDay = Math.floor((now.getTime() + istOffsetMs) / dayMs) * dayMs;
+    if (istDay !== today) {
+      today = istDay;
+      render();
+    }
+  }
+
+  tick();
+  setInterval(tick, 1000);
+  window.addEventListener('pageshow', render);
+  classSelect.addEventListener('input', render);
+  quotaSelect.addEventListener('input', render);
+  return render;
+})();
+
 function syncScheduleAndPaymentUI() {
+  renderTripPreview();
   const quota = quotaSelect.value.toUpperCase();
   const mode = modeSelect.value.toUpperCase();
   const cls = classSelect.value.toUpperCase();

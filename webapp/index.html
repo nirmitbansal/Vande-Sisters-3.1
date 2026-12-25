@@ -864,6 +864,18 @@
       color: #ffffff;
     }
 
+    .ticket-warning:not(:empty) {
+      position: relative;
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #422006;
+      color: #fef3c7;
+      font-size: 13px;
+      line-height: 1.45;
+      font-weight: 600;
+    }
+
     /* Schedule Status Banner */
     .schedule-bar {
       padding: 9px 14px;
@@ -2263,6 +2275,7 @@
                   <span id="previewQuota" class="ticket-pill">GENERAL</span>
                 </div>
               </div>
+              <div id="previewWarning" class="ticket-warning" role="status" aria-atomic="true"></div>
             </div>
 
             <div id="scheduleBanner" class="schedule-bar">NORMAL — Immediate Booking</div>
@@ -2674,83 +2687,6 @@
           card.style.setProperty('--my', `${e.clientY - rect.top}px`);
         });
       });
-    })();
-
-    // Live IST Date & Clock in Top Navigation
-    (function startIstClock() {
-      const clockEl = document.getElementById('istClockBadge');
-      if (!clockEl) return;
-      const tick = () => {
-        const now = new Date();
-        const d = new Intl.DateTimeFormat('en-IN', {
-          timeZone: 'Asia/Kolkata',
-          weekday: 'short',
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric'
-        }).format(now);
-        const t = new Intl.DateTimeFormat('en-IN', {
-          timeZone: 'Asia/Kolkata',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: false
-        }).format(now);
-        clockEl.textContent = `${d} · ${t} IST`;
-      };
-      tick();
-      setInterval(tick, 1000);
-    })();
-
-    // Live Boarding-Pass Visualizer synced to form inputs (including programmatic AI updates)
-    (function syncBoardingPassPreview() {
-      const fromEl = document.getElementById('fromInput');
-      const toEl = document.getElementById('toInput');
-      const trainEl = document.getElementById('trainInput');
-      const dateEl = document.getElementById('dateInput');
-      const classEl = document.getElementById('classSelect');
-      const quotaEl = document.getElementById('quotaSelect');
-
-      const pFrom = document.getElementById('previewFrom');
-      const pTo = document.getElementById('previewTo');
-      const pTrain = document.getElementById('previewTrain');
-      const pDate = document.getElementById('previewDate');
-      const pClass = document.getElementById('previewClass');
-      const pQuota = document.getElementById('previewQuota');
-
-      const formatPrettyDate = (iso) => {
-        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return 'Select a journey date';
-        const [y, m, d] = iso.split('-').map(Number);
-        const dt = new Date(Date.UTC(y, m - 1, d));
-        return new Intl.DateTimeFormat('en-IN', {
-          timeZone: 'UTC',
-          weekday: 'short',
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric'
-        }).format(dt);
-      };
-
-      const render = () => {
-        if (pFrom && fromEl) pFrom.textContent = (fromEl.value || '').trim().toUpperCase() || '---';
-        if (pTo && toEl) pTo.textContent = (toEl.value || '').trim().toUpperCase() || '---';
-        if (pTrain && trainEl) {
-          const tr = (trainEl.value || '').trim();
-          pTrain.textContent = tr ? `TRAIN ${tr}` : 'TRAIN -----';
-        }
-        if (pDate && dateEl) pDate.textContent = formatPrettyDate(dateEl.value);
-        if (pClass && classEl) pClass.textContent = classEl.value || 'SL';
-        if (pQuota && quotaEl) pQuota.textContent = quotaEl.value || 'GENERAL';
-      };
-
-      [fromEl, toEl, trainEl, dateEl, classEl, quotaEl].forEach((el) => {
-        if (el) {
-          el.addEventListener('input', render);
-          el.addEventListener('change', render);
-        }
-      });
-      render();
-      setInterval(render, 400);
     })();
 
     // Quick-prompt chips, Destination cards & Station-Code Hover Tooltips
